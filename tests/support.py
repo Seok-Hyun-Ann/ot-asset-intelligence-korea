@@ -218,7 +218,7 @@ def store_with_rows(db_path: Path):
     s = Store(str(db_path))
     s.append_assertion("t-a1", "firmware", "1.0", AS_OF)
     s.record(decide("melsec-iqr-fw48"))
-    s.log("test", as_of=AS_OF)
+    s.log("queue_rendered", as_of=AS_OF)
     s.grant_exception("t-a1", "ICSA-26-036-02", reason="test", approver="tester",
                       granted_as_of=AS_OF, expires_as_of="2026-12-31")
     s.merge_identity("t-a1", "t-a2", approver="tester", as_of=AS_OF, reason="test")
