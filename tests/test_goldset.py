@@ -43,14 +43,12 @@ def test_goldset(asset_id, advisory, expected, why):
 
 
 # 버전 경계 — 권고문의 실제 범위 표현에서 골랐다.
-# 48.0 · 48.1 · 3.1 은 권고문 문장이 아니라 versions.py 의 0 채움 관례(_pad)를 따른다.
+# 버전 정규화 관례(0 채움·V 접두)는 tests/test_version_conventions.py 로 뗐다 — 정확도 주장이 아니다.
 VERSION_CASES = [
     ("<=48", "47", Tri.TRUE), ("<=48", "48", Tri.TRUE), ("<=48", "49", Tri.FALSE),
     ("<=48", None, Tri.UNKNOWN), ("<=48", "", Tri.UNKNOWN), ("<=48", "unknown", Tri.UNKNOWN),
-    ("<=48", "V48", Tri.TRUE), ("<=48", "48.0", Tri.TRUE), ("<=48", "48.1", Tri.FALSE),
     ("vers:intdot/<3.1.6", "V3.1.6", Tri.FALSE), ("vers:intdot/<3.1.6", "3.1.5", Tri.TRUE),
     ("vers:intdot/<3.1.6", "3.1.10", Tri.FALSE),          # 숫자 비교 — 사전순이 아니다
-    ("vers:intdot/<3.1.6", "3.1", Tri.TRUE),
     ("vers:intdot/<3.1.6", None, Tri.UNKNOWN),
     ("vers:intdot/<2.9.9", "2.9.9", Tri.FALSE), ("vers:intdot/<2.9.9", "2.9.8", Tri.TRUE),
     ("vers:intdot/<4.1.2", "4.1.2", Tri.FALSE), ("vers:intdot/<4.1.2", "4.1.1", Tri.TRUE),

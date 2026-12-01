@@ -29,8 +29,9 @@ META = {   # 파일 → (주장 유형, 근거)
     "test_golden_api.py": ("골든", "화면이 쓰는 API 응답이 바뀌면 알린다"),
     "test_invariants.py": ("불변량", "False safe 0 · 삼진 논리 · 재현성 · append-only · 안전 하한 (README)"),
     "test_goldset.py": ("정확도", "정답이 권고문 원문에서 파생된다 (ADR-006)"),
+    "test_version_conventions.py": ("관례", "권고문이 아니라 versions.py 의 버전 정규화 관례를 굳힌다 — 정확도 주장 아님"),
     "test_adversarial.py": ("정확도", "'거부되어야 한다' 의 정답이 객관적이다 (ADR-020)"),
-    "test_known_defects.py": ("알려진 결함", "올바른 동작 기준 — 고칠 때까지 strict xfail"),
+    "test_known_defects.py": ("알려진 결함", "올바른 동작 기준 — 고칠 때까지 strict xfail (대조군·목록 검사 3개 포함)"),
     "test_web_routing.py": ("회귀", "화면 빌드가 생기거나 없어도 첫 화면이 순환하지 않는다"),
     "test_postgres.py": ("불변량", "PostgreSQL 에서도 append-only (ADR-027) — OTAI_TEST_PG 필요"),
 }
