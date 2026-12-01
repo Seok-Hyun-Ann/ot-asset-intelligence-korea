@@ -15,6 +15,7 @@ jobs:
   test:
     name: test (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -28,10 +29,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[web,xlsx,dev]"
-      - run: python -m pytest -rxX
+      - name: pytest (건너뜀은 PostgreSQL 11개뿐이어야 한다 — 의존성이 빠져 조용히 건너뛰면 실패)
+        shell: bash
+        run: |
+          python -m pytest -rxX | tee test.log
+          grep -qE "[ ,]11 skipped" test.log || { echo "건너뛴 테스트 수가 11 이 아닙니다"; exit 1; }
 
   postgres:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17
@@ -51,13 +57,16 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install -e ".[web,dev]"
-      - name: pytest -m pg (건너뛰면 실패 — OTAI_TEST_PG·httpx 가 빠져도 초록이 되지 않게)
+      - name: pytest -m pg (11개 모두 통과해야 한다 — 실패·건너뜀·수집 0건이면 실패)
+        shell: bash
         run: |
           python -m pytest -m pg -rs | tee pg.log
+          grep -qE "^11 passed" pg.log || { echo "PostgreSQL 테스트 11개가 모두 통과하지 않았습니다"; exit 1; }
           if grep -qE "[0-9]+ skipped" pg.log; then echo "PostgreSQL 테스트가 건너뛰어졌습니다"; exit 1; fi
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
