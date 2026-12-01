@@ -4,6 +4,7 @@
 append-only 라 테스트가 남긴 행을 지울 수 없다 — 그래서 DB 이름에 'test' 가 있어야만 돈다.
 """
 import os
+import re
 import uuid
 
 import pytest
@@ -18,10 +19,13 @@ PG = os.environ.get("OTAI_TEST_PG", "")
 def pg_dsn():
     if not PG:
         pytest.skip("OTAI_TEST_PG 가 없어 PostgreSQL 테스트를 건너뜁니다")
+    from psycopg.conninfo import conninfo_to_dict
     from otai.db import is_postgres
     assert is_postgres(PG), "OTAI_TEST_PG 는 postgresql:// DSN 이어야 합니다"
-    dbname = PG.rsplit("/", 1)[-1].split("?", 1)[0]
-    assert "test" in dbname, f"버려도 되는 DB 만 씁니다 (이름에 test): {dbname}"
+    # libpq 가 실제로 접속할 DB 이름 — 경로 뒤 조각이 아니라 해석 결과를 본다 (?dbname= 덮어쓰기·경로 없는 DSN)
+    dbname = conninfo_to_dict(PG).get("dbname") or ""
+    assert re.search(r"(^|_)test(_|$)", dbname), (
+        f"버려도 되는 DB 만 씁니다 — 이름이 test 이거나 _test 로 끝나야 합니다: {dbname!r}")
     return PG
 
 
@@ -54,7 +58,7 @@ def test_pg_web_app_serves_actions(pg_dsn, sandbox, monkeypatch):
     monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
     monkeypatch.setattr(api, "ROOT", sandbox)
     repo = Repo(pg_dsn)
-    repo.import_dir(sandbox / "fixtures/assets", support.AS_OF)
+    assert repo.import_dir(sandbox / "fixtures/assets", support.AS_OF) == 12   # import_dir 은 put 예외를 삼킨다 — 수로 확인
     repo.close()
     app = api.build_app(db=pg_dsn, advisory_paths=[sandbox / support.A1, sandbox / support.A2],
                         as_of=support.AS_OF, topology=sandbox / support.TOPOLOGY,
@@ -62,8 +66,11 @@ def test_pg_web_app_serves_actions(pg_dsn, sandbox, monkeypatch):
     try:
         c = TestClient(app)
         assert c.get("/api/exposures").status_code == 200
-        assert c.get("/api/context").json()["backend"] != "sqlite"
-        assert c.get("/api/actions").status_code == 200
+        ctx = c.get("/api/context").json()
+        assert (ctx["backend"], ctx["assets"]) == ("postgresql", 12)
+        r = c.get("/api/actions")
+        assert r.status_code == 200, r.text
+        assert r.json()["scanned"]["findings"] == 11    # SQLite 골든(tests/golden/api/actions.json)과 같은 입력 → 같은 수
     finally:
         for key in ("repo", "store"):
             if api.CTX.get(key) is not None:
