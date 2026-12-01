@@ -61,7 +61,7 @@ def golden(request):
 
 @pytest.fixture
 def make_client(sandbox, tmp_path, monkeypatch):
-    """커밋된 입력만으로 웹앱을 만든다. make(assets_dir=None) — 기본은 fixtures/assets 12대."""
+    """커밋된 입력만으로 웹앱을 만든다. make(assets_dir=None, kev_path=None) — 기본은 fixtures/assets 12대 · 커밋된 KEV 스냅샷."""
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
     from otai import api
@@ -70,14 +70,14 @@ def make_client(sandbox, tmp_path, monkeypatch):
     monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)   # ATT&CK 자동 탐색 끄기
     monkeypatch.setattr(api, "ROOT", sandbox)                       # 정책 자동 탐색 — data/policy 없음
 
-    def make(assets_dir=None):
+    def make(assets_dir=None, kev_path=None):
         db = str(tmp_path / "otai.db")       # *.db 여야 감사 DB 가 otai-audit.db 로 따로 생긴다
         repo = Repo(db)
         repo.import_dir(assets_dir or sandbox / "fixtures/assets", support.AS_OF)
         repo.close()
         app = api.build_app(db=db, advisory_paths=[sandbox / support.A1, sandbox / support.A2],
                             as_of=support.AS_OF, topology=sandbox / support.TOPOLOGY,
-                            kev_path=sandbox / support.KEV)
+                            kev_path=kev_path or sandbox / support.KEV)
         c = TestClient(app)
         assert c.get("/api/exposures").status_code == 200   # 백그라운드 판정이 끝날 때까지 기다린다
         return c

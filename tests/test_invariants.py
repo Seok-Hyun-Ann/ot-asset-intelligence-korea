@@ -471,6 +471,22 @@ def test_kev_at_keeps_only_what_was_known(tmp_path):
     assert kev_at(None, AS_OF) is None
 
 
+def test_api_ignores_kev_added_after_as_of(make_client, sandbox):
+    """ADR-037: 웹 API 는 기준 시점 다음 날 등재된 KEV 를 그 시점 판정에 쓰지 않는다 (api.py 의 kev_at)."""
+    c = make_client(kev_path=support.kev_file(sandbox / "k-late", [("CVE-2025-15080", "2026-09-12")]))
+    items = c.get("/api/actions").json()["items"]
+    assert items, "판정 항목이 있어야 한다"
+    assert all("CVE-2025-15080" not in (it.get("kev_cves") or []) for it in items)
+    assert all("H01" not in (it.get("fired_rules") or []) for it in items)
+
+
+def test_api_uses_kev_known_on_as_of(make_client, sandbox):
+    """대조군: 기준 시점 당일 등재된 KEV 는 보여야 한다 — 안 보이면 위 테스트가 공허하다."""
+    c = make_client(kev_path=support.kev_file(sandbox / "k-past", [("CVE-2025-15080", "2026-09-11")]))
+    items = c.get("/api/actions").json()["items"]
+    assert any("CVE-2025-15080" in (it.get("kev_cves") or []) for it in items)
+
+
 # ------------------------------------------------------------------ 9. 보고서는 주장하지 않는 것을 싣는다
 def test_report_with_zero_actions_says_not_safe(sandbox):
     r = run_cli("report", "--assets", asset_path("plc-l2-014"), "--advisory", A1, A2, "--kev", KEV,
