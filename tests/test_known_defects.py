@@ -1,4 +1,4 @@
-"""알려진 결함 F1~F8 — **올바른 동작**을 검사한다. 지금 코드는 어기므로 strict xfail 이다.
+"""알려진 결함 F1~F9 — **올바른 동작**을 검사한다. 지금 코드는 어기므로 strict xfail 이다.
 
 고치면 그 테스트가 통과(XPASS)하고 strict 라서 실패로 알린다 → known_defect 표시와
 known_defects.KNOWN_DEFECTS 항목을 함께 지운다. 0.5단계에서 전부 고친다.
@@ -75,6 +75,16 @@ def test_f2_report_ignores_kev_added_after_as_of(sandbox):
     assert outs[1] == outs[0], "기준 시점 다음 날 등재된 KEV 가 보고서에 들어갔습니다"
 
 
+def test_f2_control_report_shows_kev_known_on_as_of(sandbox):
+    """대조군: 기준 시점 당일 등재된 KEV 는 보고서 KEV 칸에 보여야 한다 — 안 보이면 F2 report 테스트가 공허하다."""
+    r = run_cli("report", "--assets", asset_path("melsec-iqr-fw48"), "--advisory", A1,
+                "--kev", support.kev_file(sandbox / "k-past", [("CVE-2025-15080", "2026-09-11")]),
+                "--data", "empty", "--out", "out/k-past.csv", "--as-of", AS_OF)
+    assert r.rc == 0, r.err
+    rows = list(csv.DictReader(io.StringIO((sandbox / "out/k-past.csv").read_text(encoding="utf-8-sig"))))
+    assert any("CVE-2025-15080" in row["KEV"] for row in rows), rows
+
+
 # ── F3 · 정책이 강제규칙 하한을 낮추거나 임계값으로 발화를 끈다 (사용자 결정: 막는다)
 @known_defect("F3")
 def test_f3_policy_cannot_lower_a_hard_rule_floor():
@@ -91,7 +101,7 @@ def test_f3_policy_cannot_lower_a_hard_rule_floor():
 def test_f3_policy_threshold_cannot_unfire_a_hard_rule():
     from otai.policy import Policy
     try:
-        pol = Policy(vendor_critical_cvss=10.1)
+        pol = Policy(vendor_critical_cvss=9.5)   # r08pcpu 최대 CVSS 9.4 — 범위 안이면서 H03 을 끄는 값 (10.1 은 'CVSS 0~10 범위 검사' 만 넣어도 거부돼 잘못된 수정을 통과시켰다)
     except ValueError:
         return                                  # 고친 모양 1: 발화를 끄는 임계값은 거부한다
     it = priority_item("melsec-iqr-r08pcpu", True, policy=pol)
