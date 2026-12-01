@@ -54,6 +54,9 @@ def table(counts: Counter) -> str:
     unknown = sorted(set(counts) - set(META))
     if unknown:
         sys.exit("META 에 없는 테스트 파일: " + ", ".join(unknown))
+    empty = [name for name in META if counts.get(name, 0) == 0]
+    if empty:
+        sys.exit("META 에 있는데 테스트가 하나도 모이지 않은 파일: " + ", ".join(empty))
     rows = ["| 테스트 파일 | 주장 유형 | 개수 | 근거 |", "|---|---|---:|---|"]
     for name, (kind, why) in META.items():
         rows.append(f"| `tests/{name}` | **{kind}** | {counts.get(name, 0)} | {why} |")
@@ -71,6 +74,8 @@ def main() -> int:
         print(t)
         return 0
     doc = DOC.read_text(encoding="utf-8")
+    if START not in doc or END not in doc or doc.index(START) > doc.index(END):
+        sys.exit(f"{DOC.relative_to(ROOT).as_posix()} 에서 표식({START} … {END})을 찾지 못했습니다 — 쓰지 않았습니다")
     head, rest = doc.split(START, 1)
     _, tail = rest.split(END, 1)
     DOC.write_text(head + START + "\n" + t + "\n" + END + tail, encoding="utf-8", newline="\n")

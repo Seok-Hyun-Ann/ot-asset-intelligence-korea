@@ -25,7 +25,7 @@ def pg_dsn():
     # libpq 가 실제로 접속할 DB 이름 — 경로 뒤 조각이 아니라 해석 결과를 본다 (?dbname= 덮어쓰기·경로 없는 DSN)
     dbname = conninfo_to_dict(PG).get("dbname") or ""
     assert re.search(r"(^|_)test(_|$)", dbname), (
-        f"버려도 되는 DB 만 씁니다 — 이름이 test 이거나 _test 로 끝나야 합니다: {dbname!r}")
+        f"버려도 되는 DB 만 씁니다 — 이름이 test 이거나 밑줄로 구분된 test 를 포함해야 합니다 (예: otai_test): {dbname!r}")
     return PG
 
 

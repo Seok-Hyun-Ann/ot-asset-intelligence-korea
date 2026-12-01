@@ -266,7 +266,7 @@ python scripts/inventory.py --db data/otai.db                # 지금 무엇을 
 | KEV 등재 CVE (우리 범위 안) | 54건 |
 
 사전 필터가 틀리면 그게 곧 false safe 이므로 **177만 쌍 전부**를 돌려 건너뛴 쌍이 정말 `no_known_match`
-인지 확인했습니다 — 위반 0건. 무엇을 어떻게 검증했는지는 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) 에 있습니다.
+인지 확인했습니다 — 위반 0건 (2026-09-11 실측). 방법은 [ADR-030](docs/DECISIONS.md) 에 있고, 대량 권고문이 저장소에 없어 지금 공개 테스트 묶음에는 들어 있지 않습니다 — [`docs/VERIFICATION.md`](docs/VERIFICATION.md) 의 '아직 테스트가 없는 영역'.
 
 ## 설계에서 양보하지 않은 것
 
@@ -394,7 +394,7 @@ python -m otai report --assets fixtures/assets --advisory data/csaf/cisa/2026 \
 ```bash
 python -m pip install -e ".[web,xlsx,dev]"
 python -m pytest            # 인터넷 없이, 저장소에 든 데이터만으로 돕니다
-python -m pytest -m pg      # PostgreSQL — OTAI_TEST_PG 에 버려도 되는 DB(이름에 test)의 DSN
+python -m pytest -m pg      # PostgreSQL — OTAI_TEST_PG 에 버려도 되는 DB 의 DSN (이름이 test 이거나 밑줄로 구분된 test 포함, 예: otai_test)
 ```
 
 - **골든 테스트**는 지금 출력을 `tests/golden/` 에 저장해 두고 바뀌면 알려 줍니다. 출력을 일부러
