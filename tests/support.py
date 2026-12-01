@@ -201,15 +201,15 @@ def decide(asset_id: str, advisory: str = A1):
                                 load_advisory(REPO / advisory), AS_OF)
 
 
-def priority_item(asset_id: str, with_topology: bool = False, **kw):
-    """A1(ICSA-26-036-02) 기준 행동 큐 항목. KEV 는 커밋된 스냅샷을 명시한다."""
+def priority_item(asset_id: str, with_topology: bool = False, kev=None, **kw):
+    """A1(ICSA-26-036-02) 기준 행동 큐 항목. KEV 는 커밋된 스냅샷을 명시한다 (kev= 로 바꿀 수 있다)."""
     from otai.kev import load_kev
     from otai.model import load_asset
     from otai.priority import evaluate_priority
     from otai.topology import load_topology
     asset = load_asset(REPO / asset_path(asset_id))
     topo = load_topology(REPO / TOPOLOGY) if with_topology else None
-    return evaluate_priority(decide(asset_id), asset, kev=load_kev(REPO / KEV), topology=topo, **kw)
+    return evaluate_priority(decide(asset_id), asset, kev=kev if kev is not None else load_kev(REPO / KEV), topology=topo, **kw)
 
 
 def store_with_rows(db_path: Path):

@@ -265,6 +265,66 @@ def test_policy_base_bucket_cannot_move_a_fired_rule():
         assert (it.bucket, it.fired_rules) == (bucket, rules), asset_id
 
 
+# ------------------------------------------------------------------ 5b. KEV·출처 충돌 강제규칙 (H01 · H05)
+# 정의 (otai/priority.py HARD_RULES): H01 = KEV 등재 + 적용 확정/가능 + 유효 경로 → 최소 P1, 공정 안전 영향이면 P0.
+# H05 = 소스 충돌 + 높은 잠재 안전 영향(safety_criticality=high) → 최소 P1.
+# 정답은 이 정의와 예시 자산 필드에서 나온다: fw48 = 적용 확인 · safety high · 참조 토폴로지에서 도달, lowrisk = safety low.
+def _kev(tmp_path, entries):
+    from otai.kev import load_kev
+    return load_kev(support.kev_file(tmp_path, entries))
+
+
+def test_h01_fires_and_escalates_for_a_kev_listed_reachable_asset(tmp_path):
+    it = priority_item("melsec-iqr-fw48", True, kev=_kev(tmp_path, [("CVE-2025-15080", "2026-09-01")]))
+    assert "H01" in it.fired_rules
+    assert it.bucket == "P0"                     # safety_criticality=high → H01 이 P0 로 올린다
+
+
+def test_h01_waits_for_a_valid_path_without_topology(tmp_path):
+    it = priority_item("melsec-iqr-fw48", False, kev=_kev(tmp_path, [("CVE-2025-15080", "2026-09-01")]))
+    assert "H01" not in it.fired_rules
+    assert any(p.rule_id == "H01" for p in it.pending_escalations)    # '유효 경로 미확인' 으로 보류
+
+
+def test_h01_needs_the_advisorys_own_cve_in_kev(tmp_path):
+    it = priority_item("melsec-iqr-fw48", True, kev=_kev(tmp_path, [("CVE-2099-0001", "2026-09-01")]))
+    assert "H01" not in it.fired_rules
+    assert not any(p.rule_id == "H01" for p in it.pending_escalations)
+
+
+@pytest.mark.parametrize("lens", ["default", "ops", "security", "no-such-lens"])
+def test_lens_and_exception_cannot_move_h01(tmp_path, lens):
+    from otai.store import Store
+    kev = _kev(tmp_path, [("CVE-2025-15080", "2026-09-01")])
+    base = priority_item("melsec-iqr-fw48", True, kev=kev)
+    s = Store(str(tmp_path / "s.db"))
+    try:
+        s.grant_exception("melsec-iqr-fw48", "ICSA-26-036-02", reason="test", approver="tester",
+                          granted_as_of="2026-09-01", expires_as_of="2026-12-31", bucket_accepted="P4")
+        exc = s.active_exception("melsec-iqr-fw48", "ICSA-26-036-02", AS_OF)
+    finally:
+        s.close()
+    it = priority_item("melsec-iqr-fw48", True, kev=kev, lens=lens, exception=exc)
+    assert (it.bucket, it.fired_rules) == (base.bucket, base.fired_rules)
+    assert "H01" in it.fired_rules and it.exception_applied is False
+
+
+def test_h05_fires_on_a_source_conflict_with_high_safety_impact():
+    from otai.priority import BUCKET_ORDER
+    it = priority_item("melsec-iqr-fw48", False, source_conflict=True)
+    assert "H05" in it.fired_rules
+    assert BUCKET_ORDER[it.bucket] <= BUCKET_ORDER["P1"]          # 최소 P1 (P0·P? 가 더 급하면 그쪽)
+
+
+def test_h05_needs_a_source_conflict():
+    assert "H05" not in priority_item("melsec-iqr-fw48", False, source_conflict=False).fired_rules
+
+
+def test_h05_needs_high_safety_impact():
+    it = priority_item("melsec-iqr-lowrisk", False, source_conflict=True)    # safety_criticality=low
+    assert "H05" not in it.fired_rules
+
+
 # ------------------------------------------------------------------ 6. 재현성
 CLOCK_FUNCS = {
     "time": {"time", "time_ns", "monotonic", "perf_counter", "localtime", "gmtime"},
