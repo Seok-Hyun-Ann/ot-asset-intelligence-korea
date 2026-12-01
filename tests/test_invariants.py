@@ -280,6 +280,15 @@ def test_h01_fires_and_escalates_for_a_kev_listed_reachable_asset(tmp_path):
     assert it.bucket == "P0"                     # safety_criticality=high → H01 이 P0 로 올린다
 
 
+def test_h01_alone_escalates_to_p0(tmp_path):
+    """H01 의 P0 상향을 따로 지킨다 — fw48 은 H02 로 이미 P0 라 상향이 빠져도 모른다.
+    r08pcpu 는 KEV 없이 P1(H03 만), safety high 라 KEV 가 붙으면 H01 이 P0 로 올려야 한다."""
+    assert priority_item("melsec-iqr-r08pcpu", True).bucket == "P1"        # 대조: KEV 없으면 H03 만
+    it = priority_item("melsec-iqr-r08pcpu", True, kev=_kev(tmp_path, [("CVE-2025-15080", "2026-09-01")]))
+    assert "H01" in it.fired_rules and "H02" not in it.fired_rules
+    assert it.bucket == "P0"
+
+
 def test_h01_waits_for_a_valid_path_without_topology(tmp_path):
     it = priority_item("melsec-iqr-fw48", False, kev=_kev(tmp_path, [("CVE-2025-15080", "2026-09-01")]))
     assert "H01" not in it.fired_rules
