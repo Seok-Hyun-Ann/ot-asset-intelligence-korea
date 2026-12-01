@@ -105,7 +105,10 @@ def rewrite_zip(src, dst, *, drop=(), replace=None, add=()):
         for info in zin.infolist():
             if info.filename in drop:
                 continue
-            data = (replace or {}).get(info.filename) or zin.read(info.filename)
+            if replace and info.filename in replace:
+                data = replace[info.filename]
+            else:
+                data = zin.read(info.filename)
             zout.writestr(info.filename, data)
         for name, data in add:
             zout.writestr(name, data)
@@ -124,7 +127,7 @@ def test_valid_bundle_applies(tmp_path):
     ("tampered", "해시 불일치: csaf/adv.json"),
     ("unlisted", "매니페스트에 없는 멤버: extra/evil.json"),
     ("no-signature", "매니페스트 또는 서명이 없습니다"),
-    ("bomb", "안전하지 않은 아카이브"),
+    ("bomb", "압축폭탄"),
 ])
 def test_bad_bundle_changes_nothing(tmp_path, case, reason):
     from otai.bundle import apply_bundle, read_current, verify_bundle
@@ -142,15 +145,19 @@ def test_bad_bundle_changes_nothing(tmp_path, case, reason):
     assert v.ok is False and reason in v.reason, v.reason
     assert apply_bundle(bad, pub, tmp_path / "data").ok is False
     assert read_current(tmp_path / "data") is None
+    assert files_under(tmp_path / "data") == []        # 스테이징에 풀린 파일도 남지 않는다
 
 
 def test_wrong_key_rejected(tmp_path):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519
-    from otai.bundle import verify_bundle
+    from otai.bundle import apply_bundle, read_current, verify_bundle
     z, _ = signed_bundle(tmp_path)
     other = tmp_path / "other.pub"
     other.write_bytes(ed25519.Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33))).public_key()
                       .public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
     v = verify_bundle(z, other)
     assert v.ok is False and "서명 검증 실패" in v.reason
+    assert apply_bundle(z, other, tmp_path / "data").ok is False
+    assert read_current(tmp_path / "data") is None
+    assert files_under(tmp_path / "data") == []
