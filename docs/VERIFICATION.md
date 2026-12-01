@@ -1,7 +1,7 @@
 # 검증 매트릭스
 
 표의 숫자는 `python scripts/verify_matrix.py --write` 가 `pytest --collect-only` 로 센 **실제 테스트 수**입니다.
-테스트는 `python -m pytest` 로 돌리고, 인터넷 없이 저장소에 든 데이터만 씁니다.
+테스트는 `python -m pytest` 로 돌리고, 인터넷 없이 저장소에 든 데이터만 씁니다. PostgreSQL 테스트 11개는 `OTAI_TEST_PG` 가 없으면 건너뜁니다.
 
 > 2026-12 에 테스트 묶음을 새로 개편했습니다. ADR 본문에 나오는 테스트·검증 스크립트 이름(`tests/…`, `scripts/check_*.py` 등)은 개편 전 이름입니다.
 
@@ -11,18 +11,19 @@
 | `tests/test_support.py` | **기반** | 3 | 밀폐 작업 폴더·CLI 실행 도구가 의도대로 동작한다 |
 | `tests/test_golden_cli.py` | **골든** | 70 | 명령 출력이 바뀌면 알린다 — 맞다는 증거는 아니다 |
 | `tests/test_golden_api.py` | **골든** | 23 | 화면이 쓰는 API 응답이 바뀌면 알린다 |
-| `tests/test_invariants.py` | **불변량** | 81 | False safe 0 · 삼진 논리 · 재현성 · append-only · 안전 하한 (README) |
-| `tests/test_goldset.py` | **정확도** | 46 | 정답이 권고문 원문에서 파생된다 (ADR-006) |
+| `tests/test_invariants.py` | **불변량** | 93 | False safe 0 · 삼진 논리 · 재현성 · append-only · 안전 하한 (README) |
+| `tests/test_goldset.py` | **정확도** | 42 | 정답이 권고문 원문에서 파생된다 (ADR-006) |
+| `tests/test_version_conventions.py` | **관례** | 4 | 권고문이 아니라 versions.py 의 버전 정규화 관례를 굳힌다 — 정확도 주장 아님 |
 | `tests/test_adversarial.py` | **정확도** | 22 | '거부되어야 한다' 의 정답이 객관적이다 (ADR-020) |
-| `tests/test_known_defects.py` | **알려진 결함** | 21 | 올바른 동작 기준 — 고칠 때까지 strict xfail |
+| `tests/test_known_defects.py` | **알려진 결함** | 21 | 올바른 동작 기준 — 고칠 때까지 strict xfail (대조군·목록 검사 3개 포함) |
 | `tests/test_web_routing.py` | **회귀** | 3 | 화면 빌드가 생기거나 없어도 첫 화면이 순환하지 않는다 |
 | `tests/test_postgres.py` | **불변량** | 11 | PostgreSQL 에서도 append-only (ADR-027) — OTAI_TEST_PG 필요 |
-| | **합계** | **280** | |
+| | **합계** | **292** | |
 <!-- matrix:end -->
 
 ## 무엇을 주장하는가
 
-- **정확도를 주장하는 것**: 적용성 판정(`test_goldset.py`)과 적대적 입력 거부(`test_adversarial.py`).
+- **정확도를 주장하는 것**: 적용성 판정(`test_goldset.py`)과 적대적 입력 거부(`test_adversarial.py`). 버전 정규화 관례(`test_version_conventions.py`)는 정확도로 세지 않는다.
   둘 다 정답이 **외부에서 객관적으로 주어진다** — 전자는 권고문에서 파생되고(ADR-006), 후자는
   "이 입력은 거부되어야 한다" 가 논쟁의 여지가 없다(ADR-020).
 - **불변량**(`test_invariants.py`): README 의 '설계에서 양보하지 않은 것' — 모르는 것을 안전으로 쓰지 않음,
@@ -40,7 +41,7 @@
 
 지금 열린 결함 가운데 **F1·F3·F6** 은 위 불변량(모르는 것을 안전으로 쓰지 않음 · 강제규칙은 내려가지 않음 ·
 기록은 덮어쓰지 않음)을, **F2** 는 '그 시점에 알려져 있던 것만으로 판정한다'(ADR-037)를 명령줄 `queue`·`report` 에서,
-**F4·F5** 는 위험 입력 거부를 일부 경로에서 어깁니다. 고칠 때까지 그 경로에서는
+**F4·F5** 는 위험 입력 거부를, **F7** 은 '설정값만으로 확인에 도달하지 않는다'(ADR-038)를 `method: "project"` 에서, **F8** 은 'OS 와 무관하게 같은 바이트' 를 Windows 의 `render`·`topology` 파일에서 어깁니다. 고칠 때까지 그 경로에서는
 해당 약속이 성립하지 않습니다 — 결함마다 어느 경로인지는 `tests/known_defects.py` 의 설명에 있습니다.
 
 ## 아직 테스트가 없는 영역
