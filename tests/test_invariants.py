@@ -36,20 +36,24 @@ ALLOWED = [re.compile(p) for p in (
     r"안전하다고도\s*위험하다고도\s*하지\s*않",
     r"'안전'\s*(?:으로|이라고)\s*읽",
     r"안전하지\s*않",
-    r"공정\s*안전\s*영향",
+    r"공정\s*안전\s*영향(?!\s*(?:이|은|는)?\s*없)",
     r"안전\s*중요도?",
     r"안전\s*하한",
     r"안전\s*핵심",
-    r"안전\s*영향",
+    r"안전\s*영향(?!\s*(?:이|은|는)?\s*없)",
     r"^\s*안전\s*$",                                       # 문자열 전체가 라벨 하나 (예: 렌즈 축 이름)
 )]
 FORBIDDEN_KO = [re.compile(p) for p in (
     r"안전(?:합니다|함\b|하다(?!는\s*뜻이|고도)|한\s*(?:상태|자산|장비|설비)|하므로|으로\s*(?:확인|판정|분류))",
     r"위험\s*(?:이\s*)?없(?:음|습니다|다)",
     r"문제\s*(?:가\s*)?없(?:음|습니다|다)",
-    r"취약(?:점이|하지)\s*(?:없|않)",
+    r"취약(?:점(?:이|은)?|하지)\s*(?:없|않)",
     r"조치\s*(?:가\s*)?(?:불필요|필요\s*없)",
     r"이상\s*없(?:음|습니다)",
+    r"위험하지\s*않",
+    r"조치(?:할|를\s*할)?\s*필요(?:가|는|도)?\s*없",
+    r"조치하지\s*않아도",
+    r"우려(?:가|는)?\s*없",
 )]
 FORBIDDEN_EN = re.compile(r"\b(?:is safe|safe|secure|no risk|not vulnerable)\b", re.I)
 
@@ -67,7 +71,9 @@ def safe_claims(text: str, english: bool = True) -> list:
 
 
 def test_scanner_catches_planted_claims_and_spares_caveats():
-    for bad in ("이 자산은 안전합니다", "위험 없음", "조치 불필요", "This asset is safe"):
+    for bad in ("이 자산은 안전합니다", "위험 없음", "조치 불필요", "This asset is safe",
+                "취약점 없음", "위험하지 않습니다", "조치할 필요가 없습니다", "조치하지 않아도 됩니다",
+                "보안상 우려가 없습니다", "공정 안전 영향 없음"):
         assert safe_claims(bad), bad
     for ok in ("'현재 일치 항목 없음' 은 **안전하다는 뜻이 아닙니다.**",
                "해당하는 권고문이 없습니다 — 안전하다는 뜻이 아닙니다",
@@ -134,7 +140,9 @@ def _strings(obj):
 def test_api_text_makes_no_safe_claim(client):
     hits = []
     for name, url in API_GETS:
-        for s in _strings(client.get(url).json()):
+        r = client.get(url)
+        assert r.status_code == 200, (name, r.status_code)
+        for s in _strings(r.json()):
             if safe_claims(s, english=False):    # 권고문 원문(영어)은 우리 문구가 아니다 — 한국어만
                 hits.append((name, s[:120]))
     assert hits == []
@@ -258,40 +266,75 @@ def test_policy_base_bucket_cannot_move_a_fired_rule():
 
 
 # ------------------------------------------------------------------ 6. 재현성
-CLOCK_CALLS = {("datetime", "now"), ("datetime", "utcnow"), ("datetime", "today"), ("date", "today"),
-               ("time", "time"), ("time", "time_ns"), ("time", "monotonic"), ("time", "perf_counter"),
-               ("time", "localtime"), ("time", "gmtime")}
-CLOCK_NAMES = {"time", "time_ns", "monotonic", "perf_counter", "localtime", "gmtime"}  # from time import …
+CLOCK_FUNCS = {
+    "time": {"time", "time_ns", "monotonic", "perf_counter", "localtime", "gmtime"},
+    "datetime": {"now", "utcnow", "today"},      # datetime.now() · datetime.utcnow() · date.today()
+}
 SOURCES = {"st_mtime", "getmtime", "uuid1", "uuid4", "urandom"}
 FORBIDDEN_MODULES = {"random", "uuid", "secrets"}
 # 판정 경로 밖에서 쓰는 것 (2026-12-01 실측): 서버 처리 시간 표시 · 프로젝트 파일 mtime = 관측 시각
 ALLOW = {("otai/api.py", "perf_counter"), ("otai/projectfile.py", "st_mtime")}
 
 
+def _clock_reads(tree):
+    """(줄, 이름) 목록. 별칭을 풀어서 찾는다 — `import time as _t`, `from datetime import datetime as dt`."""
+    mod_alias, cls_alias, hits = {}, {}, []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                top = a.name.split(".")[0]
+                if top in FORBIDDEN_MODULES:
+                    hits.append((node.lineno, top))
+                if top in ("time", "datetime"):
+                    mod_alias[a.asname or top] = top
+        elif isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").split(".")[0]
+            if mod in FORBIDDEN_MODULES:
+                hits.append((node.lineno, mod))
+            for a in node.names:
+                if mod == "time" and a.name in CLOCK_FUNCS["time"]:
+                    hits.append((node.lineno, a.name))          # 시계 함수를 직접 가져온다
+                if mod == "datetime" and a.name in ("datetime", "date"):
+                    cls_alias[a.asname or a.name] = a.name
+                if mod == "os" and a.name == "urandom":
+                    hits.append((node.lineno, "urandom"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        v = node.value
+        if isinstance(v, ast.Name) and mod_alias.get(v.id) == "time" and node.attr in CLOCK_FUNCS["time"]:
+            hits.append((node.lineno, node.attr))                   # time.time() · _t.perf_counter()
+        elif isinstance(v, ast.Name) and v.id in cls_alias and node.attr in CLOCK_FUNCS["datetime"]:
+            hits.append((node.lineno, node.attr))                   # datetime.now() · dt.now() · date.today()
+        elif (isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name)
+              and mod_alias.get(v.value.id) == "datetime" and v.attr in ("datetime", "date")
+              and node.attr in CLOCK_FUNCS["datetime"]):
+            hits.append((node.lineno, node.attr))                   # datetime.datetime.now()
+        elif node.attr in SOURCES:
+            hits.append((node.lineno, node.attr))                   # p.stat().st_mtime · uuid.uuid4
+    return hits
+
+
+def test_clock_scanner_sees_aliases():
+    """별칭으로 숨긴 시계 읽기도 잡는다 (2026-12-01 검토: api.py 는 `import time as _t` 를 쓴다)."""
+    src = ("import time as _t\nfrom datetime import datetime as dt\nimport datetime as dtm\n"
+           "from time import perf_counter as pc\nfrom os import urandom\nimport uuid\n"
+           "a = _t.time(); b = dt.now(); c = dtm.date.today(); d = pc(); e = p.stat().st_mtime\n")
+    names = sorted(n for _, n in _clock_reads(ast.parse(src)))
+    assert names == sorted(["time", "now", "today", "perf_counter", "urandom", "uuid", "st_mtime"]), names
+
+
 def test_engine_reads_no_wall_clock():
-    bad = []
+    bad, used = [], set()
     for py in sorted((REPO / "otai").glob("*.py")):
         rel = py.relative_to(REPO).as_posix()
-        for node in ast.walk(ast.parse(py.read_text(encoding="utf-8"))):
-            found = None
-            if isinstance(node, ast.Attribute):
-                base = node.value
-                base_name = base.id if isinstance(base, ast.Name) else getattr(base, "attr", None)
-                if (base_name, node.attr) in CLOCK_CALLS or node.attr in SOURCES:
-                    found = node.attr
-            elif isinstance(node, ast.ImportFrom):
-                mod = (node.module or "").split(".")[0]
-                if mod in FORBIDDEN_MODULES:
-                    found = mod
-                elif mod == "time":
-                    names = [a.name for a in node.names if a.name in CLOCK_NAMES]
-                    found = names[0] if names else None
-            elif isinstance(node, ast.Import):
-                mods = [a.name.split(".")[0] for a in node.names if a.name.split(".")[0] in FORBIDDEN_MODULES]
-                found = mods[0] if mods else None
-            if found and (rel, found) not in ALLOW:
-                bad.append(f"{rel}:{getattr(node, 'lineno', '?')} {found}")
+        for lineno, name in _clock_reads(ast.parse(py.read_text(encoding="utf-8"))):
+            if (rel, name) in ALLOW:
+                used.add((rel, name))
+            else:
+                bad.append(f"{rel}:{lineno} {name}")
     assert bad == []
+    assert used == ALLOW, f"쓰이지 않는 허용 항목이 있습니다 (죽은 항목): {ALLOW - used}"
 
 
 def test_same_input_same_bytes(sandbox):
@@ -349,7 +392,7 @@ def test_append_only_tables_refuse_rewrite(tmp_path, table, sql):
 
 def test_only_asset_rows_are_upserted():
     """append-only 표를 upsert 하는 코드가 생기면 트리거를 비켜 간다 — upsert 는 repo.py(현재 자산 행)만."""
-    pat = re.compile(r"INSERT\s+OR\s+REPLACE|ON\s+CONFLICT[^;]*?DO\s+UPDATE", re.I | re.S)
+    pat = re.compile(r"INSERT\s+OR\s+REPLACE|REPLACE\s+INTO|ON\s+CONFLICT[^;]*?DO\s+UPDATE", re.I | re.S)
     hits = []
     for py in sorted((REPO / "otai").glob("*.py")):
         src = py.read_text(encoding="utf-8")
