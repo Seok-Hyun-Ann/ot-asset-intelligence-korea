@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"     # 한국어 출력 — Windows 러너의 기본 인코딩은 UTF-8 이 아니다
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: windows-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.13" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[web,xlsx,dev]"
+      - run: python -m pytest -rxX
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: otai
+          POSTGRES_PASSWORD: otai
+          POSTGRES_DB: otai_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U otai -d otai_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OTAI_TEST_PG: postgresql://otai:otai@127.0.0.1:5432/otai_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[web,dev]"
+      - name: pytest -m pg (건너뛰면 실패 — OTAI_TEST_PG·httpx 가 빠져도 초록이 되지 않게)
+        run: |
+          python -m pytest -m pg -rs | tee pg.log
+          if grep -qE "[0-9]+ skipped" pg.log; then echo "PostgreSQL 테스트가 건너뛰어졌습니다"; exit 1; fi
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
