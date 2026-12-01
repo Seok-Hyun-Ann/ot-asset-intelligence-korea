@@ -1,0 +1,38 @@
+{
+  "as_of": "2026-09-11",
+  "asset_id": "melsec-iqr-fw48",
+  "cves": [],
+  "cvss_vector": null,
+  "decisive_conditions": [
+    "이 권고문의 대상 제품 목록에서 일치 항목을 찾지 못했습니다 (권고 대상: Siemens).",
+    "이는 이 권고문 한 건에 한정된 결과입니다. 다른 권고문의 영향 여부는 별도로 판정해야 합니다."
+  ],
+  "evidence": {
+    "advisory_id": "ICSA-26-071-04",
+    "advisory_sha256": "0c930a4df7d31d27a6c1a36fddba992e8643a08c5aefdc63bc56aa045e272766",
+    "advisory_title": "Siemens SIMATIC",
+    "current_release_date": "2026-05-14T06:00:00.000000Z",
+    "publisher": "CISA",
+    "publisher_category": "other",
+    "raw_expression": null,
+    "source_path": "icsa-26-071-04.json"
+  },
+  "fields": {
+    "matched": [],
+    "mismatched": [
+      "vendor/product_name"
+    ],
+    "missing": []
+  },
+  "grants": [],
+  "identity_confidence": 0.0,
+  "identity_level": null,
+  "input_hash": "cd9d90410f5b0c6f07ecde1e1650a0a25eff53c9c0b8ff4ee29bb29134cea838",
+  "max_cvss": null,
+  "next_best_question": "다른 권고문 범위를 넓히거나, 제조사·모델 표기가 정확한지 확인해 주세요.",
+  "parser_version": "csaf-2.0/2",
+  "phrase_ko": "현재 일치 항목 없음",
+  "requires": [],
+  "rule_version": "applicability/1.1.0",
+  "status": "no_known_match"
+}

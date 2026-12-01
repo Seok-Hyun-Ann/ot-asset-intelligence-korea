@@ -1,0 +1,30 @@
+==============================================================================
+연결 그룹 · CVE CVE-2025-15080
+==============================================================================
+출처 (시점 차이는 충돌이 아니라 출처 정보입니다)
+  ICSA-26-036-02     CISA                     role=coordinator (known_publisher_table)
+      선언 category=coordinator  released=2026-02-05  sha256=a19eb4b23f27
+
+제품 비교 1건 · 충돌 0건
+  MELSEC iQ-R Series R08/16/32/120PCPU firmware
+      현재값 <=48  ← ICSA-26-036-02 (coordinator)
+      교차 확인 
+  CVSS: CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:H ← ICSA-26-036-02
+==============================================================================
+연결 그룹 · CVE CVE-2025-40943
+==============================================================================
+출처 (시점 차이는 충돌이 아니라 출처 정보입니다)
+  ICSA-26-071-04     CISA                     role=coordinator (known_publisher_table)
+      선언 category=other        released=2026-05-14  sha256=0c930a4df7d3
+
+제품 비교 157건 · 충돌 0건
+  6AG1510-1DJ01-2AB0
+      현재값 vers:intdot/<2.9.9  ← ICSA-26-071-04 (coordinator)
+      교차 확인 
+  6AG1510-1DJ01-7AB0
+      현재값 vers:intdot/<2.9.9  ← ICSA-26-071-04 (coordinator)
+      교차 확인 
+  6AG1510-1SJ01-2AB0
+      현재값 vers:intdot/<2.9.9  ← ICSA-26-071-04 (coordinator)
+      교차 확인 
+  CVSS: CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H ← ICSA-26-071-04

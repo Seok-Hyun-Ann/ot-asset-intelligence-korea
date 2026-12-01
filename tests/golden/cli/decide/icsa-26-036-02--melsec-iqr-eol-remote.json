@@ -1,0 +1,48 @@
+{
+  "as_of": "2026-09-11",
+  "asset_id": "melsec-iqr-eol-remote",
+  "cves": [
+    "CVE-2025-15080"
+  ],
+  "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:H",
+  "decisive_conditions": [
+    "식별 수준 Deterministic — 제조사와 제품명이 정규화 후 완전 일치",
+    "버전을 확인할 수 없어 영향 범위 <=48 와 대조하지 못했습니다. 미상을 '해당 없음'으로 처리하지 않습니다."
+  ],
+  "evidence": {
+    "advisory_id": "ICSA-26-036-02",
+    "advisory_sha256": "a19eb4b23f27c0978782d132a92db59c8be1bdd8eff3a1dd178b91e9eda63d76",
+    "advisory_title": "Mitsubishi Electric MELSEC iQ-R Series",
+    "current_release_date": "2026-02-05T07:00:00.000000Z",
+    "publisher": "CISA",
+    "publisher_category": "coordinator",
+    "raw_expression": "<=48",
+    "source_path": "icsa-26-036-02.json"
+  },
+  "fields": {
+    "matched": [
+      "vendor=Mitsubishi Electric",
+      "product_name=MELSEC iQ-R Series R08/16/32/120PCPU firmware"
+    ],
+    "mismatched": [],
+    "missing": [
+      "controller_firmware.version"
+    ]
+  },
+  "grants": [
+    "code_exec",
+    "control_write"
+  ],
+  "identity_confidence": 0.92,
+  "identity_level": "Deterministic",
+  "input_hash": "a57d642895738da5d0b3f37d48dc87445046241841b17166cbcf1e43aff58cc5",
+  "max_cvss": 9.4,
+  "next_best_question": "controller_firmware 의 정확한 버전을 확인해 주세요. 현재 영향 범위는 <=48 이며, 이 값 하나로 적용 확인과 비영향 확인이 갈립니다.",
+  "parser_version": "csaf-2.0/2",
+  "phrase_ko": "정보 부족",
+  "requires": [
+    "network"
+  ],
+  "rule_version": "applicability/1.1.0",
+  "status": "insufficient_information"
+}

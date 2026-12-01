@@ -1,0 +1,25 @@
+========================================================================
+[ok] 비영향 확인  (not_affected_confirmed)
+========================================================================
+자산        : s7-1518-mfp-v316
+권고        : ICSA-26-071-04 — Siemens SIMATIC
+공급자      : CISA (other)
+식별 수준   : Exact (확신 0.99)
+
+[결론을 바꾼 조건]
+  · 식별 수준 Exact — 주문번호 6ES7518-4AX00-1AB0 가 벤더 model_numbers 와 일치
+  · 버전 V3.1.6 가 영향 범위 vers:intdot/<3.1.6 밖입니다.
+
+[조건 대조]
+  일치    : vendor=Siemens, product_name=SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0)
+  불일치   : controller_firmware=V3.1.6 ∉ vers:intdot/<3.1.6
+  누락    : -
+
+[근거]
+  영향 범위 원문 : 'vers:intdot/<3.1.6'
+  권고 원문 해시 : 0c930a4df7d31d27a6c1a36fddba992e8643a08c5aefdc63bc56aa045e272766
+  권고 개정일    : 2026-05-14T06:00:00.000000Z
+
+[재현 정보]
+  as_of=2026-09-11  rule=applicability/1.1.0  parser=csaf-2.0/2
+  input_hash=b000c00ad52f41e2f6a5c477353f95c9c51a04297c4fdb3495cef44583d2a4d0

@@ -1,0 +1,30 @@
+==============================================================================
+공격 경로  대상=plc-eol  as_of=2026-09-11  토폴로지=purdue-62443-reference.json
+==============================================================================
+[합성 토폴로지] 표준의 계층 구조를 따른 합성 토폴로지입니다. 공개 데이터셋이 아니며 실제 공장의 관측 결과가 아닙니다. 경로 탐지 정확도의 근거로 사용할 수 없습니다 (ADR-013).
+
+도달성: 미상 — 경로 4개가 있으나 모두 추론·미상 엣지를 포함합니다 (추론은 확정으로 승격하지 않습니다)
+
+경로 4개
+  [inferred] 확신도 0.32 · 4홉  internet -> vpn-gw -> jump-host -> ews-l3-002 -> plc-eol
+      internet --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
+      vpn-gw --can_reach rdp/3389--> jump-host  [observed]  능력: 네트워크 도달
+      jump-host --can_reach rdp/3389--> ews-l3-002  [observed]  능력: 네트워크 도달, 자격증명 보유
+      ews-l3-002 --administers modbus_tcp/502--> plc-eol  [inferred]  능력: 네트워크 도달, 자격증명 보유, 코드 실행, 제어 쓰기
+      가장 약한 엣지: ews-l3-002->plc-eol:administers
+  [inferred] 확신도 0.32 · 4홉  vendor-remote -> vpn-gw -> jump-host -> ews-l3-002 -> plc-eol
+      vendor-remote --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
+      vpn-gw --can_reach rdp/3389--> jump-host  [observed]  능력: 네트워크 도달
+      jump-host --can_reach rdp/3389--> ews-l3-002  [observed]  능력: 네트워크 도달, 자격증명 보유
+      ews-l3-002 --administers modbus_tcp/502--> plc-eol  [inferred]  능력: 네트워크 도달, 자격증명 보유, 코드 실행, 제어 쓰기
+      가장 약한 엣지: ews-l3-002->plc-eol:administers
+  [unknown] 확신도 0.00 · 2홉  internet -> vpn-gw -> plc-eol
+      internet --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
+      vpn-gw --can_reach modbus_tcp/502--> plc-eol  [unknown]  능력: 네트워크 도달, 제어 쓰기
+      가장 약한 엣지: vpn-gw->plc-eol:can_reach
+
+차단 후보 (끊기는 공격 경로 / 영향받는 정상 통신)
+  vpn-gw->plc-eol:can_reach : 공격 경로 2개 차단, 정상 통신 0개 영향
+  ews-l3-002->plc-eol:administers : 공격 경로 2개 차단, 정상 통신 1개 영향
+  internet->vpn-gw:can_reach : 공격 경로 2개 차단, 정상 통신 1개 영향
+  점수가 아니라 정수 두 개로 비교합니다 (설계 원칙 P6).

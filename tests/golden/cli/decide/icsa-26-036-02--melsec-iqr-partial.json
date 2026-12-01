@@ -1,0 +1,48 @@
+{
+  "as_of": "2026-09-11",
+  "asset_id": "melsec-iqr-partial",
+  "cves": [
+    "CVE-2025-15080"
+  ],
+  "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:H",
+  "decisive_conditions": [
+    "식별 수준 Composite — 제조사 일치, 제품군 토큰이 제품명에 포함되나 모델 특정 불가",
+    "버전 47 가 영향 범위 <=48 에 포함됩니다.",
+    "제품 식별이 Composite 수준이라 '확인'이 아닌 '가능성 높음'으로 유지합니다."
+  ],
+  "evidence": {
+    "advisory_id": "ICSA-26-036-02",
+    "advisory_sha256": "a19eb4b23f27c0978782d132a92db59c8be1bdd8eff3a1dd178b91e9eda63d76",
+    "advisory_title": "Mitsubishi Electric MELSEC iQ-R Series",
+    "current_release_date": "2026-02-05T07:00:00.000000Z",
+    "publisher": "CISA",
+    "publisher_category": "coordinator",
+    "raw_expression": "<=48",
+    "source_path": "icsa-26-036-02.json"
+  },
+  "fields": {
+    "matched": [
+      "vendor=Mitsubishi Electric",
+      "product_name=MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+      "controller_firmware=47 ∈ <=48"
+    ],
+    "mismatched": [],
+    "missing": []
+  },
+  "grants": [
+    "code_exec",
+    "control_write"
+  ],
+  "identity_confidence": 0.7,
+  "identity_level": "Composite",
+  "input_hash": "83bd4244e990ede9d5a296cfa0c097955ac96c63457a0ce99870ac0f458787d2",
+  "max_cvss": 9.4,
+  "next_best_question": "정확한 모델(주문번호)을 확인해 주세요. 확정되면 적용 확인으로 승격됩니다.",
+  "parser_version": "csaf-2.0/2",
+  "phrase_ko": "적용 가능성 높음",
+  "requires": [
+    "network"
+  ],
+  "rule_version": "applicability/1.1.0",
+  "status": "affected_likely"
+}

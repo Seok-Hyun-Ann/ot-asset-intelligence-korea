@@ -1,0 +1,35 @@
+==============================================================================
+공격 경로  대상=plc-r08pcpu  as_of=2026-09-11  토폴로지=purdue-62443-reference.json
+==============================================================================
+[합성 토폴로지] 표준의 계층 구조를 따른 합성 토폴로지입니다. 공개 데이터셋이 아니며 실제 공장의 관측 결과가 아닙니다. 경로 탐지 정확도의 근거로 사용할 수 없습니다 (ADR-013).
+
+도달성: 예 — 관측 엣지만으로 이루어진 경로 4개
+
+경로 4개
+  [confirmed] 확신도 0.90 · 5홉  internet -> vpn-gw -> jump-host -> ews-l3-002 -> hmi-l2-003 -> plc-r08pcpu
+      internet --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
+      vpn-gw --can_reach rdp/3389--> jump-host  [observed]  능력: 네트워크 도달
+      jump-host --can_reach rdp/3389--> ews-l3-002  [observed]  능력: 네트워크 도달, 자격증명 보유
+      ews-l3-002 --can_reach smb/445--> hmi-l2-003  [observed]  능력: 네트워크 도달, 자격증명 보유
+      hmi-l2-003 --can_reach modbus_tcp/502--> plc-r08pcpu  [observed]  능력: 네트워크 도달, 자격증명 보유, 제어 쓰기
+      가장 약한 엣지: ews-l3-002->hmi-l2-003:can_reach
+  [confirmed] 확신도 0.90 · 5홉  vendor-remote -> vpn-gw -> jump-host -> ews-l3-002 -> hmi-l2-003 -> plc-r08pcpu
+      vendor-remote --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
+      vpn-gw --can_reach rdp/3389--> jump-host  [observed]  능력: 네트워크 도달
+      jump-host --can_reach rdp/3389--> ews-l3-002  [observed]  능력: 네트워크 도달, 자격증명 보유
+      ews-l3-002 --can_reach smb/445--> hmi-l2-003  [observed]  능력: 네트워크 도달, 자격증명 보유
+      hmi-l2-003 --can_reach modbus_tcp/502--> plc-r08pcpu  [observed]  능력: 네트워크 도달, 자격증명 보유, 제어 쓰기
+      가장 약한 엣지: ews-l3-002->hmi-l2-003:can_reach
+  [confirmed] 확신도 0.85 · 5홉  internet -> vpn-gw -> jump-host -> historian -> hmi-l2-003 -> plc-r08pcpu
+      internet --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
+      vpn-gw --can_reach rdp/3389--> jump-host  [observed]  능력: 네트워크 도달
+      jump-host --can_reach https/443--> historian  [observed]  능력: 네트워크 도달
+      historian --depends_on opcua/4840--> hmi-l2-003  [observed]  능력: 네트워크 도달
+      hmi-l2-003 --can_reach modbus_tcp/502--> plc-r08pcpu  [observed]  능력: 네트워크 도달, 제어 쓰기
+      가장 약한 엣지: historian->hmi-l2-003:depends_on
+
+차단 후보 (끊기는 공격 경로 / 영향받는 정상 통신)
+  hmi-l2-003->plc-r08pcpu:can_reach : 공격 경로 4개 차단, 정상 통신 1개 영향
+  vpn-gw->jump-host:can_reach : 공격 경로 4개 차단, 정상 통신 1개 영향
+  ews-l3-002->hmi-l2-003:can_reach : 공격 경로 2개 차단, 정상 통신 1개 영향
+  점수가 아니라 정수 두 개로 비교합니다 (설계 원칙 P6).

@@ -1,0 +1,363 @@
+{
+ "edges": [
+  {
+   "dst": "melsec-iqr-family-only",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L1",
+   "status": "inferred"
+  },
+  {
+   "dst": "melsec-iqr-partial",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L1",
+   "status": "inferred"
+  },
+  {
+   "dst": "melsec-iqr-fw48",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L2",
+   "status": "inferred"
+  },
+  {
+   "dst": "melsec-iqr-fw49",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L2",
+   "status": "inferred"
+  },
+  {
+   "dst": "melsec-iqr-fwunknown",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L2",
+   "status": "inferred"
+  },
+  {
+   "dst": "melsec-iqr-patched",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L2",
+   "status": "inferred"
+  },
+  {
+   "dst": "melsec-iqr-r08pcpu",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L2",
+   "status": "inferred"
+  },
+  {
+   "dst": "plc-l2-014",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L2",
+   "status": "inferred"
+  },
+  {
+   "dst": "melsec-iqr-eol-remote",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "같은 구역 안이라 닿는다고 **가정**한 것입니다 — 관측이 아닙니다. 확인했다면 구역에 internal_reachability=flat_observed 를 적어 주세요",
+    "source": "site_profile"
+   },
+   "legitimate": true,
+   "src": "zone:Cell-L5",
+   "status": "inferred"
+  },
+  {
+   "dst": "zone:Cell-L2",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "외부에서 감시 제어로 들어오는 길이 있는지 **확인 필요**. 눈으로 확인하면 observed 로 올린다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "site_profile"
+   },
+   "grants": [],
+   "legitimate": true,
+   "port": null,
+   "protocol": null,
+   "src": "zone:Cell-L5",
+   "status": "unknown"
+  },
+  {
+   "dst": "zone:Cell-L1",
+   "edge_type": "can_reach",
+   "evidence": {
+    "confidence": 0.5,
+    "declared_by": "site_profile",
+    "note": "엔지니어링에서 PLC 로. 능력(grants)은 비워 둔다 — 지어내지 않는다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "site_profile"
+   },
+   "grants": [],
+   "legitimate": true,
+   "port": 102,
+   "protocol": "s7comm",
+   "src": "zone:Cell-L2",
+   "status": "unknown"
+  }
+ ],
+ "nodes": [
+  {
+   "evidence": {
+    "assets": 2,
+    "declared_by": "site_profile",
+    "note": "기본 제어 — PLC 가 있는 구역",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "site_profile"
+   },
+   "is_entry_point": false,
+   "label": "Cell-L1",
+   "node_id": "zone:Cell-L1",
+   "node_type": "zone",
+   "purdue_level": 1.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L1"
+  },
+  {
+   "asset_id": "melsec-iqr-family-only",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L1' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-family-only",
+   "node_id": "melsec-iqr-family-only",
+   "node_type": "PLC",
+   "purdue_level": 1.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L1"
+  },
+  {
+   "asset_id": "melsec-iqr-partial",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L1' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-partial",
+   "node_id": "melsec-iqr-partial",
+   "node_type": "PLC",
+   "purdue_level": 1.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L1"
+  },
+  {
+   "evidence": {
+    "assets": 6,
+    "declared_by": "site_profile",
+    "note": "감시 제어 — HMI·엔지니어링",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "site_profile"
+   },
+   "is_entry_point": false,
+   "label": "Cell-L2",
+   "node_id": "zone:Cell-L2",
+   "node_type": "zone",
+   "purdue_level": 2.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-fw48",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L2' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-fw48",
+   "node_id": "melsec-iqr-fw48",
+   "node_type": "PLC",
+   "purdue_level": 2.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-fw49",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L2' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-fw49",
+   "node_id": "melsec-iqr-fw49",
+   "node_type": "PLC",
+   "purdue_level": 2.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-fwunknown",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L2' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-fwunknown",
+   "node_id": "melsec-iqr-fwunknown",
+   "node_type": "PLC",
+   "purdue_level": 2.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-patched",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L2' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-patched",
+   "node_id": "melsec-iqr-patched",
+   "node_type": "PLC",
+   "purdue_level": 2.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-r08pcpu",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L2' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-r08pcpu",
+   "node_id": "melsec-iqr-r08pcpu",
+   "node_type": "PLC",
+   "purdue_level": 2.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "plc-l2-014",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L2' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Example Controls"
+   },
+   "label": "plc-l2-014",
+   "node_id": "plc-l2-014",
+   "node_type": "PLC",
+   "purdue_level": 2.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L2"
+  },
+  {
+   "evidence": {
+    "assets": 1,
+    "declared_by": "site_profile",
+    "note": "외부 경계. 안전 중요가 아니다 — 이 구역 설비는 H02 가 확정된다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "site_profile"
+   },
+   "is_entry_point": true,
+   "label": "Cell-L5",
+   "node_id": "zone:Cell-L5",
+   "node_type": "zone",
+   "purdue_level": 5.0,
+   "safety_criticality": "low",
+   "zone": "Cell-L5"
+  },
+  {
+   "asset_id": "melsec-iqr-eol-remote",
+   "evidence": {
+    "declared_by": "site_profile",
+    "note": "자산대장이 이 설비를 'Cell-L5' 구역으로 선언했습니다",
+    "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+    "source": "asset_register",
+    "vendor": "Mitsubishi Electric"
+   },
+   "label": "melsec-iqr-eol-remote",
+   "node_id": "melsec-iqr-eol-remote",
+   "node_type": "PLC",
+   "purdue_level": 5.0,
+   "safety_criticality": "high",
+   "zone": "Cell-L5"
+  }
+ ],
+ "provenance": {
+  "assets": 9,
+  "conduits_complete": false,
+  "edges_may_be_incomplete": true,
+  "incomplete_reason": "사이트 프로파일은 **아는 연결만** 적은 것입니다 (conduits_complete 가 선언되지 않았습니다)",
+  "note": "자산대장의 구역 선언으로 만든 **골격**입니다. 기본 엣지는 `inferred`·`unknown` 이고 관측이 아니므로 그대로는 도달성이 확정되지 않습니다 (ADR-014/050). 확정까지 가려면 **둘 다** 사람이 확인해 선언해야 합니다 — 구역 간 연결에 status=observed, 평평한 구역에 internal_reachability=flat_observed.",
+  "site": "합성 예시 사이트",
+  "site_sha256": "2b927a221433e61e5abc8d70ec292ec51e4a7321cfc9d8779f5c5a9d9a457728",
+  "site_source": "site-fixtures.json",
+  "source": "site_profile",
+  "synthetic": false,
+  "what_is_declared": "구역·Purdue 레벨·안전 중요도·구역 간 연결은 사람이 선언한 값입니다. 자산의 소속 구역은 자산대장이 말한 것입니다. **관측된 통신은 하나도 없습니다.**",
+  "zones": 3
+ }
+}

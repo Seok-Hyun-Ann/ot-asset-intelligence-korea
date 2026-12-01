@@ -1,0 +1,28 @@
+========================================================================
+[--] 정보 부족  (insufficient_information)
+========================================================================
+자산        : melsec-iqr-eol-remote
+권고        : ICSA-26-036-02 — Mitsubishi Electric MELSEC iQ-R Series
+공급자      : CISA (coordinator)
+식별 수준   : Deterministic (확신 0.92)
+
+[결론을 바꾼 조건]
+  · 식별 수준 Deterministic — 제조사와 제품명이 정규화 후 완전 일치
+  · 버전을 확인할 수 없어 영향 범위 <=48 와 대조하지 못했습니다. 미상을 '해당 없음'으로 처리하지 않습니다.
+
+[조건 대조]
+  일치    : vendor=Mitsubishi Electric, product_name=MELSEC iQ-R Series R08/16/32/120PCPU firmware
+  불일치   : -
+  누락    : controller_firmware.version
+
+[다음 최적 질문]
+  controller_firmware 의 정확한 버전을 확인해 주세요. 현재 영향 범위는 <=48 이며, 이 값 하나로 적용 확인과 비영향 확인이 갈립니다.
+
+[근거]
+  영향 범위 원문 : '<=48'
+  권고 원문 해시 : a19eb4b23f27c0978782d132a92db59c8be1bdd8eff3a1dd178b91e9eda63d76
+  권고 개정일    : 2026-02-05T07:00:00.000000Z
+
+[재현 정보]
+  as_of=2026-09-11  rule=applicability/1.1.0  parser=csaf-2.0/2
+  input_hash=a57d642895738da5d0b3f37d48dc87445046241841b17166cbcf1e43aff58cc5
