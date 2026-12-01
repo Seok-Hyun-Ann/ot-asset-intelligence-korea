@@ -1,0 +1,198 @@
+{
+ "facets": {
+  "asset_type": [
+   "PLC"
+  ],
+  "factory": [
+   "Factory-A",
+   "Factory-B",
+   "Factory-C",
+   "Factory-D"
+  ],
+  "level": [
+   "L1",
+   "L2",
+   "L3",
+   "L5"
+  ],
+  "zone": [
+   "Cell-L1",
+   "Cell-L2",
+   "Cell-L3",
+   "Cell-L4",
+   "Cell-L5",
+   "Lab"
+  ]
+ },
+ "items": [
+  {
+   "asset_id": "melsec-iqr-eol-remote",
+   "asset_type": "PLC",
+   "factory": "Factory-C",
+   "firmware": null,
+   "level": "L5",
+   "lifecycle": "EOL",
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L5"
+  },
+  {
+   "asset_id": "melsec-iqr-family-only",
+   "asset_type": "PLC",
+   "factory": "Factory-B",
+   "firmware": null,
+   "level": "L1",
+   "lifecycle": null,
+   "model": "MELSEC iQ-R Series",
+   "safety": "medium",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L1"
+  },
+  {
+   "asset_id": "melsec-iqr-fw48",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": "48",
+   "level": "L5",
+   "lifecycle": "supported",
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-fw49",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": "49",
+   "level": "L5",
+   "lifecycle": null,
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-fwunknown",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": null,
+   "level": "L2",
+   "lifecycle": "supported",
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-lowrisk",
+   "asset_type": "PLC",
+   "factory": "Factory-D",
+   "firmware": "49",
+   "level": "L5",
+   "lifecycle": "supported",
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "low",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Lab"
+  },
+  {
+   "asset_id": "melsec-iqr-partial",
+   "asset_type": "PLC",
+   "factory": "Factory-B",
+   "firmware": "47",
+   "level": "L3",
+   "lifecycle": null,
+   "model": "MELSEC iQ-R Series",
+   "safety": "medium",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L1"
+  },
+  {
+   "asset_id": "melsec-iqr-patched",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": "49",
+   "level": "L3",
+   "lifecycle": null,
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-r08pcpu",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": "48",
+   "level": "L3",
+   "lifecycle": null,
+   "model": "MELSEC iQ-R Series R08PCPU",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "melsec-iqr-stale",
+   "asset_type": "PLC",
+   "factory": "Factory-C",
+   "firmware": "48",
+   "level": "L3",
+   "lifecycle": null,
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "low",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L4"
+  },
+  {
+   "asset_id": "plc-l2-014",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": "3.1",
+   "level": "L3",
+   "lifecycle": null,
+   "model": "XC-300",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Example Controls",
+   "zone": "Cell-L2"
+  },
+  {
+   "asset_id": "s7-1518-mfp-v316",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": "V3.1.6",
+   "level": "L3",
+   "lifecycle": null,
+   "model": "CPU 1518-4 PN/DP MFP",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Siemens",
+   "zone": "Cell-L3"
+  }
+ ],
+ "total": 12
+}

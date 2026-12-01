@@ -1,0 +1,146 @@
+{
+ "advisories": {
+  "after": 2,
+  "before": 0,
+  "total": 2
+ },
+ "after": "2026-09-11",
+ "before": "2026-02-01",
+ "caveat": "자산은 두 시점 모두 현재 상태입니다. 관측 시각을 과거로 고쳐 쓰지 않기 때문에, 앞 시점 열은 '그때의 현장' 이 아니라 '그 시점에 알려져 있던 권고문으로 지금의 자산을 다시 판정한 것' 입니다.",
+ "changes": [
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P0",
+   "after_status": "affected_confirmed",
+   "asset_id": "melsec-iqr-fw48",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P?",
+   "after_status": "affected_likely",
+   "asset_id": "melsec-iqr-partial",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P1",
+   "after_status": "insufficient_information",
+   "asset_id": "melsec-iqr-eol-remote",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P1",
+   "after_status": "affected_confirmed",
+   "asset_id": "melsec-iqr-r08pcpu",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P3",
+   "after_status": "candidate",
+   "asset_id": "melsec-iqr-family-only",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P3",
+   "after_status": "insufficient_information",
+   "asset_id": "melsec-iqr-fwunknown",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P3",
+   "after_status": "stale",
+   "asset_id": "melsec-iqr-stale",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P4",
+   "after_status": "not_affected_confirmed",
+   "asset_id": "melsec-iqr-fw49",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P4",
+   "after_status": "not_affected_confirmed",
+   "asset_id": "melsec-iqr-lowrisk",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "after": "P4",
+   "after_status": "fixed",
+   "asset_id": "melsec-iqr-patched",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-071-04",
+   "after": "P4",
+   "after_status": "not_affected_confirmed",
+   "asset_id": "s7-1518-mfp-v316",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  }
+ ],
+ "counts": {
+  "등급 변경": 0,
+  "비교 불가": 0,
+  "사라짐": 0,
+  "새로 생김": 11
+ },
+ "kev": {
+  "after": 1705,
+  "before": 1501
+ },
+ "order": [
+  "새로 생김",
+  "등급 변경",
+  "사라짐",
+  "비교 불가"
+ ],
+ "policy_version": "policy/91b69293f2a4",
+ "rows": {
+  "after": 11,
+  "before": 0
+ },
+ "seconds": 0.0,
+ "truncated": 0,
+ "uncertain_advisories": 0
+}

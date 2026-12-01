@@ -1,0 +1,72 @@
+{
+ "facets": {
+  "asset_type": [
+   "PLC"
+  ],
+  "factory": [
+   "Factory-A",
+   "Factory-B",
+   "Factory-C",
+   "Factory-D"
+  ],
+  "level": [
+   "L1",
+   "L2",
+   "L3",
+   "L5"
+  ],
+  "zone": [
+   "Cell-L1",
+   "Cell-L2",
+   "Cell-L3",
+   "Cell-L4",
+   "Cell-L5",
+   "Lab"
+  ]
+ },
+ "items": [
+  {
+   "asset_id": "melsec-iqr-eol-remote",
+   "asset_type": "PLC",
+   "factory": "Factory-C",
+   "firmware": null,
+   "level": "L5",
+   "lifecycle": "EOL",
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L5"
+  },
+  {
+   "asset_id": "melsec-iqr-family-only",
+   "asset_type": "PLC",
+   "factory": "Factory-B",
+   "firmware": null,
+   "level": "L1",
+   "lifecycle": null,
+   "model": "MELSEC iQ-R Series",
+   "safety": "medium",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L1"
+  },
+  {
+   "asset_id": "melsec-iqr-fw48",
+   "asset_type": "PLC",
+   "factory": "Factory-A",
+   "firmware": "48",
+   "level": "L5",
+   "lifecycle": "supported",
+   "model": "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "safety": "high",
+   "synthetic": true,
+   "updated_as_of": "2026-09-11",
+   "vendor": "Mitsubishi Electric",
+   "zone": "Cell-L2"
+  }
+ ],
+ "total": 10
+}
