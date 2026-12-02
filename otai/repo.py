@@ -20,7 +20,7 @@ from typing import Dict, List, Optional
 
 from .safeio import bounded_json_load
 from .db import Conn, translate_ddl
-from .model import Asset, asset_from_dict
+from .model import Asset, asset_from_dict, check_component_methods
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS zone (
@@ -84,6 +84,9 @@ class Repo:
 
     # ---- 쓰기 -------------------------------------------------------------
     def put(self, body: dict, as_of: str) -> str:
+        # 저장소로 들어오는 문은 여기 하나다 (웹 POST · --seed · 프로젝트 파일 · 자산대장).
+        # 모르는 method 는 들이지 않는다 — 들어온 뒤에는 읽을 때마다 전수 계산이 멈춘다 (ADR-052 F12).
+        check_component_methods(body)
         aid = body["asset_id"]
         loc = body.get("location") or {}
         row = self.conn.one("SELECT created_as_of FROM asset_row WHERE asset_id=?", (aid,))
@@ -113,7 +116,14 @@ class Repo:
         n = 0
         for p in sorted(Path(directory).glob("*.json")):
             try:
-                self.put(bounded_json_load(p), as_of)
+                body = bounded_json_load(p)
+            except Exception:
+                continue
+            # 모르는 method 는 건너뛰지 않고 멈춘다 — 말없이 건너뛰면 그 장비가 목록에서 사라진다 (ADR-052 F12).
+            if isinstance(body, dict):
+                check_component_methods(body)
+            try:
+                self.put(body, as_of)
                 n += 1
             except Exception:
                 continue

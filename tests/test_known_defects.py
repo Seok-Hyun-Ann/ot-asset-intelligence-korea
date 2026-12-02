@@ -1061,3 +1061,160 @@ def test_f11_method_is_part_of_input_hash(tmp_path, other):
     changed = _decide_a1(_method_asset(tmp_path, other, tag=other))
     assert changed.input_hash != manual.input_hash, (
         f"method 가 manual → {other} 로 달라졌는데(판정 {manual.status} → {changed.status}) input_hash 가 같습니다")
+
+
+# ── F12 · 모르는 method 가 관측값으로 통한다 — 오타·대문자·빈칸이 '확인' 판정까지 간다 (사용자 결정: 오타는 오류, 빈칸은 미확인)
+KNOWN_OBSERVED = ["manual", "import", "capture"]
+KNOWN_CLAIMED = ["project_file", "project"]
+UNKNOWN_METHODS = ["Manual", "MANUAL", "pcap", "manaul", " manual", "manual ", "zeek_observed", " ", 1, True]
+UNKNOWN_IDS = ["Manual", "MANUAL", "pcap", "typo-manaul", "leading-space", "trailing-space", "zeek_observed",
+               "only-space", "int-1", "bool-true"]
+BLANK_METHODS = [support.ABSENT, None, ""]
+BLANK_IDS = ["absent", "null", "empty"]
+
+
+@pytest.mark.parametrize("method", KNOWN_OBSERVED)
+def test_f12_control_known_observed_methods_still_confirm(tmp_path, method):
+    """대조군: 아는 관측값은 지금처럼 확정 판정에 도달한다."""
+    assert _decide_a1(_method_asset(tmp_path, method)).status == "not_affected_confirmed"
+    assert _decide_a1(_method_asset(tmp_path, method, base="melsec-iqr-fw48")).status == "affected_confirmed"
+
+
+@pytest.mark.parametrize("method", KNOWN_CLAIMED)
+def test_f12_control_known_claimed_methods_still_cannot_confirm(tmp_path, method):
+    """대조군: 아는 설정값은 지금처럼 확정 판정에 도달하지 못한다 (ADR-038 · F7)."""
+    assert _decide_a1(_method_asset(tmp_path, method)).status == "insufficient_information"
+    assert _decide_a1(_method_asset(tmp_path, method, base="melsec-iqr-fw48")).status == "affected_likely"
+
+
+def test_f12_control_every_committed_asset_loads():
+    """대조군: 저장소의 예시 자산 12개는 전부 아는 값이라 그대로 읽힌다."""
+    from otai.model import load_asset
+    methods = sorted({c.method for a in ASSET_IDS for c in load_asset(REPO / asset_path(a)).components})
+    assert methods == ["manual"]
+
+
+def _rejection(fn, *args) -> str:
+    """ValueError 로 거부되면 그 문구를 돌려준다. 거부되지 않거나 다른 예외면 AssertionError."""
+    try:
+        fn(*args)
+    except ValueError as exc:
+        return str(exc)
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"ValueError 가 아니라 {type(exc).__name__} 가 났습니다: {exc}") from exc
+    raise AssertionError("거부되지 않았습니다")
+
+
+@pytest.mark.parametrize("method", UNKNOWN_METHODS, ids=UNKNOWN_IDS)
+def test_f12_unknown_method_is_rejected_when_the_asset_is_loaded(tmp_path, method):
+    msg = _rejection(_method_asset, tmp_path, method)
+    missing = [m for m in KNOWN_OBSERVED + KNOWN_CLAIMED if m not in msg]
+    assert missing == [], f"거부 문구가 쓸 수 있는 값을 다 말하지 않습니다 (빠진 것 {missing}): {msg}"
+    assert "melsec-iqr-fw49" in msg and repr(method) in msg, f"어느 자산의 어떤 값인지 말하지 않습니다: {msg}"
+
+
+@pytest.mark.parametrize("method", BLANK_METHODS, ids=BLANK_IDS)
+def test_f12_blank_method_cannot_reach_a_confirmed_verdict(tmp_path, method):
+    not_affected = _decide_a1(_method_asset(tmp_path, method))
+    affected = _decide_a1(_method_asset(tmp_path, method, base="melsec-iqr-fw48"))
+    assert (not_affected.status, affected.status) == ("insufficient_information", "affected_likely"), (
+        "확인 방법이 비어 있는데 확정 판정에 도달했습니다")
+
+
+@pytest.mark.parametrize("method", BLANK_METHODS, ids=BLANK_IDS)
+def test_f12_blank_method_card_does_not_call_it_a_project_file(tmp_path, method):
+    """빈칸은 '모른다' 이지 '프로젝트 파일' 이 아니다 — 카드가 없는 출처를 지어내지 않는다."""
+    d = _decide_a1(_method_asset(tmp_path, method))
+    text = " ".join(d.decisive_conditions)
+    if "프로젝트 파일" in text:
+        raise AssertionError(f"빈칸을 프로젝트 파일이라고 설명합니다: {text}")
+    assert "확인 방법" in text, f"확인 방법이 비어 있다는 말이 없습니다: {text}"
+
+
+@pytest.mark.parametrize("method", ["Manual", "pcap"])
+def test_f12_repo_refuses_to_store_an_unknown_method(tmp_path, method):
+    from otai.repo import Repo
+    body = support.load_body(asset_path("melsec-iqr-fw49"))
+    body["components"][0]["method"] = method
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        _rejection(r.put, body, AS_OF)
+        assert r.count() == 0
+    finally:
+        r.close()
+
+
+def test_f12_api_rejects_an_unknown_method_with_400(make_client):
+    c = make_client()
+    body = support.load_body(asset_path("melsec-iqr-fw49"))
+    body["asset_id"] = "t-f12-new"
+    body["components"][0]["method"] = "Manual"
+    r = c.post("/api/assets", json=body)
+    assert r.status_code == 400, f"{r.status_code}: {r.text[:200]}"
+    assert "manual" in r.json()["detail"] and c.get("/api/assets/t-f12-new").status_code == 404
+
+
+def test_f12_control_api_accepts_known_and_blank_methods(make_client):
+    """대조군: 아는 값과 빈칸은 웹으로 그대로 들어온다 (빈칸은 판정에서 미확인으로 다룬다)."""
+    c = make_client()
+    for i, method in enumerate(["manual", "import", "project", ""]):
+        body = support.load_body(asset_path("melsec-iqr-fw49"))
+        body["asset_id"] = f"t-f12-ok-{i}"
+        body["components"][0]["method"] = method
+        assert c.post("/api/assets", json=body).status_code == 200
+
+
+def test_f12_seed_directory_does_not_silently_skip_an_unknown_method(tmp_path):
+    """--seed 가 오타 난 자산을 말없이 건너뛰면 그 장비는 행동 큐에서 사라진다 — 멈추고 말해야 한다."""
+    from otai.repo import Repo
+    d = tmp_path / "seed"
+    d.mkdir()
+    for name, method in (("melsec-iqr-fw48", "manual"), ("melsec-iqr-fw49", "Manual")):
+        body = support.load_body(asset_path(name))
+        body["components"][0]["method"] = method
+        (d / f"{name}.json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        msg = _rejection(r.import_dir, d, AS_OF)
+        assert "melsec-iqr-fw49" in msg and "'Manual'" in msg, msg
+    finally:
+        r.close()
+
+
+def test_f12_a_stored_unknown_method_stops_the_sweep_and_says_why(sandbox, tmp_path, monkeypatch):
+    """이미 DB 에 든 모르는 값(이 검사가 생기기 전에 들어온 것)은 관측값으로 읽히지 않는다 —
+    행동 큐 · 노출 목록 · 그 자산의 판정이 전부 이유를 말하며 멈춘다. 고치기 전에는 '비영향 확인' 으로
+    조용히 계산됐다. 빈 목록(200)으로 답하면 '할 일 없음' 으로 읽힌다 — 그것도 실패다."""
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from otai import api
+    from otai.repo import Repo
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    monkeypatch.setattr(api, "ROOT", sandbox)
+    db = str(tmp_path / "otai.db")
+    body = support.load_body(asset_path("melsec-iqr-fw49"))
+    r = Repo(db)
+    try:
+        r.put(body, AS_OF)
+        body["components"][0]["method"] = "Manual"
+        r.conn.execute("UPDATE asset_row SET body_json = ? WHERE asset_id = ?",      # 검사를 거치지 않고 들어온 행
+                       (json.dumps(body, ensure_ascii=False), body["asset_id"]))
+        r.conn.commit()
+    finally:
+        r.close()
+    app = api.build_app(db=db, advisory_paths=[sandbox / A1], as_of=AS_OF, topology=None, kev_path=sandbox / KEV)
+    try:
+        c = TestClient(app, raise_server_exceptions=False)
+        seen = {path: c.get(path) for path in ("/api/actions", "/api/actions.csv", "/api/exposures",
+                                                "/api/assets/melsec-iqr-fw49/findings",
+                                                "/api/assets/melsec-iqr-fw49/mindmap")}
+        answered = [path for path, resp in seen.items() if resp.status_code == 200]
+        if answered:
+            raise AssertionError(f"모르는 method 가 든 행이 있는데 정상 응답을 냈습니다: {answered}")
+        silent = [(path, resp.status_code) for path, resp in seen.items()
+                  if resp.status_code != 503 or "'Manual'" not in resp.text]
+        assert silent == [], f"이유를 말하지 않고 실패했습니다: {silent}"
+    finally:
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()

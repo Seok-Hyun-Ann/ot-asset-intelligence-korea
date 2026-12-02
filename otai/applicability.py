@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Tuple
 from .csaf import Advisory, ProductEntry
 from .identity import IdentityResult, resolve_product
 from .logic import Tri
-from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, parse_ts
+from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, parse_ts, CLAIMED_METHODS, OBSERVED_METHODS
 from .capability import grants_from_cvss, requires_from_cvss
 from .versions import above_upper_end, in_range, parse_range
 
@@ -61,12 +61,15 @@ CONFIRMED_STATES = ("affected_confirmed", "not_affected_confirmed")
 #:
 #: 식별(주문번호)은 여기 해당하지 않는다 — 그건 문서화된 현장 기록이고,
 #: 오래되면 신선도 정책이 따로 잡는다.
-CLAIMED_METHODS = ("project_file", "project")
+#:
+#: 목록은 `model.py` 에 있다 — 자산을 읽는 쪽이 모르는 값을 거부할 때 같은 목록을 쓴다.
+#: **관측값이라고 아는 것만 관측값이다** (ADR-052 F12). 예전에는 거꾸로 '설정값이라고
+#: 아는 것만 설정값' 이어서, 오타·대문자·빈칸이 전부 관측값으로 통했다.
 
 
 def is_claimed(component) -> bool:
-    """이 부품의 버전이 관측값이 아니라 설정값인가."""
-    return bool(component is not None and component.method in CLAIMED_METHODS)
+    """이 부품의 버전을 확정 근거로 쓸 수 없는가 — 설정값이거나 확인 방법이 비어 있다."""
+    return bool(component is not None and component.method not in OBSERVED_METHODS)
 
 
 @dataclass
@@ -392,11 +395,19 @@ def decide_applicability(
     in_gap = version_verdict is Tri.FALSE and bool(below_fix)
     # 이 버전이 관측값인가 설정값인가. 아래 결론 단계가 이걸 본다 (ADR-038).
     claimed = is_claimed(deciding)
-    if claimed:
+    # 확인 방법이 비어 있는 것은 '프로젝트 파일' 이 아니라 '모른다' 다 — 없는 출처를 지어내지 않는다 (F12).
+    from_project = claimed and deciding.method in CLAIMED_METHODS
+    if from_project:
         conditions.append(
             "이 버전은 엔지니어링 프로젝트 파일에 **설정된** 값입니다. 장비에서 읽은 "
             "값이 아니므로 확정 근거로 쓰지 않습니다."
         )
+    elif claimed:
+        conditions.append(
+            "이 버전을 **어떻게 확인했는지(확인 방법)가 적혀 있지 않습니다.** 장비에서 "
+            "읽은 값인지 알 수 없으므로 확정 근거로 쓰지 않습니다."
+        )
+    stated = "설정된" if from_project else "적힌"
     if version_verdict is Tri.TRUE:
         matched.append("%s=%s ∈ %s" % (comp_desc, deciding.version_raw, raw_expression))
         conditions.append(
@@ -475,25 +486,27 @@ def decide_applicability(
         if version_verdict is Tri.TRUE:
             status = "affected_likely"
             conditions.append(
-                "설정된 버전이 영향 범위 안이지만, 실제 장비의 버전을 확인하기 "
-                "전에는 '확인'이 아닌 '가능성 높음'으로 유지합니다."
+                "%s 버전이 영향 범위 안이지만, 실제 장비의 버전을 확인하기 "
+                "전에는 '확인'이 아닌 '가능성 높음'으로 유지합니다." % stated
             )
         elif version_verdict is Tri.FALSE:
             # 범위 밖이어도 **비영향으로 확정하지 않는다.** 프로젝트가 최신이
             # 아닐 수 있고, 그 경우 실제 장비는 영향 범위 안에 있다.
             status = "insufficient_information"
             conditions.append(
-                "설정된 버전은 영향 범위 밖이지만, 그것이 실제 장비의 버전이라는 "
-                "증거가 없습니다. 미상을 '해당 없음'으로 처리하지 않습니다."
+                "%s 버전은 영향 범위 밖이지만, 그것이 실제 장비의 버전이라는 "
+                "증거가 없습니다. 미상을 '해당 없음'으로 처리하지 않습니다." % stated
             )
         else:
             # 비교 자체를 못 했다. '범위 밖' 이라고 말하면 거짓이다 — 위쪽 4단계가
             # 이미 "대조하지 못했습니다" 를 달아 뒀으므로 덧붙이지 않는다.
             status = "insufficient_information"
-        question = question or (
+        question = question or ((
             "%s 의 **실제** 펌웨어 버전을 장비에서 확인해 주세요. 프로젝트 파일의 "
-            "설정값(%s)과 다를 수 있습니다." % (comp_desc, deciding.version_raw
-                                        if deciding else "미상")
+            "설정값(%s)과 다를 수 있습니다." if from_project else
+            "%s 의 **실제** 펌웨어 버전을 장비에서 확인해 주세요. 적혀 있는 값(%s)은 "
+            "확인 방법이 비어 있어 근거로 쓰지 못합니다.")
+            % (comp_desc, deciding.version_raw if deciding else "미상")
         )
     elif ident.is_matched:
         if version_verdict is Tri.TRUE:

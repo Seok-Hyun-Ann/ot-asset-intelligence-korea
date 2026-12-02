@@ -35,6 +35,7 @@ from .lifecycle import resolve as lifecycle_resolve
 from .logic import Tri
 from .paths import blocking_candidates, evaluate_reachability, find_paths
 from .policy import DEFAULT_POLICY, active_policy, preview as policy_preview
+from .model import UnknownMethod
 from .priority import BUCKET_ORDER, BUCKET_PHRASES, LENS_PRESETS, evaluate_priority, sort_queue
 from .repo import Repo, completeness
 from .safeio import (MAX_CAPTURE_BYTES, MAX_CSV_BYTES, MAX_JSON_BYTES,
@@ -259,6 +260,13 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     app = FastAPI(title="OT 자산 취약점 관리", docs_url="/api/docs", redoc_url=None)
     app.add_middleware(BoundedBody)
 
+    @app.exception_handler(UnknownMethod)
+    async def _stored_unknown_method(_request, exc):
+        # 이 검사가 생기기 전에 DB 에 들어간 모르는 method (ADR-052 F12). 관측값으로 읽지도,
+        # 이유 없는 500 으로 죽지도 않는다 — 어느 자산의 어떤 값인지 말한다.
+        return JSONResponse(status_code=503,
+                            content={"detail": "저장된 자산을 읽지 못했습니다: %s" % exc})
+
     # ---------------------------------------------------------------- 공통
     def _adv(advisory_id: str):
         for a in advisories:
@@ -417,7 +425,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     def create_asset(body: dict = Body(...)):
         if not body.get("asset_id"):
             raise HTTPException(400, "asset_id 가 필요합니다")
-        repo.put(body, CTX["as_of"])
+        try:
+            repo.put(body, CTX["as_of"])
+        except ValueError as exc:                 # 모르는 method (ADR-052 F12)
+            raise HTTPException(400, str(exc))
         store.log("import_applied", as_of=CTX["as_of"], actor="web",
                   subject=body["asset_id"], detail={"via": "POST /api/assets"})
         return {"asset_id": body["asset_id"], "level": completeness(body)}
@@ -651,6 +662,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     def exposures(asset_id: str = None):
         """표 4 의 노출·구성 위험. 권고문과 무관하게 존재한다."""
         sweep_ready.wait(timeout=600)
+        if sweep["state"] == "실패":       # 빈 목록으로 답하면 '노출 없음' 으로 읽힌다 (ADR-052 F12)
+            raise HTTPException(503, "전수 계산에 실패했습니다: %s" % sweep["error"])
         rows = [(r, f) for r, f in sweep["exposures"]
                 if not asset_id or r["asset_id"] == asset_id]
         order = {"P0": 0, "P?": 1, "P1": 2, "P2": 3, "P3": 4, "P4": 5}
