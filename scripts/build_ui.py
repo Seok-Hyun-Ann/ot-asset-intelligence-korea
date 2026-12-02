@@ -34,6 +34,7 @@ from otai.applicability import PHRASES, decide_applicability      # noqa: E402
 from otai.attack import find_bundle, load_attack                  # noqa: E402
 from otai.csaf import load_advisory                               # noqa: E402
 from otai.kev import find_snapshot, load_kev                      # noqa: E402
+from otai.timeline import kev_at                                 # noqa: E402
 from otai.model import load_asset                                 # noqa: E402
 from otai.paths import blocking_candidates, find_paths            # noqa: E402
 from otai.priority import (BUCKET_ORDER, BUCKET_PHRASES,          # noqa: E402
@@ -146,7 +147,8 @@ def build_records(assets, advisories, topo, kev):
             for as_of in AS_OF_CHOICES:
                 d = decide_applicability(a, adv, as_of=as_of)
                 for topo_on in (False, True):
-                    it = evaluate_priority(d, a, kev=kev,
+                    # 시점마다 그때까지 알려진 KEV 만 쓴다 (ADR-037 · ADR-052 F2)
+                    it = evaluate_priority(d, a, kev=kev_at(kev, as_of),
                                            topology=topo if topo_on else None)
                     records.append({
                         "asset": a.asset_id,

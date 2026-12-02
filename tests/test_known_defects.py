@@ -6,9 +6,12 @@ known_defects.KNOWN_DEFECTS 항목을 함께 지운다. 0.5단계에서 전부 �
 전제가 깨진 경우(테스트가 엉뚱한 이유로 실패하는 경우)는 pytest.fail 로 알린다 —
 xfail(raises=AssertionError) 에 걸리지 않아 '실패' 로 보인다.
 """
+import ast
+import contextlib
 import csv
 import io
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -134,7 +137,6 @@ def test_f2_control_kev_known_on_as_of_shows_up(sandbox):
     assert "KEV: CVE-2025-15080" in r.out
 
 
-@known_defect("F2")
 def test_f2_queue_ignores_kev_added_after_as_of(sandbox):
     none = run_cli(*QUEUE_FW48, "--kev", support.kev_file(sandbox / "k-none", []))
     late = run_cli(*QUEUE_FW48, "--kev", support.kev_file(sandbox / "k-late", [("CVE-2025-15080", "2026-09-12")]))
@@ -143,7 +145,6 @@ def test_f2_queue_ignores_kev_added_after_as_of(sandbox):
     assert late.out == none.out, "기준 시점 다음 날 등재된 KEV 가 판정에 들어갔습니다"
 
 
-@known_defect("F2")
 def test_f2_report_ignores_kev_added_after_as_of(sandbox):
     outs = []
     for name, entries in (("k-none", []), ("k-late", [("CVE-2025-15080", "2026-09-12")])):
@@ -164,6 +165,153 @@ def test_f2_control_report_shows_kev_known_on_as_of(sandbox):
     assert r.rc == 0, r.err
     rows = list(csv.DictReader(io.StringIO((sandbox / "out/k-past.csv").read_text(encoding="utf-8-sig"))))
     assert any("CVE-2025-15080" in row["KEV"] for row in rows), rows
+
+
+def test_f2_cli_and_device_server_never_use_an_unfiltered_kev():
+    """소스로 지키는 것 — `controls` 는 KEV 가 출력에 드러나지 않아(H01 을 가리키는 점검 항목이 없다) 행동으로 볼 수 없다.
+
+    ① cli.py · server.py 에서 `load_kev(` 를 부르는 줄은 같은 줄에서 `kev_at(` 을 거친다.
+    ② cli.py 의 `_kev(` 호출은 전부 둘째 인자가 `args.as_of` 다 (다른 날짜를 주면 거르지 않는 것과 같다).
+    """
+    bare = [f"{name}:{n}" for name in ("cli.py", "server.py")
+            for n, line in enumerate((REPO / "otai" / name).read_text(encoding="utf-8").splitlines(), 1)
+            if "load_kev(" in line and "kev_at(" not in line]
+    assert bare == [], f"기준 시점으로 거르지 않은 KEV 읽기: {bare}"
+    calls = re.findall(r"(?<!def )\b_kev\(([^()]*)\)", (REPO / "otai" / "cli.py").read_text(encoding="utf-8"))
+    assert len(calls) == 4, f"_kev 호출이 넷(queue · report · controls · policy preview)이 아닙니다: {calls}"
+    wrong = [c for c in calls if c.split(",")[-1].strip() != "args.as_of"]
+    assert wrong == [], f"_kev 의 둘째 인자가 args.as_of 가 아닙니다: {wrong}"
+
+
+def _kev_arg_is_filtered(tree: ast.AST, call: ast.Call) -> bool:
+    """evaluate_priority(...) 의 kev= 가 kev_at(...) 을 거친 값인가 (직접 부르거나, 그 이름에 대입한 값이 전부 kev_at 을 거쳤거나)."""
+    def has_kev_at(node):
+        return any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")).endswith("kev_at")
+                   for n in ast.walk(node))
+    kw = next((k.value for k in call.keywords if k.arg == "kev"), None)
+    if kw is None or has_kev_at(kw):
+        return kw is not None
+    if not isinstance(kw, ast.Name):
+        return False
+    assigned = [n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == kw.id for t in n.targets)]
+    return bool(assigned) and all(has_kev_at(v) for v in assigned)
+
+
+@pytest.mark.parametrize("script", ["build_ui.py", "demo.py", "inventory.py"])
+def test_f2_scripts_judge_with_a_filtered_kev(script):
+    """scripts/ 의 세 스크립트도 판정(evaluate_priority)에 KEV 를 넘긴다 — 넘기는 값은 kev_at 을 거친 것이어야 한다.
+    (스크립트는 테스트에서 돌리지 않는다 — 소스 구조로 지킨다.)"""
+    tree = ast.parse((REPO / "scripts" / script).read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", getattr(n.func, "attr", "")) == "evaluate_priority"]
+    if not calls:
+        pytest.fail(f"전제 깨짐: {script} 가 evaluate_priority 를 부르지 않는다")
+    bad = [c.lineno for c in calls if not _kev_arg_is_filtered(tree, c)]
+    assert bad == [], f"{script}: 거르지 않은 KEV 로 판정하는 줄 {bad}"
+
+
+# 행동으로 지키는 것 — policy preview · ask(장치 입력 서버). KEV 는 자동 탐색(data/kev 의 최신)으로만 들어간다.
+def _auto_kev(sandbox: Path, added: str) -> None:
+    """sandbox 의 data/kev 에 가장 최신 스냅샷으로 잡히는 합성 KEV 를 둔다 (CVE-2025-15080 · dateAdded=added)."""
+    support.kev_file(sandbox / "data" / "kev", [("CVE-2025-15080", added)])
+
+
+def _preview_changes(sandbox: Path) -> int:
+    """r08pcpu 의 사본(공정 안전 영향 low — H03 과 H01 의 P0 상향이 서지 않게)에 H01 하한을 P0 으로 올린 후보를 미리본다.
+    KEV 가 판정에 들어가면 H01 이 P1 로 서고 후보에서는 P0 이 된다 → '변경 1건'. 안 들어가면 변경 0건."""
+    body = support.load_body(asset_path("melsec-iqr-r08pcpu"))
+    body["operations"]["safety_criticality"] = "low"
+    (sandbox / "pv").mkdir(exist_ok=True)
+    (sandbox / "pv" / "melsec-iqr-r08pcpu.json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    (sandbox / "h01-p0.json").write_text(json.dumps({"hard_rule_floors": {"H01": "P0"}}), encoding="utf-8")
+    r = run_cli("policy", "preview", "--candidate", "h01-p0.json", "--assets", "pv", "--advisory", A1,
+                "--topology", TOPOLOGY, "--as-of", AS_OF)
+    m = re.search(r"검사 (\d+)건 · 변경 (\d+)건", r.out)
+    if r.rc != 0 or not m or m.group(1) != "1":
+        pytest.fail(f"전제 깨짐: policy preview 실행 실패 rc={r.rc} {r.out}{r.err}")
+    return int(m.group(2))
+
+
+def test_f2_control_policy_preview_sees_kev_known_on_as_of(sandbox):
+    """대조군: 기준 시점 당일 등재된 KEV 는 미리보기에 들어간다 (변경 1건) — 아니면 아래 테스트가 공허하다."""
+    _auto_kev(sandbox, "2026-09-11")
+    assert _preview_changes(sandbox) == 1
+
+
+def test_f2_policy_preview_ignores_kev_added_after_as_of(sandbox):
+    _auto_kev(sandbox, "2026-09-12")
+    assert _preview_changes(sandbox) == 0, "기준 시점 다음 날 등재된 KEV 가 미리보기 판정에 들어갔습니다"
+
+
+def _ask_fired(sandbox: Path, monkeypatch) -> list:
+    """`otai ask` 를 실제 명령으로 띄우되 소켓은 열지 않고(HTTPServer 를 바꿔 끼움), 서버가 쓰는 judge() 로 r08pcpu 를 판정한다."""
+    from otai import server
+    from otai.model import load_asset
+
+    class NoSocket:
+        def __init__(self, *a, **k): pass
+        def serve_forever(self): pass
+        def server_close(self): pass
+
+    monkeypatch.setattr(server, "HTTPServer", NoSocket)
+    r = run_cli("ask", "--advisory", A1, "--topology", TOPOLOGY, "--as-of", AS_OF, "--no-open")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: ask 실행 실패 {r.rc} {r.err}")
+    rows = server.judge(load_asset(sandbox / asset_path("melsec-iqr-r08pcpu")))
+    return rows["judgments"][0]["fired"]
+
+
+def test_f2_control_ask_sees_kev_known_on_as_of(sandbox, monkeypatch):
+    """대조군: 당일 등재된 KEV 로는 H01 이 선다."""
+    _auto_kev(sandbox, "2026-09-11")
+    assert "H01" in _ask_fired(sandbox, monkeypatch)
+
+
+def test_f2_ask_ignores_kev_added_after_as_of(sandbox, monkeypatch):
+    _auto_kev(sandbox, "2026-09-12")
+    assert "H01" not in _ask_fired(sandbox, monkeypatch), "기준 시점 다음 날 등재된 KEV 로 H01 이 섰습니다"
+
+
+# 기준 시점에는 기본값이 없다 (사용자 결정 12-02) — 날짜를 쓰는 명령은 전부 --as-of 를 받는다
+def _parse(*argv):
+    """명령을 돌리지 않고 인자만 읽는다 (ask · web 은 서버를 띄운다). argparse 가 거부하면 종료 코드를 돌려준다."""
+    from otai import cli
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            return cli.build_parser().parse_args([str(a) for a in argv])
+    except SystemExit as exc:
+        return exc.code
+
+
+@pytest.mark.parametrize("argv", [("ask",), ("web",)], ids=["ask", "web"])
+def test_f2_ask_and_web_require_as_of(argv):
+    got = _parse(*argv)
+    assert got == 2, f"--as-of 없이 받아들였습니다 (기준 시점 {getattr(got, 'as_of', None)!r} 로 판정한다)"
+    assert _parse(*argv, "--as-of", AS_OF).as_of == AS_OF
+
+
+def test_f2_policy_preview_requires_as_of(sandbox):
+    r = run_cli("policy", "preview", "--assets", asset_path("melsec-iqr-fw48"), "--advisory", A1)
+    assert (r.rc, r.out) == (2, "") and "--as-of" in r.err, (r.rc, r.out, r.err)
+
+
+def test_f2_policy_audit_log_requires_as_of(sandbox):
+    """approve · rollback 은 감사 로그(--store)를 남길 때만 기준 시점을 쓴다 — 그때는 받는다. 아무것도 승인되지 않는다."""
+    (sandbox / "ok.json").write_text("{}", encoding="utf-8")
+    r = run_cli("policy", "approve", "--candidate", "ok.json", "--data", "pol", "--store", "audit.db")
+    assert r.rc == 2 and "--as-of" in r.err and not (sandbox / "pol").exists(), (r.rc, r.err)
+
+
+def test_f2_control_policy_subcommands_that_never_read_the_date_run_without_it(sandbox):
+    """대조군: show 와, 감사 로그 없는 approve · rollback 은 기준 시점을 읽지 않는다 — 요구하지 않는다."""
+    (sandbox / "ok.json").write_text("{}", encoding="utf-8")
+    assert run_cli("policy", "show").rc == 0
+    a = run_cli("policy", "approve", "--candidate", "ok.json", "--data", "pol")
+    assert a.rc == 0, a.err
+    version = (sandbox / "pol" / "policy" / "current").read_text(encoding="utf-8").strip()
+    assert run_cli("policy", "rollback", "--data", "pol", "--to", version).rc == 0
 
 
 # ── F3 · 정책이 강제규칙 하한을 낮추거나 임계값으로 발화를 끈다 (사용자 결정: 막는다)

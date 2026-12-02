@@ -60,7 +60,7 @@
 git clone https://github.com/Seok-Hyun-Ann/ot-asset-intelligence-korea.git && cd ot-asset-intelligence-korea
 python -m pip install -e ".[web]"          # Python 3.11+ · 웹앱 의존성까지
 python scripts/fetch_advisories.py         # 권고문·KEV·ATT&CK 수집 (인터넷 필요, 1회)
-python -m otai web --db data/otai.db --seed fixtures/assets
+python -m otai web --db data/otai.db --seed fixtures/assets --as-of 2026-09-11
 #   → http://127.0.0.1:8000/   (frontend/ 를 빌드하면 /ui/ 의 정식 화면, 아니면 같은 자리의 폴백 화면)
 ```
 
@@ -68,7 +68,7 @@ python -m otai web --db data/otai.db --seed fixtures/assets
 저장소에는 골드셋 권고문 2건과 KEV 스냅샷만 들어 있고, 나머지 데이터는 위 스크립트가 받아옵니다.
 
 ```bash
-python -m otai ask                         # 장치 하나를 대화형으로 넣어보기
+python -m otai ask --as-of 2026-09-11      # 장치 하나를 대화형으로 넣어보기
 python scripts/demo.py                     # 전 과정 시연 → out/demo/
 ```
 
@@ -98,7 +98,7 @@ export OTAI_DB="postgresql://user:pass@127.0.0.1:5433/otai"   # 기본값은 개
 cd frontend && npm install && npm run build && cd ..
 
 # 3) 실행
-python -m otai web --seed fixtures/assets
+python -m otai web --seed fixtures/assets --as-of 2026-09-11
 ```
 
 | 화면 | 하는 일 |
@@ -194,7 +194,7 @@ python -m otai topology --assets out/assets --site site.json --out out/topology.
 ### 장치 하나를 직접 넣어보기
 
 ```bash
-python -m otai ask
+python -m otai ask --as-of 2026-09-11
 ```
 
 아무것도 모르는 상태에서 시작해 아는 것만 답하면, 답할 때마다 실제 엔진이 다시 판정하고 **다음에 물어볼 것 하나**를 돌려줍니다.

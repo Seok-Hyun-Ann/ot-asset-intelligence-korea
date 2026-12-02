@@ -30,15 +30,27 @@ from .paths import blocking_candidates, evaluate_reachability, find_paths
 from .priority import LENS_PRESETS, evaluate_priority, sort_queue
 from .queue_view import render_queue
 from .render import render_html
+from .timeline import kev_at
 from .topology import load_topology
 
 
-# 기준 시점 기본값. **시계를 읽지 않는다** — `otai/` 안에서 wall-clock 을 읽는 순간
-# 재현성 게이트가 깨진다 (전용 테스트가 소스를 스캔한다). 데이터를 갱신할 때
-# 사람이 의도적으로 올리는 값이다. KEV 스냅샷을 버전으로 고정하는 것과 같다.
-#
-# 2026-09-11: 권고문 1,304건 · KEV 2026.09.10 기준으로 갱신.
-DEFAULT_AS_OF = "2026-09-11"
+# **기준 시점에는 기본값이 없다** (ADR-052 F2). 예전에는 `ask`·`web`·`policy` 가
+# `--as-of` 를 안 주면 코드에 적힌 날짜(2026-09-11)로 판정했다. KEV 를 기준 시점으로
+# 거르기 시작하면 그 기본값은 "새로 받은 KEV 를 말없이 뺀다" 는 뜻이 된다 —
+# 실제 악용 중인 취약점인데 H01 이 서지 않는다. 날짜를 쓰는 명령은 전부 받는다.
+# 시계는 읽지 않는다 (`otai/` 안에서 wall-clock 을 읽으면 재현성 게이트가 깨진다).
+
+
+def _kev(path, as_of):
+    """KEV 스냅샷을 읽고 **기준 시점까지 알려져 있던 항목만** 남긴다 (ADR-037).
+
+    웹 API 는 처음부터 `kev_at` 을 거쳤고 CLI 만 `load_kev` 결과를 그대로 썼다 —
+    같은 자산·같은 기준 시점인데 `queue`·`report` 에서만 그때 몰랐던 KEV 로 H01 이
+    섰다. KEV 를 읽는 CLI 명령은 전부 이 함수를 거친다. 경로를 안 주면 `data/kev`
+    의 최신 스냅샷을 찾고, 그것도 없으면 None 이다 (H01 은 '미상' 으로 남는다).
+    """
+    snap = path or find_snapshot()
+    return kev_at(load_kev(snap), as_of) if snap else None
 
 
 def _cmd_decide(args) -> int:
@@ -71,10 +83,7 @@ def _max_cvss(advisory, cves) -> float:
 
 
 def _cmd_queue(args) -> int:
-    kev = None
-    snap = args.kev or find_snapshot()
-    if snap:
-        kev = load_kev(snap)
+    kev = _kev(args.kev, args.as_of)
 
     pol = _policy(args)          # 승인된 정책을 본다 — 웹앱과 같아야 한다
     topo = load_topology(args.topology) if args.topology else None
@@ -492,10 +501,7 @@ def _cmd_report(args) -> int:
         for q in (sorted(p.glob("*.json")) if p.is_dir() else [p]):
             advisories.append(load_advisory(q))
 
-    kev = None
-    snap = args.kev or find_snapshot()
-    if snap:
-        kev = load_kev(snap)
+    kev = _kev(args.kev, args.as_of)
     topo = load_topology(args.topology) if args.topology else None
 
     sys.stdout.write("보고서를 만듭니다 — 자산 %d대 · 권고문 %d건 · 기준 시점 %s\n"
@@ -570,8 +576,7 @@ def _cmd_controls(args) -> int:
     # **`queue` 와 같은 입력을 준다.** `kev` 와 `max_cvss` 를 빼면 H01·H03 이 절대
     # 발화하지 않는다 — 지금은 `hard_rule_H01` 을 가리키는 항목이 없어서 안 보이지만,
     # 누군가 더하는 순간 CLI 에서만 조용히 침묵하게 된다 (ADR-044 의 그 함정이다).
-    snap = args.kev or find_snapshot()
-    kev = load_kev(snap) if snap else None
+    kev = _kev(args.kev, args.as_of)
 
     # 적용성 판정 — queue 와 같은 사전 필터를 거친다 (ADR-030)
     from .identity import could_match, index_advisory
@@ -1144,7 +1149,22 @@ def _cmd_lineage(args) -> int:
     return 0
 
 
+def _policy_needs_as_of(args) -> bool:
+    """`policy` 의 하위 명령 가운데 기준 시점을 **쓰는** 것만 요구한다.
+
+    `preview` 는 그 시점으로 판정하고 KEV 를 거른다. `approve`·`rollback` 은 감사 로그
+    (`--store`)를 남길 때만 그 날짜를 기록에 쓴다. `show` 는 쓰지 않는다.
+    """
+    if args.action == "preview":
+        return True
+    return args.action in ("approve", "rollback") and bool(getattr(args, "store", None))
+
+
 def _cmd_policy(args) -> int:
+    if args.as_of is None and _policy_needs_as_of(args):
+        sys.stderr.write("otai policy %s: error: the following arguments are required: "
+                         "--as-of\n" % args.action)
+        return 2
     if args.action == "show":
         pol = active_policy(args.data) if args.data else DEFAULT_POLICY
         sys.stdout.write("활성 정책 %s\n" % pol.version)
@@ -1157,10 +1177,7 @@ def _cmd_policy(args) -> int:
     current = active_policy(args.data) if args.data else DEFAULT_POLICY
 
     if args.action == "preview":
-        kev = None
-        snap = find_snapshot()
-        if snap:
-            kev = load_kev(snap)
+        kev = _kev(None, args.as_of)
         topo = load_topology(args.topology) if args.topology else None
         rep = policy_preview(_load_assets(args.assets),
                              [load_advisory(p) for p in args.advisory],
@@ -1511,13 +1528,16 @@ def build_parser() -> argparse.ArgumentParser:
     po.add_argument("--assets", nargs="+", type=Path, default=[])
     po.add_argument("--advisory", nargs="+", type=Path, default=[])
     po.add_argument("--topology", type=Path, default=None)
-    po.add_argument("--as-of", default=DEFAULT_AS_OF, dest="as_of")
+    po.add_argument("--as-of", default=None, dest="as_of",
+                    help="기준 시점. preview 에는 반드시, approve·rollback 은 --store 로 "
+                         "감사 로그를 남길 때 반드시 준다 (기본값 없음)")
     po.set_defaults(func=_cmd_policy)
 
     ak = sub.add_parser("ask", help="장치를 직접 입력하고 판정받기 (로컬 서버)")
     ak.add_argument("--advisory", nargs="+", type=Path, default=[Path("data/csaf")],
                     help="권고문 파일 또는 디렉터리 (기본: data/csaf 전체)")
-    ak.add_argument("--as-of", default=DEFAULT_AS_OF, dest="as_of")
+    ak.add_argument("--as-of", required=True, dest="as_of",
+                    help="기준 시점 (기본값 없음 — 이 날짜까지 알려진 권고문·KEV 로 판정한다)")
     ak.add_argument("--port", type=int, default=8765)
     ak.add_argument("--topology", type=Path, default=None)
     ak.add_argument("--out", type=Path, default=Path("fixtures/assets"),
@@ -1535,7 +1555,8 @@ def build_parser() -> argparse.ArgumentParser:
                    default=os.environ.get("OTAI_DB",
                                           "postgresql://otai:otai@127.0.0.1:5433/otai"),
                    help="PostgreSQL DSN (기본) 또는 SQLite 파일 경로")
-    w.add_argument("--as-of", default=DEFAULT_AS_OF, dest="as_of")
+    w.add_argument("--as-of", required=True, dest="as_of",
+                   help="기준 시점 (기본값 없음 — 이 날짜까지 알려진 권고문·KEV 로 판정한다)")
     w.add_argument("--port", type=int, default=8000)
     w.add_argument("--topology", type=Path,
                    default=Path("fixtures/topology/purdue-62443-reference.json"))

@@ -29,6 +29,7 @@ from .csaf import load_advisory
 from .kev import find_snapshot, load_kev
 from .model import Asset, Identity
 from .priority import evaluate_priority
+from .timeline import kev_at
 from .topology import load_topology
 
 STATE = {"advisories": [], "kev": None, "topo": None, "as_of": "2026-09-11",
@@ -195,7 +196,8 @@ def serve(advisories: List[Path], as_of: str, port: int = 8765,
     STATE["advisories"] = [load_advisory(p) for p in advisories]
     STATE["as_of"] = as_of
     snap = find_snapshot()
-    STATE["kev"] = load_kev(snap) if snap else None
+    # 기준 시점까지 알려져 있던 KEV 만 쓴다 — CLI·웹 API 와 같은 규칙 (ADR-037)
+    STATE["kev"] = kev_at(load_kev(snap), as_of) if snap else None
     STATE["topo"] = load_topology(topology) if topology else None
     if outdir:
         STATE["outdir"] = Path(outdir)
