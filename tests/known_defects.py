@@ -7,7 +7,6 @@
 import pytest
 
 KNOWN_DEFECTS = {
-    "F5": "zip 이 아니거나 크기를 속인 입력에서 BadZipFile 이 새고 빈 파일이 남는다",
     "F6": "SQLite INSERT OR REPLACE 로 append-only 판정 기록을 덮어쓸 수 있다",
     "F7": "method \"project\" 가 설정값(CLAIMED_METHODS)으로 다뤄지지 않는다",
     "F8": "render·topology 결과 파일이 Windows 에서 CRLF 로 저장된다",

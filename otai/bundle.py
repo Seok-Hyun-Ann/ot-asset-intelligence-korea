@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .safeio import (UnsafeInput, bounded_json_load, bounded_json_loads,
+from .safeio import (ZIP_ERRORS, UnsafeInput, bounded_json_load, bounded_json_loads,
                      inspect_zip, safe_extract)
 
 BUNDLE_VERSION = "1"
@@ -161,7 +161,21 @@ class VerifyResult:
 
 
 def verify_bundle(zip_path, pub_path) -> VerifyResult:
-    """서명 → 파일 해시 → 미신고 멤버 순으로 검증한다."""
+    """서명 → 파일 해시 → 미신고 멤버 순으로 검증한다.
+
+    **번들 때문에 예외를 던지지 않는다** — zip 이 아니거나 멤버가 깨진 번들도
+    `VerifyResult(ok=False)` 로 말한다 (ADR-052 F5). 사전 검사는 중앙 디렉터리만
+    보므로, 내용이 깨진 멤버는 아래에서 읽을 때 드러난다.
+    """
+    try:
+        return _verify_bundle(zip_path, pub_path)
+    except ZIP_ERRORS as exc:
+        return VerifyResult(False, None, None,
+                            "안전하지 않은 아카이브: 압축 파일이 깨졌습니다 (%s: %s)"
+                            % (type(exc).__name__, exc))
+
+
+def _verify_bundle(zip_path, pub_path) -> VerifyResult:
     zip_path = Path(zip_path)
     try:
         infos = inspect_zip(zip_path)

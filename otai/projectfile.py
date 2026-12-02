@@ -293,14 +293,12 @@ def scan_file(path, vocab: Vocabulary, *, workdir=None,
             "내보낸 파일을 주세요.")
         return scan
 
-    import zipfile as _zip
+    # 깨진 zip 도 `UnsafeInput` 으로 온다 — `safeio` 가 표준 라이브러리 예외를 바꿔 준다
+    # (ADR-052 F5). 예전에는 여기서 `BadZipFile` 만 따로 잡았고 나머지는 샜다.
     try:
         info = inspect_zip(path, max_members=MAX_MEMBERS)
     except UnsafeInput as exc:
         scan.warnings.append("압축 파일을 거부했습니다: %s" % exc.reason)
-        return scan
-    except _zip.BadZipFile as exc:
-        scan.warnings.append("압축 파일이 깨져 있습니다: %s" % exc)
         return scan
 
     import tempfile
@@ -309,9 +307,6 @@ def scan_file(path, vocab: Vocabulary, *, workdir=None,
             names = safe_extract(path, tmp)
         except UnsafeInput as exc:
             scan.warnings.append("압축 해제를 거부했습니다: %s" % exc.reason)
-            return scan
-        except _zip.BadZipFile as exc:
-            scan.warnings.append("압축 파일이 깨져 있습니다: %s" % exc)
             return scan
         xml_members = [n for n in names if Path(n).suffix.lower() in XML_SUFFIXES]
         if not xml_members:

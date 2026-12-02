@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
+import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Iterable, List, Optional, Tuple
@@ -70,10 +73,30 @@ def check_member_name(name: str) -> None:
         raise UnsafeInput("절대 경로 조각", name)
 
 
+#: zip 을 열거나 멤버를 읽을 때 표준 라이브러리가 던지는 것. 전부 "깨졌거나 조작된
+#: 아카이브" 라는 같은 사실이다 — 호출자는 `UnsafeInput` 하나만 잡으면 된다 (ADR-052 F5).
+#:   BadZipFile·LargeZipFile  zip 이 아님 · CRC 불일치 · 헤더 불일치
+#:   zlib.error · EOFError     깨지거나 잘린 압축 스트림
+#:   NotImplementedError       지원하지 않는 압축 방식
+#:   RuntimeError              암호가 걸린 멤버
+ZIP_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError,
+              NotImplementedError, RuntimeError)
+
+
+def broken_zip(exc: BaseException, member: Optional[str] = None) -> UnsafeInput:
+    """표준 라이브러리의 zip 예외를 거부 사유로 바꾼다."""
+    return UnsafeInput("압축 파일이 깨졌거나 zip 이 아닙니다 (%s: %s)"
+                       % (type(exc).__name__, exc), member)
+
+
 def inspect_zip(zip_path, *, max_ratio=MAX_RATIO, max_total=MAX_TOTAL_BYTES,
                 max_members=MAX_MEMBERS) -> List[zipfile.ZipInfo]:
     """**한 바이트도 풀기 전에** 중앙 디렉터리만 보고 판단한다."""
-    with zipfile.ZipFile(zip_path) as zf:
+    try:
+        zf = zipfile.ZipFile(zip_path)
+    except ZIP_ERRORS as exc:
+        raise broken_zip(exc) from exc
+    with zf:
         infos = zf.infolist()
 
         if len(infos) > max_members:
@@ -104,30 +127,55 @@ def inspect_zip(zip_path, *, max_ratio=MAX_RATIO, max_total=MAX_TOTAL_BYTES,
 
 
 def safe_extract(zip_path, dest, **limits) -> List[str]:
-    """검사를 통과한 멤버만, 대상 디렉터리 안으로만 푼다."""
+    """검사를 통과한 멤버만, 대상 디렉터리 안으로만 푼다. **전부 풀리거나, 아무것도 남지 않는다.**
+
+    멤버는 먼저 대상 옆의 임시 폴더에 푼다. 크기를 속였거나 내용이 깨진 멤버는 사전
+    검사(중앙 디렉터리)를 지나 **푸는 도중에** 드러나는데, 대상에 바로 풀면 그 앞의
+    멤버와 0바이트 파일이 남는다. 끝까지 풀린 뒤에만 대상으로 옮기고, 임시 폴더는
+    성공이든 실패든 지운다. 대상 폴더에 이미 있던 파일은 실패 때 건드리지 않는다.
+    """
     dest = Path(dest).resolve()
-    dest.mkdir(parents=True, exist_ok=True)
     infos = inspect_zip(zip_path, **limits)
 
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # 대상과 같은 볼륨에 둔다 — 옮기는 것이 복사가 아니라 이름 바꾸기가 되게
+    tmp = Path(tempfile.mkdtemp(prefix=".%s.partial-" % dest.name, dir=dest.parent)).resolve()
     written: List[str] = []
-    with zipfile.ZipFile(zip_path) as zf:
-        for info in infos:
-            if info.filename.endswith("/"):
-                continue
-            target = (dest / info.filename).resolve()
-            # 이름 검사를 통과해도 최종 경로를 한 번 더 확인한다
-            if not str(target).startswith(str(dest) + os.sep) and target != dest:
-                raise UnsafeInput("대상 디렉터리 밖으로 해석됨", info.filename)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, open(target, "wb") as out:
-                remaining = info.file_size
-                while remaining > 0:
-                    chunk = src.read(min(1 << 20, remaining))
-                    if not chunk:
-                        raise UnsafeInput("선언된 크기보다 짧은 멤버", info.filename)
-                    out.write(chunk)
-                    remaining -= len(chunk)
-            written.append(info.filename)
+    try:
+        try:
+            with zipfile.ZipFile(zip_path) as zf:
+                for info in infos:
+                    if info.filename.endswith("/"):
+                        continue
+                    target = (tmp / info.filename).resolve()
+                    # 이름 검사를 통과해도 최종 경로를 한 번 더 확인한다
+                    if not str(target).startswith(str(tmp) + os.sep):
+                        raise UnsafeInput("대상 디렉터리 밖으로 해석됨", info.filename)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        with zf.open(info) as src, open(target, "wb") as out:
+                            remaining = info.file_size
+                            while remaining > 0:
+                                chunk = src.read(min(1 << 20, remaining))
+                                if not chunk:
+                                    raise UnsafeInput("선언된 크기보다 짧은 멤버", info.filename)
+                                out.write(chunk)
+                                remaining -= len(chunk)
+                    except ZIP_ERRORS as exc:
+                        raise broken_zip(exc, info.filename) from exc
+                    written.append(info.filename)
+        except ZIP_ERRORS as exc:
+            raise broken_zip(exc) from exc
+
+        dest.mkdir(parents=True, exist_ok=True)
+        for name in written:
+            if not (tmp / name).exists():
+                continue          # 같은 이름이 두 번 든 zip — 이미 옮겼다 (예전처럼 뒤의 것이 남는다)
+            final = dest / name
+            final.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp / name, final)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return written
 
 

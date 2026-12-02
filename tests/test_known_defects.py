@@ -14,6 +14,7 @@ import json
 import re
 import struct
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -697,7 +698,7 @@ def test_f4_control_import_keeps_what_it_did(raw, stored, count):
     assert _imported_model(raw) == (stored, count)
 
 
-# ── F5 · zip 이 아니거나 크기를 속인 입력에서 BadZipFile 이 새고 빈 파일이 남는다
+# ── F5 · zip 이 아니거나 깨진·조작된 입력에서 표준 라이브러리 예외가 새고 풀다 만 파일이 남는다
 def _expect_unsafe(fn, *args):
     from otai.safeio import UnsafeInput
     try:
@@ -709,7 +710,6 @@ def _expect_unsafe(fn, *args):
     raise AssertionError("거부되지 않았습니다")
 
 
-@known_defect("F5")
 def test_f5_non_zip_is_unsafe_input(tmp_path):
     from otai.safeio import inspect_zip
     p = tmp_path / "not.zip"
@@ -717,7 +717,6 @@ def test_f5_non_zip_is_unsafe_input(tmp_path):
     _expect_unsafe(inspect_zip, p)
 
 
-@known_defect("F5")
 def test_f5_verify_bundle_reports_non_zip(sandbox, tmp_path):
     from otai.bundle import verify_bundle
     _, pub = support.fixed_keys(sandbox)
@@ -738,7 +737,6 @@ def _forge_size(path: Path, fake: int):
     path.write_bytes(bytes(data))
 
 
-@known_defect("F5")
 def test_f5_forged_size_rejected_and_leaves_nothing(tmp_path):
     from otai.safeio import safe_extract
     z = make_zip(tmp_path / "f.zip", [("a.bin", b"\0" * 1_000_000)])
@@ -746,6 +744,198 @@ def test_f5_forged_size_rejected_and_leaves_nothing(tmp_path):
     out = tmp_path / "out"
     _expect_unsafe(safe_extract, z, out)
     assert files_under(out) == [], files_under(out)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["f.zip"], "풀다 만 폴더가 남았습니다"
+
+
+def _member_span(path: Path, name: str):
+    """멤버의 압축 데이터가 파일 안에서 차지하는 (시작, 길이)."""
+    with zipfile.ZipFile(path) as zf:
+        info = zf.getinfo(name)
+    raw = path.read_bytes()
+    n, m = struct.unpack_from("<HH", raw, info.header_offset + 26)
+    return info.header_offset + 30 + n + m, info.compress_size
+
+
+def _flip(path: Path, offset: int):
+    data = bytearray(path.read_bytes())
+    data[offset] ^= 0xFF
+    path.write_bytes(bytes(data))
+
+
+def _patch_headers(path: Path, local_off: int, central_off: int, fmt: str, value: int):
+    """멤버 1개짜리 zip 의 로컬 헤더·중앙 디렉터리의 같은 칸을 고친다."""
+    data = bytearray(path.read_bytes())
+    struct.pack_into(fmt, data, data.find(b"PK\x03\x04") + local_off, value)
+    struct.pack_into(fmt, data, data.rfind(b"PK\x01\x02") + central_off, value)
+    path.write_bytes(bytes(data))
+
+
+def _broken_zip(tmp_path: Path, case: str) -> Path:
+    """중앙 디렉터리는 멀쩡해서 사전 검사(inspect_zip)를 지나고, **풀 때** 표준 라이브러리가 예외를 던지는 zip."""
+    z = tmp_path / "b.zip"
+    if case == "stored-crc":            # 둘째 멤버의 내용 1바이트가 바뀜 → BadZipFile(Bad CRC-32). 첫 멤버는 이미 풀린 뒤다
+        make_zip(z, [("ok.txt", b"ok"), ("bad.bin", b"B" * 1000)], compression=zipfile.ZIP_STORED)
+        start, size = _member_span(z, "bad.bin")
+        _flip(z, start + size // 2)
+    elif case == "deflate-corrupt":     # 압축 스트림이 깨짐 → zlib.error 또는 BadZipFile
+        make_zip(z, [("ok.txt", b"ok"), ("bad.bin", bytes(range(256)) * 40)])
+        start, size = _member_span(z, "bad.bin")
+        for off in range(start, start + size, 7):
+            _flip(z, off)
+    elif case == "encrypted-flag":      # 암호 플래그(bit 0) → RuntimeError(password required)
+        make_zip(z, [("a.bin", b"A" * 100)])
+        _patch_headers(z, 6, 8, "<H", 1)
+    else:                               # unknown-method: 압축 방식 99 → NotImplementedError
+        make_zip(z, [("a.bin", b"A" * 100)])
+        _patch_headers(z, 8, 10, "<H", 99)
+    return z
+
+
+BROKEN = ["stored-crc", "deflate-corrupt", "encrypted-flag", "unknown-method"]
+
+
+@pytest.mark.parametrize("case", BROKEN)
+def test_f5_control_broken_zip_passes_the_pre_check(tmp_path, case):
+    """대조군: 이 zip 들은 중앙 디렉터리만 보는 사전 검사를 지난다 — 그래서 풀 때의 처리를 검사하게 된다."""
+    from otai.safeio import inspect_zip
+    assert len(inspect_zip(_broken_zip(tmp_path, case))) >= 1
+
+
+@pytest.mark.parametrize("case", BROKEN)
+def test_f5_broken_member_is_unsafe_and_leaves_nothing(tmp_path, case):
+    from otai.safeio import safe_extract
+    z = _broken_zip(tmp_path, case)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_bytes(b"keep")              # 대상 폴더에 이미 있던 파일
+    _expect_unsafe(safe_extract, z, out)
+    assert [(p.name, p.read_bytes()) for p in files_under(out)] == [("keep.txt", b"keep")], \
+        "풀다 만 파일이 남았거나 있던 파일이 바뀌었습니다"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["b.zip", "out"], "풀다 만 폴더가 남았습니다"
+
+
+def test_f5_control_good_zip_extracts_into_an_existing_dir(tmp_path):
+    """대조군: 멀쩡한 zip 은 전부 풀리고, 대상 폴더에 있던 파일은 그대로다 (임시 폴더는 남지 않는다)."""
+    from otai.safeio import safe_extract
+    z = make_zip(tmp_path / "g.zip", [("a.txt", b"a"), ("d/b.txt", b"b"), ("d/e/", b"")])
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_bytes(b"keep")
+    assert safe_extract(z, out) == ["a.txt", "d/b.txt"]
+    assert sorted((p.relative_to(out).as_posix(), p.read_bytes()) for p in files_under(out)) == \
+        [("a.txt", b"a"), ("d/b.txt", b"b"), ("keep.txt", b"keep")]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["g.zip", "out"]
+
+
+def test_f5_control_duplicate_member_names_extract_like_before(tmp_path):
+    """대조군: 같은 이름이 두 번 든 zip(덧붙이기 도구가 만든다)은 예전처럼 뒤의 것이 남는다 — 옮기는 단계에서 터지지 않는다."""
+    import warnings
+    from otai.safeio import safe_extract
+    z = tmp_path / "dup.zip"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")              # zipfile 이 'Duplicate name' 을 경고한다
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("a.txt", b"first")
+            zf.writestr("b.txt", b"b")
+            zf.writestr("a.txt", b"second")
+    out = tmp_path / "out"
+    assert safe_extract(z, out) == ["a.txt", "b.txt", "a.txt"]
+    assert sorted((p.name, p.read_bytes()) for p in files_under(out)) == [("a.txt", b"second"), ("b.txt", b"b")]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dup.zip", "out"]
+
+
+def test_f5_bundle_with_a_corrupt_member_is_reported_not_raised(tmp_path):
+    """서명된 번들의 멤버 내용이 전송 중에 깨진 경우 — 중앙 디렉터리는 멀쩡하고 읽을 때 CRC 가 틀린다."""
+    from otai.bundle import apply_bundle, read_current, verify_bundle
+    from test_adversarial import signed_bundle
+    z, pub = signed_bundle(tmp_path)
+    start, size = _member_span(z, "csaf/adv.json")
+    _flip(z, start + size // 2)
+    try:
+        v = verify_bundle(z, pub)
+        a = apply_bundle(z, pub, tmp_path / "data")
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"{type(exc).__name__} 가 샜습니다 — 결과(ok=False)로 말해야 합니다: {exc}") from exc
+    assert (v.ok, a.ok) == (False, False) and "안전하지 않은 아카이브" in v.reason, v.reason
+    assert read_current(tmp_path / "data") is None
+    assert files_under(tmp_path / "data") == []
+
+
+def test_f5_bundle_with_a_broken_deflate_stream_is_reported_not_raised(tmp_path):
+    """깨짐이 `BadZipFile` 이 아닌 예외로 드러나는 번들 — 압축 스트림 자체가 망가져 읽는 도중 `zlib.error` 가 난다.
+    `verify_bundle` 이 `BadZipFile` 만 잡으면 이 테스트가 잡는다."""
+    import zlib
+    from otai.bundle import apply_bundle, read_current, verify_bundle
+    from test_adversarial import signed_bundle
+    z, pub = signed_bundle(tmp_path)
+    start, size = _member_span(z, "csaf/adv.json")
+    for off in range(start, start + size, 7):
+        _flip(z, off)
+    try:                                                         # 전제: 표준 라이브러리가 BadZipFile 이 아닌 것을 던진다
+        with zipfile.ZipFile(z) as zf:
+            zf.read("csaf/adv.json")
+        pytest.fail("전제 깨짐: 망가뜨린 멤버가 읽힌다")
+    except zipfile.BadZipFile:
+        pytest.fail("전제 깨짐: BadZipFile 로 드러난다 — 이 테스트가 보려는 경우가 아니다")
+    except (zlib.error, EOFError):
+        pass
+    try:
+        v = verify_bundle(z, pub)
+        a = apply_bundle(z, pub, tmp_path / "data")
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"{type(exc).__name__} 가 샜습니다 — 결과(ok=False)로 말해야 합니다: {exc}") from exc
+    assert (v.ok, a.ok) == (False, False) and "안전하지 않은 아카이브" in v.reason, v.reason
+    assert read_current(tmp_path / "data") is None
+    assert files_under(tmp_path / "data") == []
+
+
+def test_f5_apply_bundle_cleans_staging_when_extraction_is_refused(tmp_path, monkeypatch):
+    """검증은 통과했는데 전개가 거부되는 경우 — apply_bundle 자신의 스테이징 청소와 '아무것도 바뀌지 않는다' 를 본다.
+
+    검증을 통과한 번들은 실제로는 전개도 통과하므로, 전개 함수를 '절반 풀고 거부' 하는 것으로 바꿔 그 갈래를 지나게 한다.
+    """
+    from otai import bundle
+    from otai.safeio import UnsafeInput
+    from test_adversarial import signed_bundle
+    z, pub = signed_bundle(tmp_path)
+
+    def half_then_refuse(zip_path, dest, **limits):
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / "half.bin").write_bytes(b"half")
+        raise UnsafeInput("시험용 거부")
+
+    monkeypatch.setattr(bundle, "safe_extract", half_then_refuse)
+    res = bundle.apply_bundle(z, pub, tmp_path / "data")
+    assert (res.ok, res.previous) == (False, None) and "전개 거부: 시험용 거부" in res.reason, res.reason
+    assert bundle.read_current(tmp_path / "data") is None
+    assert files_under(tmp_path / "data") == []
+
+
+def _xlsx(path: Path, rows: int) -> Path:
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["자산", "제조사", "모델"])
+    for i in range(rows):
+        ws.append([f"asset-{i}", f"vendor-{i * 7919}", f"model-{i * 104729}"])
+    wb.save(path)
+    return path
+
+
+@pytest.mark.parametrize("case", ["not-a-zip", "corrupt-early", "corrupt-late"])
+def test_f5_broken_xlsx_is_unsafe_input(tmp_path, case):
+    """엑셀 자산대장도 zip 이다. 깨진 파일은 UnsafeInput 으로 — import 명령이 그 예외만 사람 말로 바꾼다."""
+    from otai import xlsxread
+    p = tmp_path / "a.xlsx"
+    if case == "not-a-zip":
+        p.write_bytes(b"this is not an xlsx")
+    else:
+        _xlsx(p, 20 if case == "corrupt-early" else 6000)
+        start, size = _member_span(p, "xl/worksheets/sheet1.xml")
+        # early: 작은 시트 한가운데 — 서두 검사(_guard)에서 걸린다. late: 큰 시트의 끝 — 서두 검사는 지나고 행을 읽다가 걸린다
+        _flip(p, start + (size // 2 if case == "corrupt-early" else size - 20))
+    _expect_unsafe(lambda: xlsxread.rows_of(p, "Sheet", 1))
+    _expect_unsafe(lambda: xlsxread.scan(p))
 
 
 # ── F6 · SQLite INSERT OR REPLACE 로 append-only 판정 기록을 덮어쓴다
