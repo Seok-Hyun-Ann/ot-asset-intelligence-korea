@@ -205,10 +205,14 @@ def _policy(args):
     "왜 안 변하지" 로 반나절 태울 자리다.
     """
     data = getattr(args, "data", None)
-    if data:
-        return active_policy(Path(data))
-    default = Path("data")
-    return active_policy(default) if default.exists() else DEFAULT_POLICY
+    try:
+        if data:
+            return active_policy(Path(data))
+        default = Path("data")
+        return active_policy(default) if default.exists() else DEFAULT_POLICY
+    except ValueError as exc:
+        # 안전 하한을 어기는 정책으로는 판정하지 않는다 — 기본값으로 몰래 바꾸지도 않는다
+        raise SystemExit(str(exc))
 
 
 def _audit(args, action, **kw):
@@ -1165,18 +1169,47 @@ def _cmd_policy(args) -> int:
         sys.stderr.write("otai policy %s: error: the following arguments are required: "
                          "--as-of\n" % args.action)
         return 2
+    # **현재 정책은 그것이 필요한 명령만 읽는다** (ADR-052 F3). 검사가 생기기 전에 승인된
+    # 정책이 안전 하한을 어기면 `active_policy` 가 거부하는데, 그 거부가 `approve` ·
+    # `rollback` 까지 막으면 빠져나올 길이 `current` 파일을 손으로 고치는 것뿐이다.
     if args.action == "show":
-        pol = active_policy(args.data) if args.data else DEFAULT_POLICY
+        try:
+            pol = active_policy(args.data) if args.data else DEFAULT_POLICY
+        except ValueError as exc:
+            sys.stderr.write("%s\n" % exc)
+            return 2
         sys.stdout.write("활성 정책 %s\n" % pol.version)
         sys.stdout.write(save_policy.__doc__ or "")
         sys.stdout.write(json.dumps(json.loads(pol.canonical()), ensure_ascii=False,
                                     indent=2, sort_keys=True) + "\n")
         return 0
 
-    candidate = load_policy(args.candidate) if args.candidate else DEFAULT_POLICY
-    current = active_policy(args.data) if args.data else DEFAULT_POLICY
+    if args.action == "rollback":
+        # 돌아갈 정책을 **먼저 읽어 검사한다.** 어기는 정책으로는 되돌리지 않는다.
+        target = Path(args.data) / "policy" / str(args.to) / "policy.json"
+        if target.exists():
+            try:
+                load_policy(target)
+            except ValueError as exc:
+                sys.stderr.write("정책을 받아들이지 않습니다: %s — 되돌리지 않았습니다\n" % exc)
+                return 2
+        ok = policy_rollback(args.data, args.to)
+        _audit(args, "policy_rolled_back", subject=args.to, detail={"ok": ok})
+        sys.stdout.write("%s: %s\n" % ("롤백" if ok else "실패", args.to))
+        return 0 if ok else 1
+
+    try:
+        candidate = load_policy(args.candidate) if args.candidate else DEFAULT_POLICY
+    except ValueError as exc:
+        sys.stderr.write("정책을 받아들이지 않습니다: %s\n" % exc)
+        return 2
 
     if args.action == "preview":
+        try:
+            current = active_policy(args.data) if args.data else DEFAULT_POLICY
+        except ValueError as exc:
+            sys.stderr.write("%s\n" % exc)
+            return 2
         kev = _kev(None, args.as_of)
         topo = load_topology(args.topology) if args.topology else None
         rep = policy_preview(_load_assets(args.assets),
@@ -1191,12 +1224,6 @@ def _cmd_policy(args) -> int:
                detail={"approved_by": candidate.approved_by})
         sys.stdout.write("승인: %s\n" % version)
         return 0
-
-    if args.action == "rollback":
-        ok = policy_rollback(args.data, args.to)
-        _audit(args, "policy_rolled_back", subject=args.to, detail={"ok": ok})
-        sys.stdout.write("%s: %s\n" % ("롤백" if ok else "실패", args.to))
-        return 0 if ok else 1
     return 1
 
 
@@ -1261,8 +1288,12 @@ def _cmd_web(args) -> int:
                          % (n, ", ".join(str(d) for d in args.seed)))
         sys.stdout.flush()
 
-    app = build_app(db=args.db, advisory_paths=advs, as_of=args.as_of,
-                    topology=args.topology, kev_path=args.kev)
+    try:
+        app = build_app(db=args.db, advisory_paths=advs, as_of=args.as_of,
+                        topology=args.topology, kev_path=args.kev)
+    except ValueError as exc:
+        # 승인된 정책이 안전 하한을 어긴다 — 판정 명령과 같은 한 줄로 멈춘다 (ADR-052 F3)
+        raise SystemExit(str(exc))
 
     url = "http://127.0.0.1:%d/" % args.port
     sys.stdout.write("웹앱: %s   (API 문서 %sapi/docs)\n" % (url, url))

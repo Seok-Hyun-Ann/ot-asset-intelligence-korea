@@ -314,27 +314,252 @@ def test_f2_control_policy_subcommands_that_never_read_the_date_run_without_it(s
     assert run_cli("policy", "rollback", "--data", "pol", "--to", version).rc == 0
 
 
-# ── F3 · 정책이 강제규칙 하한을 낮추거나 임계값으로 발화를 끈다 (사용자 결정: 막는다)
-@known_defect("F3")
-def test_f3_policy_cannot_lower_a_hard_rule_floor():
-    from otai.policy import DEFAULT_POLICY, Policy
-    try:
-        pol = Policy(hard_rule_floors={**DEFAULT_POLICY.hard_rule_floors, "H04": "P4"})
-    except ValueError:
-        return                                  # 고친 모양 1: 낮추는 정책은 만들 수 없다
-    it = priority_item("melsec-iqr-eol-remote", policy=pol)
-    assert (it.bucket, it.fired_rules) == ("P1", ["H04"]), "정책이 발화한 H04 를 내렸습니다"
-
-
-@known_defect("F3")
-def test_f3_policy_threshold_cannot_unfire_a_hard_rule():
+# ── F3 · 정책이 강제규칙 하한을 낮추거나 임계값으로 발화를 끈다 (사용자 결정: 막는다 — 만들 때 ValueError)
+def _policy(**kw):
     from otai.policy import Policy
+    return Policy(**kw)
+
+
+def _floors(**kw):
+    from otai.policy import DEFAULT_POLICY
+    return {**DEFAULT_POLICY.hard_rule_floors, **kw}
+
+
+def _base(**kw):
+    from otai.policy import DEFAULT_POLICY
+    return {**DEFAULT_POLICY.base_bucket, **kw}
+
+
+def test_f3_policy_cannot_lower_a_hard_rule_floor():
+    _expect_value_error(lambda: _policy(hard_rule_floors=_floors(H04="P4")))
+
+
+def test_f3_policy_threshold_cannot_unfire_a_hard_rule():
+    # r08pcpu 최대 CVSS 9.4 — 범위 안이면서 H03 을 끄는 값 (10.1 은 'CVSS 0~10 범위 검사' 만 넣어도 거부돼 잘못된 수정을 통과시켰다)
+    _expect_value_error(lambda: _policy(vendor_critical_cvss=9.5))
+
+
+F3_REJECTED = [   # (이름, Policy 인자를 만드는 함수) — 하나라도 받아들이면 등급이 내려가거나 발화가 꺼지거나 값이 뜻을 잃는다
+    ("floor-H01-P2", lambda: {"hard_rule_floors": _floors(H01="P2")}),
+    ("floor-H02-P1", lambda: {"hard_rule_floors": _floors(H02="P1")}),
+    ("floor-H03-P2", lambda: {"hard_rule_floors": _floors(H03="P2")}),
+    ("floor-H05-P3", lambda: {"hard_rule_floors": _floors(H05="P3")}),
+    ("floor-pending-bucket", lambda: {"hard_rule_floors": _floors(H04="P?")}),   # P? 는 엔진만 쓴다 — 순서로는 P1 위라 '올림' 으로 샌다
+    ("floor-unknown-bucket", lambda: {"hard_rule_floors": _floors(H04="P9")}),
+    ("floor-unknown-rule", lambda: {"hard_rule_floors": _floors(H99="P0")}),
+    ("floor-not-a-string", lambda: {"hard_rule_floors": _floors(H04=1)}),
+    ("floor-not-a-dict", lambda: {"hard_rule_floors": ["P0"]}),
+    ("cvss-9.01", lambda: {"vendor_critical_cvss": 9.01}),
+    ("cvss-10.1", lambda: {"vendor_critical_cvss": 10.1}),
+    ("cvss-nan", lambda: {"vendor_critical_cvss": float("nan")}),            # nan 과의 비교는 늘 거짓 → H03 이 꺼진다
+    ("cvss-inf", lambda: {"vendor_critical_cvss": float("inf")}),
+    ("cvss-negative", lambda: {"vendor_critical_cvss": -0.1}),
+    ("cvss-bool", lambda: {"vendor_critical_cvss": True}),
+    ("cvss-string", lambda: {"vendor_critical_cvss": "9.0"}),
+    ("cvss-none", lambda: {"vendor_critical_cvss": None}),
+    ("hops-4", lambda: {"max_hops": 4}),                                     # 홉을 줄이면 경로를 덜 찾는다
+    ("hops-0", lambda: {"max_hops": 0}),
+    ("hops-bool", lambda: {"max_hops": True}),
+    ("hops-float", lambda: {"max_hops": 5.0}),
+    ("hops-string", lambda: {"max_hops": "5"}),
+    ("freshness-0", lambda: {"freshness_days": 0}),
+    ("freshness-negative", lambda: {"freshness_days": -1}),
+    ("freshness-bool", lambda: {"freshness_days": True}),
+    ("freshness-float", lambda: {"freshness_days": 365.0}),
+    ("freshness-string", lambda: {"freshness_days": "365"}),
+    ("base-lower-unknown-to-P4", lambda: {"base_bucket": _base(insufficient_information="P4")}),   # 모르는 것을 '종결' 등급으로
+    ("base-lower-confirmed-to-P3", lambda: {"base_bucket": _base(affected_confirmed="P3")}),
+    ("base-all-P4", lambda: {"base_bucket": {k: "P4" for k in _base()}}),
+    ("base-missing-status", lambda: {"base_bucket": {k: v for k, v in _base().items() if k != "affected_confirmed"}}),
+    ("base-unknown-status", lambda: {"base_bucket": _base(no_such_status="P0")}),
+    ("base-pending-bucket", lambda: {"base_bucket": _base(candidate="P?")}),
+    ("base-unknown-bucket", lambda: {"base_bucket": _base(candidate="P9")}),
+    ("base-not-a-dict", lambda: {"base_bucket": "P4"}),
+]
+
+
+@pytest.mark.parametrize("make", [m for _, m in F3_REJECTED], ids=[n for n, _ in F3_REJECTED])
+def test_f3_policy_rejects_what_lowers_or_unfires(make):
+    _expect_value_error(lambda: _policy(**make()))
+
+
+@pytest.mark.parametrize("body", [
+    '{"hard_rule_floors": {"H01": "P1", "H02": "P0", "H03": "P1", "H04": "P4", "H05": "P1"}}',
+    '{"vendor_critical_cvss": 9.5}',
+    '{"vendor_critical_cvss": NaN}',          # json 은 NaN 을 읽는다 — 파일로도 들어온다
+    '[]', '42',                               # JSON 객체가 아닌 정책 파일
+], ids=["floor", "cvss", "nan", "not-an-object-list", "not-an-object-number"])
+def test_f3_load_policy_rejects_a_lowering_file(tmp_path, body):
+    from otai.policy import load_policy
+    p = tmp_path / "policy.json"
+    p.write_text(body, encoding="utf-8")
+    _expect_value_error(load_policy, p)
+
+
+def test_f3_cli_refuses_to_approve_a_lowering_policy(sandbox):
+    (sandbox / "bad.json").write_text('{"vendor_critical_cvss": 9.5}', encoding="utf-8")
     try:
-        pol = Policy(vendor_critical_cvss=9.5)   # r08pcpu 최대 CVSS 9.4 — 범위 안이면서 H03 을 끄는 값 (10.1 은 'CVSS 0~10 범위 검사' 만 넣어도 거부돼 잘못된 수정을 통과시켰다)
-    except ValueError:
-        return                                  # 고친 모양 1: 발화를 끄는 임계값은 거부한다
-    it = priority_item("melsec-iqr-r08pcpu", True, policy=pol)
-    assert (it.bucket, it.fired_rules) == ("P1", ["H03"]), "정책 임계값이 H03 발화를 껐습니다"
+        r = run_cli("policy", "approve", "--candidate", "bad.json", "--data", "pol")
+    except ValueError as exc:
+        raise AssertionError(f"ValueError 가 명령 밖으로 샜습니다 — 이유를 말하고 2 로 끝나야 합니다: {exc}") from exc
+    assert (r.rc, (sandbox / "pol").exists()) == (2, False), (r.rc, r.out, r.err)
+    assert "vendor_critical_cvss" in r.err
+
+
+def test_f3_an_approved_policy_that_lowers_is_not_silently_used(tmp_path):
+    """검사가 생기기 전에 승인해 둔 정책 파일이 디스크에 남아 있을 수 있다 — 조용히 쓰지도, 조용히 기본값으로 바꾸지도 않는다."""
+    from otai.policy import active_policy
+    d = tmp_path / "policy" / "aaaaaaaaaaaa"
+    d.mkdir(parents=True)
+    (d / "policy.json").write_text('{"vendor_critical_cvss": 9.5}', encoding="utf-8")
+    (tmp_path / "policy" / "current").write_text("aaaaaaaaaaaa", encoding="utf-8")
+    _expect_value_error(active_policy, tmp_path)
+
+
+def test_f3_queue_stops_on_an_approved_policy_that_lowers(sandbox):
+    """판정 명령은 그런 정책을 만나면 이유를 말하고 멈춘다 — 기본 정책으로 몰래 바꿔 계속하지 않는다."""
+    d = sandbox / "pol" / "policy" / "aaaaaaaaaaaa"
+    d.mkdir(parents=True)
+    (d / "policy.json").write_text('{"vendor_critical_cvss": 9.5}', encoding="utf-8")
+    (sandbox / "pol" / "policy" / "current").write_text("aaaaaaaaaaaa", encoding="utf-8")
+    try:
+        r = run_cli("queue", "--assets", asset_path("melsec-iqr-fw48"), "--advisory", A1,
+                    "--kev", KEV, "--data", "pol", "--as-of", AS_OF)
+    except ValueError as exc:
+        raise AssertionError(f"ValueError 가 명령 밖으로 샜습니다: {exc}") from exc
+    assert isinstance(r.rc, str) and "vendor_critical_cvss" in r.rc and r.out == "", (r.rc, r.out)
+
+
+def test_f3_control_default_policy_matches_the_engine():
+    """대조군: 정책이 '기본값' 으로 삼는 하한·기본 등급이 엔진의 표와 같다 — 다르면 '기본보다 낮다' 는 검사가 엉뚱한 기준을 본다."""
+    from otai.policy import DEFAULT_POLICY
+    from otai.priority import BASE_BUCKET, HARD_RULES
+    assert DEFAULT_POLICY.hard_rule_floors == {r.rule_id: r.floor for r in HARD_RULES}
+    assert DEFAULT_POLICY.base_bucket == BASE_BUCKET
+
+
+def test_f3_policy_lookup_tables_match_the_engine():
+    """정책이 '기본보다 낮은가' 를 재는 대조표 넷은 엔진의 값을 손으로 옮겨 적은 것이다 (import 방향 때문에).
+    대조표가 어긋나면 내리는 정책이 통과한다 — 표 자체를 엔진과 맞대어 본다."""
+    from otai import paths, policy, priority
+    assert getattr(policy, "_FLOOR_OF_RULE", None) == {r.rule_id: r.floor for r in priority.HARD_RULES}
+    assert getattr(policy, "_BASE_OF_STATUS", None) == priority.BASE_BUCKET
+    assert getattr(policy, "_VENDOR_CRITICAL_CVSS", None) == policy.DEFAULT_POLICY.vendor_critical_cvss
+    assert getattr(policy, "_MAX_HOPS", None) == paths.MAX_HOPS == policy.DEFAULT_POLICY.max_hops
+
+
+def test_f3_control_policy_file_that_is_a_json_string_is_rejected(tmp_path):
+    """대조군: 글자 하나짜리 JSON("x")은 예전에도 '알 수 없는 필드' 로 거부됐다 — 그대로다."""
+    from otai.policy import load_policy
+    p = tmp_path / "policy.json"
+    p.write_text('"x"', encoding="utf-8")
+    _expect_value_error(load_policy, p)
+
+
+# 복구 길 — 검사가 생기기 전에 승인된(또는 손으로 고친) 정책이 current 일 때 빠져나올 수 있어야 한다
+BAD_ID, GOOD_ID = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+
+
+def _stuck_policy_dir(sandbox: Path) -> Path:
+    """current = 안전 하한을 어기는 정책(aaaaaaaaaaaa) · 옆에 멀쩡한 정책(bbbbbbbbbbbb)."""
+    root = sandbox / "pol" / "policy"
+    for pid, body in ((BAD_ID, '{"vendor_critical_cvss": 9.5}'), (GOOD_ID, '{"basis": "멀쩡한 정책"}')):
+        (root / pid).mkdir(parents=True)
+        (root / pid / "policy.json").write_text(body, encoding="utf-8")
+    (root / "current").write_text(BAD_ID, encoding="utf-8")
+    return root
+
+
+def _current(root: Path) -> str:
+    return (root / "current").read_text(encoding="utf-8").strip()
+
+
+QUEUE_POL = ["queue", "--assets", asset_path("melsec-iqr-fw48"), "--advisory", A1, "--kev", KEV,
+             "--data", "pol", "--as-of", AS_OF]
+
+
+def test_f3_rollback_gets_out_of_a_lowering_current_policy(sandbox):
+    root = _stuck_policy_dir(sandbox)
+    r = run_cli("policy", "rollback", "--data", "pol", "--to", GOOD_ID)
+    assert (r.rc, _current(root)) == (0, GOOD_ID), (r.rc, r.out, r.err)
+    q = run_cli(*QUEUE_POL)
+    assert q.rc == 0 and "melsec-iqr-fw48" in q.out, (q.rc, q.err)
+
+
+def test_f3_approve_gets_out_of_a_lowering_current_policy(sandbox):
+    root = _stuck_policy_dir(sandbox)
+    (sandbox / "good.json").write_text('{"basis": "새로 승인"}', encoding="utf-8")
+    r = run_cli("policy", "approve", "--data", "pol", "--candidate", "good.json")
+    assert r.rc == 0 and _current(root) not in (BAD_ID, ""), (r.rc, r.out, r.err)
+    assert run_cli(*QUEUE_POL).rc == 0
+
+
+def test_f3_rollback_to_a_lowering_policy_is_refused(sandbox):
+    root = _stuck_policy_dir(sandbox)
+    (root / "current").write_text(GOOD_ID, encoding="utf-8")
+    r = run_cli("policy", "rollback", "--data", "pol", "--to", BAD_ID)
+    assert (r.rc, _current(root)) == (2, GOOD_ID) and "vendor_critical_cvss" in r.err, (r.rc, r.out, r.err)
+
+
+def test_f3_control_rollback_to_a_missing_policy_still_fails_plainly(sandbox):
+    """대조군: 없는 정책으로의 롤백은 예전처럼 '실패' 와 1 이다."""
+    root = _stuck_policy_dir(sandbox)
+    r = run_cli("policy", "rollback", "--data", "pol", "--to", "cccccccccccc")
+    assert (r.rc, _current(root)) == (1, BAD_ID) and "실패" in r.out
+
+
+def test_f3_show_says_one_line_for_a_lowering_current_policy(sandbox):
+    _stuck_policy_dir(sandbox)
+    try:
+        r = run_cli("policy", "show", "--data", "pol")
+    except ValueError as exc:
+        raise AssertionError(f"ValueError 가 명령 밖으로 샜습니다: {exc}") from exc
+    assert (r.rc, r.out) == (2, "") and r.err.count("\n") == 1 and "vendor_critical_cvss" in r.err, (r.rc, r.err)
+
+
+def test_f3_web_stops_with_one_line_for_a_lowering_current_policy(sandbox, tmp_path, monkeypatch):
+    """웹앱은 시작할 때 승인된 정책을 읽는다 (api.ROOT/data). 어기는 정책이면 traceback 이 아니라 한 줄로 멈춘다."""
+    pytest.importorskip("fastapi")
+    uvicorn = pytest.importorskip("uvicorn")
+    from otai import api
+    root = _stuck_policy_dir(sandbox)
+    (sandbox / "data" / "policy").mkdir(parents=True)
+    for name in (BAD_ID, GOOD_ID):
+        (sandbox / "data" / "policy" / name).mkdir()
+        (sandbox / "data" / "policy" / name / "policy.json").write_text(
+            (root / name / "policy.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (sandbox / "data" / "policy" / "current").write_text(BAD_ID, encoding="utf-8")
+    monkeypatch.setattr(api, "ROOT", sandbox)
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: started.append(1))
+    try:
+        r = run_cli("web", "--advisory", A1, "--db", tmp_path / "w.db", "--topology", TOPOLOGY,
+                    "--kev", KEV, "--as-of", AS_OF, "--no-open")
+    except ValueError as exc:
+        raise AssertionError(f"ValueError 가 명령 밖으로 샜습니다: {exc}") from exc
+    finally:
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()
+    assert isinstance(r.rc, str) and "vendor_critical_cvss" in r.rc and "\n" not in r.rc and started == [], (r.rc, started)
+
+
+F3_ALLOWED = [   # (이름, Policy 인자, 자산, 토폴로지, 기대 버킷, 기대 발화) — 올리는 쪽·발화가 느는 쪽은 받아들이고 그대로 반영된다
+    ("raise-H04-to-P0", lambda: {"hard_rule_floors": _floors(H04="P0")}, "melsec-iqr-eol-remote", False, "P0", ["H04"]),
+    ("floors-partial", lambda: {"hard_rule_floors": {"H04": "P0"}}, "melsec-iqr-r08pcpu", True, "P1", ["H03"]),
+    ("cvss-lower-fires-more", lambda: {"vendor_critical_cvss": 8.0}, "melsec-iqr-r08pcpu", True, "P1", ["H03"]),
+    ("cvss-int-9", lambda: {"vendor_critical_cvss": 9}, "melsec-iqr-r08pcpu", True, "P1", ["H03"]),
+    ("hops-more", lambda: {"max_hops": 8}, "melsec-iqr-fw48", True, "P0", ["H02", "H03"]),
+    ("base-raise", lambda: {"base_bucket": _base(insufficient_information="P2")}, "melsec-iqr-fw48", True, "P0", ["H02", "H03"]),
+]
+
+
+@pytest.mark.parametrize("make,asset_id,with_topo,bucket,rules", [c[1:] for c in F3_ALLOWED],
+                         ids=[c[0] for c in F3_ALLOWED])
+def test_f3_control_raising_is_allowed(make, asset_id, with_topo, bucket, rules):
+    it = priority_item(asset_id, with_topo, policy=_policy(**make()))
+    assert (it.bucket, it.fired_rules) == (bucket, rules)
 
 
 # ── F4 · 보고서가 수식 문자를 소독하지 않는다 (CSV·xlsx 주입)

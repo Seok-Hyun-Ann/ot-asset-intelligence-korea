@@ -258,8 +258,13 @@ def test_exception_cannot_lower_a_fired_rule(tmp_path):
 
 
 def test_policy_base_bucket_cannot_move_a_fired_rule():
+    """기본 등급을 전부 바꿔도 발화한 규칙의 등급·발화 목록은 그대로다 — 발화한 항목의 등급은 규칙의 하한에서 나온다.
+
+    0.5단계(F3)부터 정책은 기본 등급을 올리기만 할 수 있다. 전부 P4 로 내리는 정책은 이제 만들 수 없고
+    (test_known_defects 의 base-all-P4 가 거부를 검사한다), 여기서는 만들 수 있는 가장 큰 변경(전부 P0)으로 본다.
+    """
     from otai.policy import DEFAULT_POLICY, Policy
-    pol = Policy(base_bucket={k: "P4" for k in DEFAULT_POLICY.base_bucket})
+    pol = Policy(base_bucket={k: "P0" for k in DEFAULT_POLICY.base_bucket})
     for asset_id, with_topo, bucket, rules in FIRING:
         it = priority_item(asset_id, with_topo, policy=pol)
         assert (it.bucket, it.fired_rules) == (bucket, rules), asset_id

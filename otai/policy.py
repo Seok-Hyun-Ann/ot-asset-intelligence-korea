@@ -24,6 +24,60 @@ CURRENT_FILE = "current"
 # 판정에 영향을 주지 않는 필드 — 변경돼도 영향 미리보기에 나오지 않는다
 METADATA_FIELDS = frozenset({"author", "approved_by", "basis"})
 
+# --------------------------------------------------------------------------
+# 안전 하한 — 정책이 넘지 못하는 선 (README '안전 하한', ADR-052 F3)
+#
+# 정책은 등급을 **올리기만** 하고, 강제규칙의 발화 조건은 **발화가 늘어나는
+# 쪽으로만** 옮긴다. 아래 값은 엔진(`priority.HARD_RULES` · `BASE_BUCKET` ·
+# `paths.MAX_HOPS`)의 기본값을 옮겨 적은 것이다 — `priority` 가 이 모듈을
+# import 하므로 거꾸로 가져올 수 없다. 두 표가 같은지는 테스트가 본다.
+# --------------------------------------------------------------------------
+#: 정책이 쓸 수 있는 등급. `P?` 는 엔진이 '확인 필요' 로만 쓴다 — 정책 값이 아니다.
+_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3, "P4": 4}
+
+_FLOOR_OF_RULE = {"H01": "P1", "H02": "P0", "H03": "P1", "H04": "P1", "H05": "P1"}
+_BASE_OF_STATUS = {
+    "affected_confirmed": "P2",
+    "affected_likely": "P3",
+    "candidate": "P3",
+    "insufficient_information": "P3",
+    "stale": "P3",
+    "conflicting_evidence": "P3",
+    "not_affected_confirmed": "P4",
+    "fixed": "P4",
+    "no_known_match": "P4",
+}
+_VENDOR_CRITICAL_CVSS = 9.0
+_MAX_HOPS = 5
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_buckets(name: str, table, floor: Dict[str, str], *, complete: bool) -> None:
+    """등급 표 하나를 검사한다 — 아는 키, 아는 등급, 기본값보다 낮지 않음."""
+    if not isinstance(table, dict):
+        raise ValueError("%s 는 객체여야 합니다 (받은 것: %r)" % (name, table))
+    unknown = sorted(str(k) for k in table if k not in floor)
+    if unknown:
+        raise ValueError("%s 에 모르는 항목이 있습니다: %s (아는 항목: %s)"
+                         % (name, ", ".join(unknown), ", ".join(sorted(floor))))
+    if complete:
+        missing = sorted(k for k in floor if k not in table)
+        if missing:
+            raise ValueError("%s 에 빠진 항목이 있습니다: %s — 빠진 상태는 엔진이 P3 으로 "
+                             "읽어 기본 등급보다 내려갈 수 있습니다" % (name, ", ".join(missing)))
+    for key in sorted(table):
+        value = table[key]
+        if not isinstance(value, str) or value not in _RANK:
+            raise ValueError("%s[%s] 는 %s 중 하나여야 합니다 (받은 것: %r)"
+                             % (name, key, " · ".join(_RANK), value))
+        if _RANK[value] > _RANK[floor[key]]:
+            raise ValueError(
+                "%s[%s] = %s 는 기본값 %s 보다 낮습니다 — 정책은 등급을 올리기만 할 수 "
+                "있습니다 (안전 하한)" % (name, key, value, floor[key]))
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -54,6 +108,41 @@ class Policy:
     author: str = "project owner"
     approved_by: str = "project owner"
     basis: str = "슬라이스 2~4 의 코드 상수와 동일한 기본값"
+
+    def __post_init__(self):
+        """**등급을 내리거나 강제규칙 발화를 끄는 정책은 만들 수 없다** (ADR-052 F3).
+
+        `Policy(...)` · `dataclasses.replace` · `load_policy` · `active_policy` 가 전부
+        여기를 지난다. 검사는 만들 때 한 번이다 — 만든 뒤 사전을 직접 고치는 것은
+        막지 못한다.
+        """
+        # 강제규칙 하한: 올리기만. 적지 않은 규칙은 엔진이 코드의 하한을 쓴다.
+        _check_buckets("hard_rule_floors", self.hard_rule_floors, _FLOOR_OF_RULE,
+                       complete=False)
+        # 기본 등급: 올리기만. 상태를 빠뜨리면 엔진이 P3 으로 읽으므로 전부 적게 한다.
+        _check_buckets("base_bucket", self.base_bucket, _BASE_OF_STATUS, complete=True)
+        # H03 의 임계값: 낮추기만 (낮을수록 더 많이 발화한다). `0 <= v <= 9.0` 이
+        # **참이어야** 통과하므로 NaN(모든 비교가 거짓)도 여기서 걸린다.
+        v = self.vendor_critical_cvss
+        number = isinstance(v, (int, float)) and not isinstance(v, bool)
+        if not number or not (0.0 <= v <= _VENDOR_CRITICAL_CVSS):
+            raise ValueError(
+                "vendor_critical_cvss 는 0 이상 %.1f 이하의 수여야 합니다 (받은 것: %r) — "
+                "기본값보다 높이면 H03 이 발화하지 않는 항목이 생깁니다 (안전 하한)"
+                % (_VENDOR_CRITICAL_CVSS, v))
+        # 경로 탐색 홉 수: 늘리기만 (줄이면 경로를 덜 찾아 H01·H03 이 꺼진다).
+        # 지금 엔진은 이 값을 읽지 않는다 (`paths.MAX_HOPS` 고정) — 읽게 되는 날을 위한 선이다.
+        if not _is_int(self.max_hops) or self.max_hops < _MAX_HOPS:
+            raise ValueError(
+                "max_hops 는 %d 이상의 정수여야 합니다 (받은 것: %r) — 줄이면 찾는 경로가 "
+                "줄어 강제규칙이 발화하지 않을 수 있습니다 (안전 하한)"
+                % (_MAX_HOPS, self.max_hops))
+        # 신선도: 형식만 본다. 줄이면 '적용 확인' 이 '정보 오래됨' 이 되어 강제규칙이
+        # 꺼지고, 늘리면 오래된 '비영향 확인' 이 그대로 남는다 — **안전한 방향이 없다.**
+        # 지금 이 값은 `preview` 만 읽는다 (queue·report·웹은 읽지 않는다).
+        if not _is_int(self.freshness_days) or self.freshness_days < 1:
+            raise ValueError("freshness_days 는 1 이상의 정수여야 합니다 (받은 것: %r)"
+                             % (self.freshness_days,))
 
     # ---- 버전 -----------------------------------------------------------
     def canonical(self) -> str:
@@ -104,6 +193,8 @@ DEFAULT_POLICY = Policy()
 def load_policy(path) -> Policy:
     from .safeio import bounded_json_load
     data = bounded_json_load(path)
+    if not isinstance(data, dict):
+        raise ValueError("정책 파일은 JSON 객체여야 합니다: %s" % Path(path).name)
     known = {f for f in Policy.__dataclass_fields__}
     unknown = set(data) - known
     if unknown:
@@ -161,7 +252,16 @@ def active_policy(data_dir) -> Policy:
     if cur is None:
         return DEFAULT_POLICY
     p = _root(data_dir) / cur / "policy.json"
-    return load_policy(p) if p.exists() else DEFAULT_POLICY
+    if not p.exists():
+        return DEFAULT_POLICY
+    try:
+        return load_policy(p)
+    except ValueError as exc:
+        # 검사가 생기기 전에 승인된 정책일 수 있다. **조용히 쓰지도, 조용히 기본값으로
+        # 바꾸지도 않는다** — 어느 쪽이든 사람이 모르는 사이에 등급의 기준이 바뀐다.
+        raise ValueError(
+            "승인된 정책 %s 을(를) 쓸 수 없습니다: %s — `otai policy rollback` 으로 "
+            "다른 정책을 고르거나 고친 정책을 다시 승인해 주세요" % (cur, exc)) from exc
 
 
 # --------------------------------------------------------------------------
