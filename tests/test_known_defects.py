@@ -13,7 +13,6 @@ import io
 import json
 import re
 import struct
-import sys
 import zipfile
 from pathlib import Path
 
@@ -995,10 +994,8 @@ def test_f7_project_method_is_claimed_like_project_file(tmp_path):
     assert status("project") == claimed, "'project' 가 설정값으로 다뤄지지 않습니다"
 
 
-# ── F8 · render·topology 파일이 Windows 에서 CRLF 로 저장된다 (Linux 에서는 이미 LF → 그냥 통과)
-@known_defect("F8", condition=sys.platform == "win32")
+# ── F8 · render·topology 파일은 OS 와 무관하게 LF 로 저장된다 (ADR-052)
 def test_f8_render_and_topology_files_use_lf(sandbox):
-    (sandbox / "out").mkdir(exist_ok=True)   # render 는 부모 폴더를 만들지 않는다 (F9)
     r1 = run_cli("render", "--topology", TOPOLOGY, "--target", "plc-fw48",
                  "--out", "out/render.html", "--no-attack", "--as-of", AS_OF)
     r2 = run_cli("topology", "--assets", *[asset_path(a) for a in ASSET_IDS], "--site", support.SITE,
@@ -1009,8 +1006,73 @@ def test_f8_render_and_topology_files_use_lf(sandbox):
     assert crlf == [], f"CRLF 로 저장됐습니다: {crlf}"
 
 
-# ── F9 · render 가 --out 의 부모 폴더를 만들지 않는다 (다른 쓰기 명령은 만든다 — Task 2 에서 발견)
-@known_defect("F9")
+# ── F8 (나머지) · 다른 쓰기 명령의 파일도 OS 와 무관하게 LF 다 (ADR-052)
+# 저장소에 견본 입력이 있어 돌려 볼 수 있는 것만 여기서 돌린다. capture · zeek · project 는 견본이 없어
+# 소스 검사(test_invariants.py 의 6b)만 지킨다.
+def _cr_files(root: Path) -> list:
+    """root 아래에서 CR 문자가 든 파일 — 하나도 없어야 한다. 파일이 하나도 없으면 전제가 깨진 것이다."""
+    files = [p for p in sorted(root.rglob("*")) if p.is_file()]
+    if not files:
+        pytest.fail(f"전제 깨짐: {root} 에 쓰인 파일이 없다")
+    return [p.relative_to(root).as_posix() for p in files if b"\r" in p.read_bytes()]
+
+
+def test_f8_site_template_is_lf_and_creates_its_parent_dir(sandbox):
+    try:
+        r = run_cli("topology", "--assets", *[asset_path(a) for a in ASSET_IDS],
+                    "--site-template", "new/tpl/site.json", "--as-of", AS_OF)
+    except FileNotFoundError as exc:
+        raise AssertionError(f"부모 폴더가 없어 서식을 쓰지 못했습니다: {exc}") from exc
+    assert r.rc == 0, r.err
+    assert _cr_files(sandbox / "new/tpl") == []
+
+
+def test_f8_csv_import_writes_lf_asset_files(sandbox):
+    r = run_cli("import", "--csv", support.CSV_SAMPLE, "--out", "out/assets", "--apply", "--as-of", AS_OF)
+    assert r.rc == 0, r.err
+    assert len(list((sandbox / "out/assets").glob("*.json"))) == 3, r.out
+    assert _cr_files(sandbox / "out/assets") == []
+
+
+def test_f8_import_profile_is_lf(tmp_path):
+    from otai.csvimport import ImportProfile, save_profile
+    save_profile(ImportProfile(name="line1", mapping={"asset_id": "설비번호"}), root=tmp_path / "profiles")
+    assert _cr_files(tmp_path / "profiles") == []
+
+
+def test_f8_policy_files_and_pointer_are_lf(tmp_path):
+    from otai import policy
+    first = policy.Policy()
+    second = policy.Policy(freshness_days=first.freshness_days - 1)
+    policy.approve(first, tmp_path)
+    policy.approve(second, tmp_path)
+    assert policy.rollback(tmp_path, first.sha256[:12]) is True      # 포인터를 다시 쓴다
+    policy.save_policy(second, tmp_path / "candidate.json")
+    assert _cr_files(tmp_path) == []
+
+
+def test_f8_bundle_pointer_is_lf(sandbox):
+    support.fixed_keys(sandbox)
+    r = run_cli("bundle-export", "--include", f"kev/kev.json={KEV}", "--out", "out/b.zip",
+                "--key", "keys/signing.key", "--as-of", AS_OF)
+    assert r.rc == 0, r.err
+    r = run_cli("bundle-apply", "--bundle", "out/b.zip", "--pub", "keys/signing.pub",
+                "--data", "applied", "--as-of", AS_OF)
+    assert r.rc == 0, r.err
+    pointers = [p for p in (sandbox / "applied").iterdir() if p.is_file()]
+    assert pointers, "전제 깨짐: 현재 번들 포인터 파일이 없다"
+    assert [p.name for p in pointers if b"\r" in p.read_bytes()] == []
+
+
+def test_f8_asset_saved_by_ask_is_lf(tmp_path, monkeypatch):
+    from otai import server
+    from otai.model import load_asset
+    monkeypatch.setitem(server.STATE, "outdir", tmp_path / "saved")
+    server.save_asset(load_asset(REPO / asset_path("melsec-iqr-fw48")))
+    assert _cr_files(tmp_path / "saved") == []
+
+
+# ── F9 · render 도 --out 의 부모 폴더를 만든다 — 다른 쓰기 명령과 같다 (ADR-052)
 def test_f9_render_creates_parent_dir(sandbox):
     try:
         r = run_cli("render", "--topology", TOPOLOGY, "--target", "plc-fw48",

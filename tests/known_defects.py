@@ -7,8 +7,6 @@
 import pytest
 
 KNOWN_DEFECTS = {
-    "F8": "render·topology 결과 파일이 Windows 에서 CRLF 로 저장된다",
-    "F9": "render 가 --out 의 부모 폴더를 만들지 않는다 (다른 쓰기 명령은 만든다)",
 }
 
 

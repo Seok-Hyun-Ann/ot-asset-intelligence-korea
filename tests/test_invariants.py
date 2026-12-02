@@ -591,6 +591,83 @@ def test_hash_seed_does_not_change_output(sandbox):
     assert outs[0] == outs[1]
 
 
+# ------------------------------------------------------------------ 6b. 텍스트 파일은 줄바꿈을 적고 쓴다 (F8 · ADR-052)
+# 파이썬은 텍스트 모드에서 "\n" 을 OS 의 줄바꿈으로 바꾼다 — 줄바꿈을 적지 않은 쓰기는 Windows 에서 CRLF 가 되어
+# 같은 입력의 결과 파일이 OS 마다 다른 바이트가 된다. 명령마다 돌려 보는 대신 소스에서 쓰기 호출을 전부 찾는다.
+_TEXT_OPENERS = ("open", "fdopen", "NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile")
+
+
+def _text_writes_without_newline(source: str):
+    """줄바꿈을 못 박지 않고 텍스트 파일을 쓰는 호출의 (줄 번호, 함수 이름) 목록.
+
+    `newline="\n"` (LF 로 쓴다) 또는 `newline=""` (받은 그대로 쓴다 — csv 모듈) 만 '적은 것' 으로 친다.
+    `newline=None` 은 기본값과 같아서 OS 를 따른다.
+    """
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+        keywords = {k.arg: k.value for k in node.keywords}
+        if name == "write_text":
+            writes_text = True
+        elif name in _TEXT_OPENERS:
+            # 모드는 mode= 이거나 앞쪽 인자 둘 가운데 모드처럼 생긴 문자열이다 (open(p, "w") · p.open("w") · NamedTemporaryFile("w")).
+            modes = [keywords["mode"]] if "mode" in keywords else list(node.args[:2])
+            modes = [m.value for m in modes if isinstance(m, ast.Constant) and isinstance(m.value, str)
+                     and re.fullmatch(r"[rwxabt+]{1,4}", m.value)]
+            writes_text = any(set(m) & set("wxa+") and "b" not in m for m in modes)
+        else:
+            continue
+        newline = keywords.get("newline")
+        stated = isinstance(newline, ast.Constant) and newline.value in ("\n", "")
+        if writes_text and not stated:
+            hits.append((node.lineno, name))
+    return hits
+
+
+@pytest.mark.parametrize("bad", [
+    'p.write_text(doc, encoding="utf-8")',
+    'Path(out).write_text(json.dumps(doc) + "\\n", encoding="utf-8")',
+    'open(p, "w", encoding="utf-8")',
+    'open(p, mode="a", encoding="utf-8")',
+    'p.open("w")',
+    'tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8")',
+    'os.fdopen(fd, "w")',
+    'open(p, "r+")',
+    'p.write_text(doc, encoding="utf-8", newline=None)',
+    'open(p, "w", encoding="utf-8", newline=os.linesep)',
+])
+def test_newline_scanner_catches_a_planted_bad_write(bad):
+    """검사 자체의 검사: 줄바꿈을 적지 않은 쓰기를 심으면 잡는다 — 못 잡으면 아래 테스트가 공허하다."""
+    assert [lineno for lineno, _name in _text_writes_without_newline("x = 1\n" + bad + "\n")] == [2]
+
+
+@pytest.mark.parametrize("ok", [
+    'p.write_text(doc, encoding="utf-8", newline="\\n")',
+    'open(p, "w", encoding="utf-8-sig", newline="")',
+    'tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="")',
+    'open(p, "wb")',
+    'open(p)',
+    'open(p, "r", encoding="utf-8")',
+    'p.write_bytes(raw)',
+    'zf.open(info)',
+    'tempfile.NamedTemporaryFile(suffix=".zip")',
+    'sys.stdout.write("x\\n")',
+])
+def test_newline_scanner_leaves_other_calls_alone(ok):
+    assert _text_writes_without_newline(ok + "\n") == []
+
+
+def test_every_text_write_in_the_engine_states_its_newline():
+    bad = []
+    for py in sorted((REPO / "otai").glob("*.py")):
+        bad += [f"{py.name}:{lineno} {name}" for lineno, name in
+                _text_writes_without_newline(py.read_text(encoding="utf-8"))]
+    assert bad == [], "줄바꿈을 적지 않은 텍스트 쓰기 — newline=\"\\n\" (CSV 모듈이 쓰는 파일은 newline=\"\") 을 주세요: %s" % bad
+
+
 # ------------------------------------------------------------------ 7. 덮어쓰기 금지
 @pytest.mark.parametrize("sql", ["UPDATE {t} SET id = id", "DELETE FROM {t}"], ids=["update", "delete"])
 @pytest.mark.parametrize("table", APPEND_ONLY)

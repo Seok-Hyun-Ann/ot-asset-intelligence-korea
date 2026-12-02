@@ -1161,8 +1161,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         text = body.get("csv") or ""
         apply_it = bool(body.get("apply"))
         import tempfile
+        # newline="" — 받은 글자를 그대로 쓴다. 기본값이면 Windows 에서 줄바꿈이 다시 바뀐다 (ADR-052 F8).
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
-                                         encoding="utf-8") as f:
+                                         encoding="utf-8", newline="") as f:
             f.write(text)
             tmp = f.name
         try:

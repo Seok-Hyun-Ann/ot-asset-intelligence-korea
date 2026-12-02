@@ -206,7 +206,7 @@ def save_policy(policy: Policy, path) -> Path:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(asdict(policy), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                 encoding="utf-8")
+                 encoding="utf-8", newline="\n")
     return p
 
 
@@ -232,7 +232,7 @@ def approve(policy: Policy, data_dir) -> str:
     save_policy(policy, version_dir / "policy.json")
 
     tmp = root / (CURRENT_FILE + ".tmp")
-    tmp.write_text(policy.sha256[:12] + "\n", encoding="utf-8")
+    tmp.write_text(policy.sha256[:12] + "\n", encoding="utf-8", newline="\n")
     os.replace(tmp, root / CURRENT_FILE)
     return policy.version
 
@@ -242,7 +242,7 @@ def rollback(data_dir, to_id: str) -> bool:
     if not (root / to_id / "policy.json").exists():
         return False
     tmp = root / (CURRENT_FILE + ".tmp")
-    tmp.write_text(to_id + "\n", encoding="utf-8")
+    tmp.write_text(to_id + "\n", encoding="utf-8", newline="\n")
     os.replace(tmp, root / CURRENT_FILE)
     return True
 

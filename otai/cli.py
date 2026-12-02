@@ -190,7 +190,11 @@ def _cmd_render(args) -> int:
 
     doc = render_html(topo, paths, blocks, as_of=args.as_of,
                       target_label=node.label, attack_catalog=catalog)
-    Path(args.out).write_text(doc, encoding="utf-8")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # 파일은 OS 와 무관하게 같은 바이트여야 한다 — otai/ 의 텍스트 쓰기는 전부 newline 을 적는다
+    # (tests/test_invariants.py 가 소스를 읽어 지킨다 · ADR-052 F8).
+    out.write_text(doc, encoding="utf-8", newline="\n")
     sys.stdout.write("%s 작성 (%d bytes, 경로 %d개)\n"
                      % (args.out, len(doc.encode("utf-8")), len(paths)))
     return 0
@@ -381,7 +385,7 @@ def _cmd_zeek(args) -> int:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(doc, ensure_ascii=False, indent=1,
-                                  sort_keys=True) + "\n", encoding="utf-8")
+                                  sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         sys.stdout.write("\n토폴로지 작성: %s\n" % out)
     _audit(args, "zeek_logs_read",
            subject=str(args.out or args.logs),
@@ -410,9 +414,10 @@ def _cmd_topology(args) -> int:
         return 2
 
     if args.site_template:
+        Path(args.site_template).parent.mkdir(parents=True, exist_ok=True)
         Path(args.site_template).write_text(
             json.dumps(template(bodies), ensure_ascii=False, indent=1) + "\n",
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         sys.stdout.write(
             "사이트 프로파일 서식: %s\n"
             "  구역마다 Purdue 레벨·안전 중요도를 적고, 아는 연결을 conduits 에 "
@@ -468,7 +473,7 @@ def _cmd_topology(args) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True)
-                   + "\n", encoding="utf-8")
+                   + "\n", encoding="utf-8", newline="\n")
     sys.stdout.write("\n토폴로지 작성: %s  (노드 %d · 엣지 %d)\n"
                      % (out, len(doc["nodes"]), len(doc["edges"])))
     _audit(args, "topology_built", subject=str(out),
@@ -659,9 +664,10 @@ def _cmd_capture(args) -> int:
         zres = apply_zonemap(doc, load_zonemap(args.zones))
 
     if args.zones_template:
+        Path(args.zones_template).parent.mkdir(parents=True, exist_ok=True)
         Path(args.zones_template).write_text(
             json.dumps(template(doc), ensure_ascii=False, indent=1) + "\n",
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         sys.stdout.write("구역 선언 서식: %s — zone 과 purdue_level 을 채워 "
                          "`--zones` 로 주세요\n" % args.zones_template)
 
@@ -767,7 +773,7 @@ def _cmd_capture(args) -> int:
                 body = bounded_json_load(f)
                 if merge_address(body, p["address"]):
                     f.write_text(json.dumps(body, ensure_ascii=False, indent=1,
-                                            sort_keys=True) + "\n", encoding="utf-8")
+                                            sort_keys=True) + "\n", encoding="utf-8", newline="\n")
                     n += 1
             _audit(args, "capture_applied", subject=str(args.file),
                    detail={"sha256": scan.sha256, "addresses": n})
@@ -779,7 +785,7 @@ def _cmd_capture(args) -> int:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1,
-                                       sort_keys=True) + "\n", encoding="utf-8")
+                                       sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         _audit(args, "capture_applied", subject=str(args.file),
                detail={"sha256": scan.sha256, "nodes": len(doc["nodes"]),
                        "edges": len(doc["edges"])})
@@ -855,7 +861,7 @@ def _cmd_project(args) -> int:
                 sys.stdout.write("  이미 있음: %s\n" % path.name)
                 continue
             path.write_text(json.dumps(body, ensure_ascii=False, indent=1,
-                                       sort_keys=True) + "\n", encoding="utf-8")
+                                       sort_keys=True) + "\n", encoding="utf-8", newline="\n")
             n += 1
         _audit(args, "project_file_applied", subject=str(args.file),
                detail={"sha256": scan.sha256, "created": n})

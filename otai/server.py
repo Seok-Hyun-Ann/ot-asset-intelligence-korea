@@ -135,7 +135,7 @@ def save_asset(asset: Asset) -> str:
         }
     path = out / (aid + ".json")
     path.write_text(json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8")
+                    encoding="utf-8", newline="\n")
     return str(path)
 
 

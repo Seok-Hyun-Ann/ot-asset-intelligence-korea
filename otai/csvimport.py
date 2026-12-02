@@ -241,7 +241,7 @@ def apply_report(rep: ImportReport, out_dir) -> List[Path]:
             continue
         p = out_dir / ("%s.json" % r.asset_id)
         p.write_text(json.dumps(r.asset, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                     encoding="utf-8")
+                     encoding="utf-8", newline="\n")
         written.append(p)
     rep.applied = True
     return written
@@ -293,7 +293,7 @@ def save_profile(profile: ImportProfile, root=PROFILE_DIR) -> Path:
     p = profile_path(profile.name, root)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(profile.to_dict(), ensure_ascii=False,
-                            indent=1, sort_keys=True) + "\n", encoding="utf-8")
+                            indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     return p
 
 

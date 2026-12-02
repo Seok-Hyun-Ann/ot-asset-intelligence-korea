@@ -252,7 +252,7 @@ def _write_current(data_dir, value: str) -> None:
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     tmp = data_dir / (CURRENT_FILE + ".tmp")
-    tmp.write_text(value + "\n", encoding="utf-8")
+    tmp.write_text(value + "\n", encoding="utf-8", newline="\n")
     os.replace(tmp, data_dir / CURRENT_FILE)
 
 
