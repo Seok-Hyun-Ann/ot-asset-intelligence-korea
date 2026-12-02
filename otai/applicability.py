@@ -173,6 +173,8 @@ def _compute_input_hash(asset: Asset, advisory: Advisory, as_of: str,
                 "version_raw": c.version_raw,
                 "version_state": c.version_state,
                 "observed_at": c.observed_at,
+                # 확인 방법도 입력이다 — 관측값이냐 설정값이냐가 판정을 가른다 (ADR-038 · ADR-052 F11).
+                "method": c.method,
             }
             for c in asset.components
         ],

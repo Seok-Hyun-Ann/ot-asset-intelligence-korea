@@ -1019,3 +1019,45 @@ def test_f9_render_creates_parent_dir(sandbox):
         raise AssertionError(f"부모 폴더가 없어 쓰지 못했습니다: {exc}") from exc
     assert r.rc == 0, r.err
     assert (sandbox / "new/dir/render.html").is_file()
+
+
+# ── F11 · input_hash 에 부품의 method 가 없다 — 확인 방법만 다른 두 입력이 같은 지문을 낸다
+def _method_asset(tmp_path: Path, method=support.ABSENT, *, base="melsec-iqr-fw49", tag="m"):
+    """예시 자산의 펌웨어 출처(method)만 바꾼 사본을 읽는다. ABSENT 면 method 키를 뺀다."""
+    from otai.model import load_asset
+    body = support.load_body(asset_path(base))
+    for comp in body["components"]:
+        comp.pop("method", None)
+        if method is not support.ABSENT:
+            comp["method"] = method
+    p = tmp_path / f"{base}-{tag}.json"
+    p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return load_asset(p)
+
+
+def _decide_a1(asset):
+    from otai.applicability import decide_applicability
+    from otai.csaf import load_advisory
+    return decide_applicability(asset, load_advisory(REPO / A1), AS_OF)
+
+
+def test_f11_control_identical_inputs_give_identical_hash(tmp_path):
+    """대조군: 같은 입력을 두 번 읽으면 지문도 판정도 같다 — 지문이 실행마다 달라지면 아래 테스트가 공허하다."""
+    a = _decide_a1(_method_asset(tmp_path, "manual", tag="a"))
+    b = _decide_a1(_method_asset(tmp_path, "manual", tag="b"))
+    assert (a.input_hash, a.status) == (b.input_hash, b.status)
+
+
+def test_f11_control_method_alone_changes_the_verdict(tmp_path):
+    """대조군: method 는 판정을 가르는 입력이다 (ADR-038) — 그러니 지문에도 들어가야 한다."""
+    manual = _decide_a1(_method_asset(tmp_path, "manual", tag="manual"))
+    claimed = _decide_a1(_method_asset(tmp_path, "project_file", tag="pf"))
+    assert (manual.status, claimed.status) == ("not_affected_confirmed", "insufficient_information")
+
+
+@pytest.mark.parametrize("other", ["project_file", "project", "import"])
+def test_f11_method_is_part_of_input_hash(tmp_path, other):
+    manual = _decide_a1(_method_asset(tmp_path, "manual", tag="manual"))
+    changed = _decide_a1(_method_asset(tmp_path, other, tag=other))
+    assert changed.input_hash != manual.input_hash, (
+        f"method 가 manual → {other} 로 달라졌는데(판정 {manual.status} → {changed.status}) input_hash 가 같습니다")

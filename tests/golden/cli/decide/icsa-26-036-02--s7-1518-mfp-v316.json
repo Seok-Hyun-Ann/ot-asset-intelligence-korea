@@ -27,7 +27,7 @@
   "grants": [],
   "identity_confidence": 0.0,
   "identity_level": null,
-  "input_hash": "a2d8d9868bbae7137881ff05d516b9e1ac446d353a83b1e8b7862fff99533598",
+  "input_hash": "59ee3863e64fddeb2599036cc5674342eaa60b50bd4cf24a68d7e9e72f936aae",
   "max_cvss": null,
   "next_best_question": "다른 권고문 범위를 넓히거나, 제조사·모델 표기가 정확한지 확인해 주세요.",
   "parser_version": "csaf-2.0/2",

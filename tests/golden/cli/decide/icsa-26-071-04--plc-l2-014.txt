@@ -23,4 +23,4 @@
 
 [재현 정보]
   as_of=2026-09-11  rule=applicability/1.2.0  parser=csaf-2.0/2
-  input_hash=99bb15acac02e3f72dc7d33de9291905d10b31b2af7912c768d5e9a1e6951ad1
+  input_hash=195c855ac361c0f0efb7fa226d3a5c6299e2996fd186c99921e79947774ee980

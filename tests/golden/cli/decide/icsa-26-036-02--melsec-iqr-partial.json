@@ -35,7 +35,7 @@
   ],
   "identity_confidence": 0.7,
   "identity_level": "Composite",
-  "input_hash": "8244bf2138ef01a55d2ad05ccf2c54ff81b0b3cfc716a9fa604db884638bb3bb",
+  "input_hash": "26bf32fd7084645301ef0d7d29ca2c594637239a2451be76c7c3e064f8eeaa1b",
   "max_cvss": 9.4,
   "next_best_question": "정확한 모델(주문번호)을 확인해 주세요. 확정되면 적용 확인으로 승격됩니다.",
   "parser_version": "csaf-2.0/2",

@@ -22,4 +22,4 @@
 
 [재현 정보]
   as_of=2026-09-11  rule=applicability/1.2.0  parser=csaf-2.0/2
-  input_hash=fc828961660515f4a57af197a887f53f3ddbc18553384f5b12f3cf3544718f1b
+  input_hash=273556ab158e04d07d17c17bffde107a20c79bd8258a2cd032015b2ca52ea149
