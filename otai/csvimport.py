@@ -171,10 +171,15 @@ def build_report_from_rows(headers, rows, source_stem: str, *,
             field_name = mapping.get(header)
             if field_name is None:
                 continue
-            if is_formula(raw):
+            # **가져오기는 다듬은 글자로 판단한다** (ADR-052 F4). 내보내기는 원문 첫 글자를
+            # 보지만(탭·CR 로 시작하는 칸도 수식으로 읽힐 수 있다), 가져올 때는 어차피 앞뒤
+            # 공백을 다듬어 저장한다 — 다듬기 전의 탭을 보고 `'` 를 붙이면 `'<탭>R08PCPU`
+            # 같은 값이 모델·펌웨어로 들어가 판정이 '정보 부족' 으로 내려간다.
+            text = "" if raw is None else str(raw).strip()
+            if is_formula(text):
                 sanitized.append(header)
                 rep.sanitized_count += 1
-            value = sanitize_csv_cell(raw).strip()
+            value = sanitize_csv_cell(text)
 
             if field_name == "firmware":
                 # 빈 칸은 "" 가 아니라 미상이다

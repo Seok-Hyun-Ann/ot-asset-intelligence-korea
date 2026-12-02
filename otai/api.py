@@ -823,14 +823,17 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         w = _csv.writer(buf)
         w.writerow(["등급", "자산", "구역", "공장", "식별 완성도", "권고문",
                     "판정", "강제규칙", "KEV", "확정 시 최소", "기준 시점"])
+        from .safeio import sanitize_csv_row
         for it in payload["items"]:
-            w.writerow([it.get("bucket", ""), it.get("asset_id", ""),
-                        it.get("zone", ""), it.get("factory", ""),
-                        it.get("level", ""), it.get("advisory_id", ""),
-                        it.get("status_ko") or it.get("status", ""),
-                        ", ".join(it.get("fired_rules") or ()),
-                        ", ".join((it.get("kev_cves") or ())[:3]),
-                        it.get("floor_if_confirmed") or "", CTX["as_of"]])
+            # 수식으로 읽힐 수 있는 칸을 무해화한다 — 보고서 CSV 와 같은 규칙 (ADR-052 F4)
+            w.writerow(sanitize_csv_row(
+                [it.get("bucket", ""), it.get("asset_id", ""),
+                 it.get("zone", ""), it.get("factory", ""),
+                 it.get("level", ""), it.get("advisory_id", ""),
+                 it.get("status_ko") or it.get("status", ""),
+                 ", ".join(it.get("fired_rules") or ()),
+                 ", ".join((it.get("kev_cves") or ())[:3]),
+                 it.get("floor_if_confirmed") or "", CTX["as_of"]]))
         body = "﻿" + buf.getvalue()
         name = "otai-actions-%s.csv" % CTX["as_of"]
         return Response(content=body.encode("utf-8"),

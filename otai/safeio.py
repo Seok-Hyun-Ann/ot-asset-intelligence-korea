@@ -690,8 +690,19 @@ def bounded_xml_parse(source, *, max_bytes=MAX_XML_BYTES, max_depth=MAX_XML_DEPT
 # --------------------------------------------------------------------------
 # CSV
 # --------------------------------------------------------------------------
+def _starts_formula(s: str) -> bool:
+    """스프레드시트가 수식으로 읽을 수 있는 시작인가.
+
+    **원문의 첫 글자**로 판단한다 (OWASP). 예전에는 `lstrip()` 뒤의 첫 글자만 봤는데,
+    `lstrip()` 이 탭·CR 을 공백으로 지워 버려서 `_FORMULA_PREFIXES` 의 그 두 항목에
+    닿을 길이 없었다 (탭으로 시작하는 값이 그대로 나갔다). 앞 공백 뒤에 오는 수식 문자
+    (`"  =1+1"`)는 예전처럼 계속 막는다 — 공백을 다듬는 도구를 거치면 수식이 된다.
+    """
+    return bool(s) and (s[0] in _FORMULA_PREFIXES or s.lstrip()[:1] in _FORMULA_PREFIXES)
+
+
 def sanitize_csv_cell(value) -> str:
-    """수식 인젝션 무해화 (OWASP).
+    """수식 인젝션 무해화 (OWASP). **들여올 때도, 내보낼 때도** 이 함수를 거친다.
 
     값을 **버리지 않는다** — 작은따옴표를 앞에 붙여 텍스트로 고정한다.
     원문 보존은 이 제품의 불변 규칙이므로 잘라내지 않는다.
@@ -699,11 +710,16 @@ def sanitize_csv_cell(value) -> str:
     if value is None:
         return ""
     s = str(value)
-    if s and s.lstrip()[:1] in _FORMULA_PREFIXES:
+    if _starts_formula(s):
         return "'" + s
     return s
 
 
+def sanitize_csv_row(values) -> List[str]:
+    """내보내는 CSV 한 줄. `csv.writer.writerow` 에 넘기기 전에 칸마다 무해화한다."""
+    return [sanitize_csv_cell(v) for v in values]
+
+
 def is_formula(value) -> bool:
     s = "" if value is None else str(value)
-    return bool(s) and s.lstrip()[:1] in _FORMULA_PREFIXES
+    return _starts_formula(s)

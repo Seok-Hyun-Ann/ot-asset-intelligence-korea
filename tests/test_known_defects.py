@@ -563,12 +563,14 @@ def test_f3_control_raising_is_allowed(make, asset_id, with_topo, bucket, rules)
 
 
 # ── F4 · 보고서가 수식 문자를 소독하지 않는다 (CSV·xlsx 주입)
-FORMULA = '=HYPERLINK("http://evil.example","x")'
+# 스프레드시트가 수식으로 읽는 첫 글자 전부 (OWASP): = + - @ 탭. (CR 은 CSV 를 다시 읽을 때 줄바꿈과 섞여 단위 테스트로만 본다.)
+FORMULAS = ['=HYPERLINK("http://evil.example","x")', "+1+1", "-1+1", "@SUM(1)", "\t=1+1"]
+FORMULA_IDS = ["equals", "plus", "minus", "at", "tab"]
 
 
-def poisoned_fw48(dst_dir: Path) -> Path:
+def poisoned_fw48(dst_dir: Path, formula: str) -> Path:
     body = support.load_body(asset_path("melsec-iqr-fw48"))
-    body["location"]["zone"] = FORMULA
+    body["location"]["zone"] = formula
     dst_dir.mkdir(parents=True, exist_ok=True)
     p = dst_dir / "melsec-iqr-fw48.json"
     p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
@@ -576,42 +578,123 @@ def poisoned_fw48(dst_dir: Path) -> Path:
 
 
 def _cells(text: str):
-    return [c for row in csv.reader(io.StringIO(text)) for c in row]
+    return [c for row in csv.reader(io.StringIO(text, newline="")) for c in row]
 
 
-@known_defect("F4")
-def test_f4_report_csv_neutralizes_formulas(sandbox):
-    p = poisoned_fw48(sandbox / "poisoned")
+def _assert_neutralized(cells, formula):
+    """오염 값이 들어간 칸은 전부 `'` + 원문 **그대로**여야 한다 — 값이 빠지거나 잘려도, 원문 칸이 하나라도 남아도 실패."""
+    if not any(formula in c for c in cells if isinstance(c, str)):
+        pytest.fail("전제 깨짐: 오염시킨 구역 값이 출력에 없다 — 테스트를 고쳐야 한다")
+    assert formula not in cells, "수식이 소독되지 않은 칸이 있습니다"
+    assert "'" + formula in cells, "소독된 값이 원문 그대로가 아닙니다"
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("\tcmd", "'\tcmd"), ("\rcmd", "'\rcmd"),          # 탭·CR 로 시작 — lstrip 뒤에 보면 닿지 않던 항목
+])
+def test_f4_sanitize_decides_on_the_original_first_character(value, expected):
+    from otai.safeio import is_formula, sanitize_csv_cell
+    assert (sanitize_csv_cell(value), is_formula(value)) == (expected, True)
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("=1+1", "'=1+1"), ("  =1+1", "'  =1+1"), ("\t=1", "'\t=1"), (" \t-1", "' \t-1"),   # 앞 공백 뒤의 수식 문자도 그대로 막는다
+    ("PLC-1", "PLC-1"), ("a=b", "a=b"), ("12", "12"), ("", ""), (None, ""), (" 가공", " 가공"), (3, "3"),
+])
+def test_f4_control_sanitize_keeps_other_values(value, expected):
+    """대조군: 이미 막던 값은 계속 막고, 수식이 아닌 값은 건드리지 않는다."""
+    from otai.safeio import sanitize_csv_cell
+    assert sanitize_csv_cell(value) == expected
+
+
+@pytest.mark.parametrize("formula", FORMULAS, ids=FORMULA_IDS)
+def test_f4_report_csv_neutralizes_formulas(sandbox, formula):
+    p = poisoned_fw48(sandbox / "poisoned", formula)
     r = run_cli("report", "--assets", p, "--advisory", A1, "--kev", KEV, "--data", "empty",
                 "--out", "out/p.csv", "--as-of", AS_OF)
-    cells = _cells((sandbox / "out/p.csv").read_text(encoding="utf-8-sig")) if r.rc == 0 else []
-    if not any(FORMULA in c for c in cells):
-        pytest.fail("전제 깨짐: 오염시킨 구역 값이 CSV 에 없다 — 테스트를 고쳐야 한다")
-    assert "'" + FORMULA in cells, "수식이 소독되지 않았습니다"
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: report 실행 실패 {r.err}")
+    _assert_neutralized(_cells((sandbox / "out/p.csv").read_bytes().decode("utf-8-sig")), formula)
 
 
-@known_defect("F4")
-def test_f4_report_xlsx_writes_no_formula_cells(sandbox):
+@pytest.mark.parametrize("formula", FORMULAS, ids=FORMULA_IDS)
+def test_f4_report_xlsx_writes_no_formula_cells(sandbox, formula):
     openpyxl = pytest.importorskip("openpyxl")
-    p = poisoned_fw48(sandbox / "poisoned")
+    p = poisoned_fw48(sandbox / "poisoned", formula)
     r = run_cli("report", "--assets", p, "--advisory", A1, "--kev", KEV, "--data", "empty",
                 "--out", "out/p.xlsx", "--as-of", AS_OF)
     if r.rc != 0:
         pytest.fail(f"전제 깨짐: report 실행 실패 {r.err}")
     wb = openpyxl.load_workbook(sandbox / "out/p.xlsx")
-    formulas = [(ws.title, c.coordinate) for ws in wb.worksheets for row in ws.iter_rows()
-                for c in row if c.data_type == "f"]
+    cells = [c for ws in wb.worksheets for row in ws.iter_rows() for c in row]
+    formulas = [(c.parent.title, c.coordinate) for c in cells if c.data_type == "f"]
     assert formulas == [], f"수식 셀이 생겼습니다: {formulas[:5]}"
+    _assert_neutralized([c.value for c in cells], formula)
+    assert {c.data_type for c in cells if c.value == "'" + formula} == {"s"}, "소독된 값이 문자열 셀이 아닙니다"
 
 
-@known_defect("F4")
-def test_f4_api_actions_csv_neutralizes_formulas(make_client, sandbox):
-    poisoned_fw48(sandbox / "poisoned")
+@pytest.mark.parametrize("formula", FORMULAS, ids=FORMULA_IDS)
+def test_f4_api_actions_csv_neutralizes_formulas(make_client, sandbox, formula):
+    poisoned_fw48(sandbox / "poisoned", formula)
     c = make_client(sandbox / "poisoned")
-    cells = _cells(c.get("/api/actions.csv").content.decode("utf-8-sig"))
-    if not any(FORMULA in x for x in cells):
-        pytest.fail("전제 깨짐: 오염시킨 구역 값이 /api/actions.csv 에 없다 — 테스트를 고쳐야 한다")
-    assert "'" + FORMULA in cells, "수식이 소독되지 않았습니다"
+    _assert_neutralized(_cells(c.get("/api/actions.csv").content.decode("utf-8-sig")), formula)
+
+
+# 가져오기 — 같은 함수(sanitize_csv_cell · is_formula)를 자산대장을 들여올 때도 쓴다. 판정이 바뀌면 안 된다.
+def _import_register(sandbox: Path, name: str, tab_columns=()) -> dict:
+    """예시 대장(첫 장비 줄)의 지정한 칸 앞에 탭을 넣어 `import --csv --apply` 로 들여온다. {파일이름: 바이트}."""
+    lines = (sandbox / support.CSV_SAMPLE).read_text(encoding="utf-8-sig").splitlines()
+    header = lines[0].split(",")
+    row = lines[1].split(",")
+    for col in tab_columns:
+        row[header.index(col)] = "\t" + row[header.index(col)]
+    (sandbox / name).mkdir()
+    (sandbox / name / "register.csv").write_text("\n".join([lines[0], ",".join(row)]) + "\n", encoding="utf-8")
+    try:
+        r = run_cli("import", "--csv", f"{name}/register.csv", "--out", f"{name}/assets", "--as-of", AS_OF, "--apply")
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"가져오기가 {type(exc).__name__} 로 죽었습니다: {exc}") from exc
+    assert r.rc == 0, (r.rc, r.out, r.err)
+    return {p.name: p.read_bytes() for p in sorted((sandbox / name / "assets").glob("*.json"))}
+
+
+@pytest.mark.parametrize("columns", [("모델", "펌웨어"), ("자산id",), ("자산id", "제조사", "모델", "펌웨어", "구역")],
+                         ids=["model-firmware", "id", "every-identifying-cell"])
+def test_f4_import_ignores_leading_tabs_like_before(sandbox, columns):
+    """칸 앞의 탭은 가져올 때 다듬어진다 — 탭이 든 대장과 없는 대장이 **같은 자산 파일**(따라서 같은 판정)을 만든다.
+
+    내보내기 규칙(원문 첫 글자)을 가져오기에 그대로 쓰면 모델이 `'<탭>R08PCPU` 로 들어가 판정이 '적용 확인' 에서
+    '정보 부족' 으로 내려가고, 자산 id 칸의 탭은 Windows 에서 파일 이름이 되어 `--apply` 가 죽는다.
+    """
+    from otai.applicability import decide_applicability
+    from otai.csaf import load_advisory
+    from otai.model import load_asset
+    clean = _import_register(sandbox, "clean")
+    tabbed = _import_register(sandbox, "tabbed", columns)
+    assert list(clean) == ["plc-line1-01.json"] and tabbed == clean
+    d = decide_applicability(load_asset(sandbox / "tabbed/assets/plc-line1-01.json"), load_advisory(REPO / A1), AS_OF)
+    assert d.status == "affected_confirmed"
+
+
+def _imported_model(raw: str):
+    """CSV 와 엑셀이 함께 쓰는 뒤 단계(build_report_from_rows)를 직접 부른다 — 엑셀 가져오기도 이 함수를 지난다."""
+    from otai.csvimport import build_report_from_rows
+    rep = build_report_from_rows(["자산id", "제조사", "모델"], [(2, {"자산id": "a-1", "제조사": "V", "모델": raw})], "t")
+    return rep.results[0].asset["identity"]["model_raw"], rep.sanitized_count
+
+
+@pytest.mark.parametrize("raw", ["\t=1+1", "  =1+1"], ids=["tab-formula", "space-formula"])
+def test_f4_import_decides_on_the_trimmed_text(raw):
+    """가져오기는 다듬은 글자로 판단한다: 앞의 탭·공백을 다듬은 뒤 수식 문자로 시작하면 `'` + 다듬은 글자로 들어온다
+    (예전에는 `'` 뒤에 탭·공백이 그대로 남았다)."""
+    assert _imported_model(raw) == ("'=1+1", 1)
+
+
+@pytest.mark.parametrize("raw,stored,count", [("=1+1", "'=1+1", 1), ("\tR08PCPU", "R08PCPU", 0), (" R08PCPU ", "R08PCPU", 0)],
+                         ids=["formula", "tab-plain", "space-plain"])
+def test_f4_control_import_keeps_what_it_did(raw, stored, count):
+    """대조군: 수식은 예전처럼 무해화되고, 수식이 아닌 칸은 앞뒤 공백·탭만 다듬어 그대로 들어온다."""
+    assert _imported_model(raw) == (stored, count)
 
 
 # ── F5 · zip 이 아니거나 크기를 속인 입력에서 BadZipFile 이 새고 빈 파일이 남는다

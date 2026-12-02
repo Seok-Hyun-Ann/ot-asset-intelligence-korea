@@ -200,6 +200,7 @@ def write_csv(rep: Report, path) -> Path:
     임포트로 버티고, 쓸모가 증명된 뒤에 붙이면 된다.
     """
     import csv as _csv
+    from .safeio import sanitize_csv_row
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # BOM 을 붙인다 — 한국 Excel 이 UTF-8 CSV 를 그래야 제대로 연다
@@ -209,8 +210,11 @@ def write_csv(rep: Report, path) -> Path:
                     "모델", "권고문", "판정", "강제규칙", "KEV", "확정 시 최소",
                     "막고 있는 것", "근거", "기준 시점", "규칙 버전"])
         for a in rep.actions:
-            w.writerow([a.bucket, a.bucket_phrase, a.asset_id, a.label, a.owner,
-                        a.zone, a.vendor, a.model, a.advisory_id, a.status_ko,
-                        a.fired_rules, a.kev, a.floor_if_confirmed, a.blocked_by,
-                        a.rationale, rep.as_of, rep.policy_version])
+            # 자산대장·프로젝트 파일에서 온 글자가 그대로 칸에 들어간다. `=`·`+`·`-`·`@`
+            # 로 시작하면 Excel 이 수식으로 읽으므로 칸마다 무해화한다 (ADR-052 F4).
+            w.writerow(sanitize_csv_row(
+                [a.bucket, a.bucket_phrase, a.asset_id, a.label, a.owner,
+                 a.zone, a.vendor, a.model, a.advisory_id, a.status_ko,
+                 a.fired_rules, a.kev, a.floor_if_confirmed, a.blocked_by,
+                 a.rationale, rep.as_of, rep.policy_version]))
     return path
