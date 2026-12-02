@@ -158,8 +158,14 @@ def _cmd_paths(args) -> int:
     if reach is not None:
         L.append("도달성: %s — %s" % (reach.verdict.ko, reach.reason))
         L.append("")
-    L.append("경로 %d개" % len(paths))
-    for p in paths[: args.limit]:
+    shown = paths[: args.limit]
+    if len(shown) < len(paths):
+        # 줄여 보여 줄 때는 줄였다고 말한다 — 6개 중 3개만 보고 '3개뿐' 으로 읽으면 안 된다.
+        L.append("경로 %d개 — 앞의 %d개만 표시합니다 (확인된 경로 · 짧은 경로 · 확신도 높은 경로 순, "
+                 "더 보려면 --limit)" % (len(paths), len(shown)))
+    else:
+        L.append("경로 %d개" % len(paths))
+    for p in shown:
         L.append("  [%s] 확신도 %.2f · %d홉  %s" % (p.status, p.confidence, len(p.hops),
                                                  " -> ".join(p.nodes)))
         for h in p.hops:
@@ -255,7 +261,8 @@ def _cmd_bundle_verify(args) -> int:
     _audit(args, "bundle_verified" if res.ok else "bundle_rejected",
            subject=str(args.bundle), correlation_id=res.manifest_sha256,
            detail={"reason": res.reason})
-    sys.stdout.write("%s — %s\n" % ("검증 통과" if res.ok else "거부", res.reason))
+    # 통과했을 때 res.reason 은 "검증 통과" 다 — 머리말과 겹쳐 같은 말을 두 번 찍지 않는다.
+    sys.stdout.write("검증 통과\n" if res.ok else "거부 — %s\n" % res.reason)
     if res.ok:
         sys.stdout.write("번들 id %s · 파일 %d개\n" % (res.bundle_id, len(res.files)))
         for f in res.files:
@@ -1263,7 +1270,7 @@ def _cmd_web(args) -> int:
     except ImportError:
         raise SystemExit("웹앱에는 fastapi·uvicorn 이 필요합니다:  python -m pip install -e \".[web]\"")
     try:
-        from .api import DIST, build_app
+        from .api import build_app, ui_built
     except ImportError as exc:                    # fastapi 가 없다
         raise SystemExit(
             "웹앱에는 fastapi 가 필요합니다:  python -m pip install -e \".[web]\"\n"
@@ -1304,8 +1311,8 @@ def _cmd_web(args) -> int:
     url = "http://127.0.0.1:%d/" % args.port
     sys.stdout.write("웹앱: %s   (API 문서 %sapi/docs)\n" % (url, url))
     sys.stdout.write("  저장소 %s\n" % args.db)
-    if not DIST.exists():
-        sys.stdout.write("  web/dist 가 없어 UMD 판으로 뜹니다."
+    if not ui_built():                            # 라우팅과 같은 기준 — 폴더가 아니라 index.html
+        sys.stdout.write("  web/dist/index.html 이 없어 UMD 판으로 뜹니다."
                          "  빌드:  cd frontend && npm run build\n")
     sys.stdout.write("  127.0.0.1 에만 열려 있습니다. 인증이 없으므로 외부에 노출하지 마세요.\n")
     sys.stdout.flush()

@@ -54,6 +54,15 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 DIST = WEB / "dist"          # Vite 빌드 결과 (frontend/ → npm run build)
 
+
+def ui_built() -> bool:
+    """화면 빌드가 있는가 — 폴더가 아니라 `dist/index.html` 파일을 본다.
+
+    라우팅(`/` · `/ui`)과 서버 시작 안내(`cli._cmd_web`)가 이 함수 하나만 묻는다.
+    부를 때마다 `DIST` 를 다시 읽는다 — 서버를 켠 채 빌드해도 맞아야 한다.
+    """
+    return (DIST / "index.html").is_file()
+
 CTX: Dict[str, Any] = {}
 
 
@@ -1275,15 +1284,13 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     #
     # **빌드가 있는지는 요청 때마다 본다.** 앱을 만들 때 한 번 보고 굳히면, 서버를
     # 켠 채 `npm run build` 를 했을 때 `/` 는 `/ui/` 로, `/ui/` 는 `/` 로 보내
-    # 끝없이 돈다. `/` 와 `/ui` 가 `_ui_built()` 하나만 묻는다.
-    def _ui_built() -> bool:
-        return (DIST / "index.html").is_file()
+    # 끝없이 돈다. `/` 와 `/ui` 가 모듈의 `ui_built()` 하나만 묻는다.
 
     # `check_dir=False` — 아직 없는 디렉터리로도 만들 수 있고 요청 때 파일을 찾는다.
     _ui_static = StaticFiles(directory=str(DIST), html=True, check_dir=False)
 
     async def ui(scope, receive, send):
-        if scope["type"] == "http" and not _ui_built():
+        if scope["type"] == "http" and not ui_built():
             # 빌드가 없으면 /ui 는 404 였다 — README 를 보고 온 사람이 첫 화면에서
             # 막힌다. 폴백(UMD) 화면이 있는 / 로 보낸다. 해시 경로는 그대로 살아남는다.
             await RedirectResponse("/")(scope, receive, send)
@@ -1298,7 +1305,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     @app.get("/")
     def index():
-        if _ui_built():
+        if ui_built():
             return RedirectResponse("/ui/")
         return FileResponse(str(WEB / "index.html"))
 

@@ -1,4 +1,4 @@
-검증 통과 — 검증 통과
+검증 통과
 번들 id c5346a1c5db2 · 파일 2개
   a19eb4b23f27  csaf/icsa-26-036-02.json
   30f1fbd6104b  kev/kev.json

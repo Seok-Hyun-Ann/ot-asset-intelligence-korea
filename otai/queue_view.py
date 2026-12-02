@@ -41,11 +41,14 @@ def render_queue(items: Sequence[QueueItem], lens: str, kev_snapshot=None) -> st
             L.append("── %s %s — %s %s" % (
                 BADGE[it.bucket], it.bucket, BUCKET_PHRASES[it.bucket], "─" * 20))
         head = "  %-26s %-24s" % (it.asset_id, it.status)
+        tail = ""
         if it.bucket == "P?":
-            head += "확정 시 최소 %s" % it.floor_if_confirmed
+            tail = "확정 시 최소 %s" % it.floor_if_confirmed
         elif it.fired_rules:
-            head += "강제규칙 %s" % ",".join(it.fired_rules)
-        L.append(head)
+            tail = "강제규칙 %s" % ",".join(it.fired_rules)
+        # 열 너비(24)를 꽉 채우는 상태 이름(insufficient_information)도 다음 열과 붙지 않게
+        # 칸 사이 공백은 너비 채움에 기대지 않고 따로 넣는다.
+        L.append(head + " " + tail if tail else head)
 
         if it.kev_cves:
             L.append("      KEV: %s" % ", ".join(it.kev_cves[:3]))

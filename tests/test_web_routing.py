@@ -94,3 +94,39 @@ def test_build_while_running_does_not_loop(web, make_app):
     assert r.status_code == 200 and "built-vite" in r.text
     r = c.get("/ui/assets/app.js", follow_redirects=False)
     assert r.status_code == 200 and r.text == "/*built*/"
+
+
+# ── 서버 시작 안내는 라우팅과 같은 기준(dist/index.html 파일)으로 말한다 (ADR-052 O4)
+HINT = "UMD 판으로 뜹니다"
+
+
+def start_web(sandbox, tmp_path, monkeypatch):
+    """`otai web` 을 서버를 띄우지 않고 시작 안내까지만 돌린다."""
+    uvicorn = pytest.importorskip("uvicorn")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from otai import api
+
+    def no_server(app, **kwargs):
+        assert TestClient(app).get("/api/exposures").status_code == 200   # 백그라운드 판정이 끝난 뒤 연결을 닫게
+
+    monkeypatch.setattr(uvicorn, "run", no_server)
+    try:
+        r = support.run_cli("web", "--db", tmp_path / "otai.db", "--advisory", support.A1,
+                            "--kev", support.KEV, "--as-of", support.AS_OF, "--no-open")
+    finally:
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()
+    assert r.rc == 0, r.err
+    return r.out
+
+
+def test_startup_hint_when_dist_dir_has_no_index(web, sandbox, tmp_path, monkeypatch):
+    (web / "dist").mkdir()                       # 빌드가 중간에 끊겨 폴더만 있는 경우
+    assert HINT in start_web(sandbox, tmp_path, monkeypatch)
+
+
+def test_no_startup_hint_when_built(web, sandbox, tmp_path, monkeypatch):
+    build_dist(web)
+    assert HINT not in start_web(sandbox, tmp_path, monkeypatch)
