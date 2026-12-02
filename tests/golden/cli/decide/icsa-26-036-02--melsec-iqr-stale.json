@@ -35,7 +35,7 @@
   ],
   "identity_confidence": 0.92,
   "identity_level": "Deterministic",
-  "input_hash": "9f2ed75554439c9df6c94fa94fb0e861a9f02c1cb7dc6a8a72ecdfd72eb391e1",
+  "input_hash": "76a7c938bd33eac7598ddcd08a20b8f903ff771f4f5dd3053d655c82e592955c",
   "max_cvss": 9.4,
   "next_best_question": "controller_firmware 의 버전을 다시 관측해 주세요.",
   "parser_version": "csaf-2.0/2",
@@ -43,6 +43,6 @@
   "requires": [
     "network"
   ],
-  "rule_version": "applicability/1.1.0",
+  "rule_version": "applicability/1.2.0",
   "status": "stale"
 }

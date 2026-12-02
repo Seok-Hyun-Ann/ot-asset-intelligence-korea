@@ -20,7 +20,7 @@
     "lens_score": 3.94,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "c3a31c75b5d93f51e7aeab9a12febd2427513db24fc56ca9ba5109b1dfee80ba",
+    "priority_input_hash": "9796c06af94d770c36c294cb8a23b27eb77bc32f30f4b39a1c9cdf799fb78707",
     "rationale": [
       "강제규칙 H02 발화 (무인증 원격 쓰기가 중요 자산에 도달) → 최소 P0",
       "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
@@ -75,7 +75,7 @@
       }
     ],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "c9be718ebdca5383fb8348674036617393e0dee60bcad359c5725b542bf93486",
+    "priority_input_hash": "838e5e0b150aaeff80dd9465021b382811d8c0f2c12faa68bf933792adf49814",
     "rationale": [
       "강제규칙 H02, H03 이(가) 전제조건 미상으로 보류되었습니다. 확정 시 최소 P0."
     ],
@@ -110,7 +110,7 @@
     "lens_score": 4.94,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "0aab8ba08e5949edf4153d6c7521eedee0eeb6eeaa5407658a0fae05b6a0e1a8",
+    "priority_input_hash": "75427cfc935e19b01a6efd68e6ec7dc204d81d2317a58211f50d1c9db93cbf0c",
     "rationale": [
       "강제규칙 H04 발화 (EOL + 원격접속 경계 자산 + 버전 미상) → 최소 P1"
     ],
@@ -155,7 +155,7 @@
       }
     ],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "bc29ae8edfabdbc6748123a1ebc85eb1936987095ce04e5910514ec56406bef7",
+    "priority_input_hash": "bc1a6152ebec1b1edfb07e0e3e71e9601162e6d3a6f14d1057f1270f879353ea",
     "rationale": [
       "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
     ],
@@ -188,7 +188,7 @@
     "lens_score": 3.44,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "a2fb2a9fab0a7e2312f37dacb7729d592ee500c389adc317ddfa20eb27ffa5c3",
+    "priority_input_hash": "91af2e5ff16db063b45a62ce25cc960b9082318702f70d62037a52c3fc509ea1",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 insufficient_information 의 기본 등급 P3"
     ],
@@ -221,7 +221,7 @@
     "lens_score": 3.04,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "fb01ea3e294d329016cb5571ead7223863b1724c822c06ce60889ae48b70336e",
+    "priority_input_hash": "9c1aaf60138a879f73cd560fb26f503d86e0f69f6fd1248dd115745ab42df28d",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 candidate 의 기본 등급 P3"
     ],
@@ -254,7 +254,7 @@
     "lens_score": 2.64,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "6cdf38c7a5246bb21d95a001dee8bcd0a9d497ef6c4eb6c2b61b3f17c985cc99",
+    "priority_input_hash": "a51c5503976442fddeeea84d9f1dca02e24404a2d97a3fe2c21e7de5d4a77379",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 stale 의 기본 등급 P3"
     ],
@@ -287,7 +287,7 @@
     "lens_score": 3.94,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "fd0bffec659715277f6e6c8845deb1bc08683805c7f3fa165d81facc39528146",
+    "priority_input_hash": "b25bb76d5f85f9f74d8cbd1f4594187078729110045e5b1632c487fb43707c26",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
     ],
@@ -320,7 +320,7 @@
     "lens_score": 3.46,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "44b38ddd4a9ae841d048c722119db53cadbf3651f2ec23fd1bf11c80e58d8bee",
+    "priority_input_hash": "cfcb2d77f6867625fb02fa26c269bde33ed5af1ef67caa897ad3bc114f686d36",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
     ],
@@ -353,7 +353,7 @@
     "lens_score": 3.44,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "073301e13085a622d1c1d14dcb7386b17c5b52258e4f73680b7edd15a0395d31",
+    "priority_input_hash": "eb279d9ffe95d22b2095c9ed35e4c5c4513b659cc08c5b00b6d9ca578b97cc5b",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 fixed 의 기본 등급 P4"
     ],
@@ -386,7 +386,7 @@
     "lens_score": 2.14,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
-    "priority_input_hash": "695b2dc0de4f034abcfd245c5d40f1bd720859d65dc313f475effea670735a5c",
+    "priority_input_hash": "c09d913d81541434c4238df23bca370b1c1dc7dcda05ded5da9e6041a7a567ae",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
     ],

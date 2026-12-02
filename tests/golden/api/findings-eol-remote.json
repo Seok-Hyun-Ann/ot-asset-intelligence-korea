@@ -32,7 +32,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "a57d642895738da5d0b3f37d48dc87445046241841b17166cbcf1e43aff58cc5",
+   "input_hash": "f1d2dacf23a64c26210131e1526aef0bf99a67607ff6711bcf75ab06d4cf51d6",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -53,7 +53,7 @@
     "강제규칙 H04 발화 (EOL + 원격접속 경계 자산 + 버전 미상) → 최소 P1"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "insufficient_information"
   }
  ],

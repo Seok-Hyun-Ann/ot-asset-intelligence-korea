@@ -40,7 +40,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "6c5e65b3219375dba95a9f5a0ab5b1eaa0e247e44d65ae0bf61be16a250fb16e",
+   "input_hash": "fc828961660515f4a57af197a887f53f3ddbc18553384f5b12f3cf3544718f1b",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -63,7 +63,7 @@
     "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "affected_confirmed",
    "zone": "Cell-L2"
   },
@@ -98,7 +98,7 @@
    "floor_if_confirmed": "P0",
    "identity_confidence": 0.7,
    "identity_level": "Composite",
-   "input_hash": "83bd4244e990ede9d5a296cfa0c097955ac96c63457a0ce99870ac0f458787d2",
+   "input_hash": "8244bf2138ef01a55d2ad05ccf2c54ff81b0b3cfc716a9fa604db884638bb3bb",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -139,7 +139,7 @@
     "강제규칙 H02, H03 이(가) 전제조건 미상으로 보류되었습니다. 확정 시 최소 P0."
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "affected_likely",
    "zone": "Cell-L1"
   },
@@ -176,7 +176,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "a57d642895738da5d0b3f37d48dc87445046241841b17166cbcf1e43aff58cc5",
+   "input_hash": "f1d2dacf23a64c26210131e1526aef0bf99a67607ff6711bcf75ab06d4cf51d6",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -198,7 +198,7 @@
     "강제규칙 H04 발화 (EOL + 원격접속 경계 자산 + 버전 미상) → 최소 P1"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "insufficient_information",
    "zone": "Cell-L5"
   },
@@ -234,7 +234,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "2763bb02baa55f6e5507b122185151d49593f91681f0f3c570a30dcd606ca4af",
+   "input_hash": "969cb57f14065e7d14eb1cf70b417b623ea8ce68d3dc4f3c6d652f05332ae02c",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -265,7 +265,7 @@
     "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "affected_confirmed",
    "zone": "Cell-L2"
   },
@@ -300,7 +300,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "fb34ec032928779615c88d285531e383a98e3856b65368744abe08394fffad64",
+   "input_hash": "8f8c03782cd4d3c3a66496db15ce8677da54fcfe6916cf2b5fb254d485960e3f",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -322,7 +322,7 @@
     "발화한 강제규칙 없음 — 적용 상태 insufficient_information 의 기본 등급 P3"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "insufficient_information",
    "zone": "Cell-L2"
   },
@@ -358,7 +358,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.7,
    "identity_level": "Composite",
-   "input_hash": "77ac743e2ee6ca17d4dd13d66d361859f758fa0d71f0b5f44f29b4fbe3c0f50a",
+   "input_hash": "5f2388939af7012c9062a482d142950f37198fb366652d3dad59311d22e0cf79",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -380,7 +380,7 @@
     "발화한 강제규칙 없음 — 적용 상태 candidate 의 기본 등급 P3"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "candidate",
    "zone": "Cell-L1"
   },
@@ -415,7 +415,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "9f2ed75554439c9df6c94fa94fb0e861a9f02c1cb7dc6a8a72ecdfd72eb391e1",
+   "input_hash": "76a7c938bd33eac7598ddcd08a20b8f903ff771f4f5dd3053d655c82e592955c",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -437,7 +437,7 @@
     "발화한 강제규칙 없음 — 적용 상태 stale 의 기본 등급 P3"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "stale",
    "zone": "Cell-L4"
   },
@@ -472,7 +472,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "8b162b3b7ba3d05d9d76621c768196b196883b856b8167f80c92c8710e56e511",
+   "input_hash": "ffc778bb7748a99c44e9f6458585700f7431f6fc08e9bac5ba9f9cc145e9b722",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -494,7 +494,7 @@
     "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "not_affected_confirmed",
    "zone": "Cell-L2"
   },
@@ -529,7 +529,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.99,
    "identity_level": "Exact",
-   "input_hash": "b000c00ad52f41e2f6a5c477353f95c9c51a04297c4fdb3495cef44583d2a4d0",
+   "input_hash": "ee8276c1d590c9c85b3fb7bd454d2ce95acb1e50fd9038e30929c0e7ee5ab7f5",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-05-14",
@@ -551,7 +551,7 @@
     "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
    ],
    "raw_expression": "vers:intdot/<3.1.6",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "not_affected_confirmed",
    "zone": "Cell-L3"
   },
@@ -588,7 +588,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "1d775df4b253937b84140cf17d768e1a3c055e5c4bb659d914b26e280bd8fa73",
+   "input_hash": "658d7537a12eeff56f0c5dcdb3fcb8ea9e688abceb991078602c2b7e6d3373b2",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -610,7 +610,7 @@
     "발화한 강제규칙 없음 — 적용 상태 fixed 의 기본 등급 P4"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "fixed",
    "zone": "Cell-L2"
   },
@@ -645,7 +645,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "a36df5d0e0b0fb4adc1c3995f3b9a77e166066489dce107e7b301a4285bac854",
+   "input_hash": "e1425e6b1deea9b129de6b0f285fec2ee5cb3b47d0efe89cd54214cc4dee53bc",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -667,7 +667,7 @@
     "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "not_affected_confirmed",
    "zone": "Lab"
   }

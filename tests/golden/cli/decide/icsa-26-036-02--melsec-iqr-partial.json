@@ -35,7 +35,7 @@
   ],
   "identity_confidence": 0.7,
   "identity_level": "Composite",
-  "input_hash": "83bd4244e990ede9d5a296cfa0c097955ac96c63457a0ce99870ac0f458787d2",
+  "input_hash": "8244bf2138ef01a55d2ad05ccf2c54ff81b0b3cfc716a9fa604db884638bb3bb",
   "max_cvss": 9.4,
   "next_best_question": "정확한 모델(주문번호)을 확인해 주세요. 확정되면 적용 확인으로 승격됩니다.",
   "parser_version": "csaf-2.0/2",
@@ -43,6 +43,6 @@
   "requires": [
     "network"
   ],
-  "rule_version": "applicability/1.1.0",
+  "rule_version": "applicability/1.2.0",
   "status": "affected_likely"
 }

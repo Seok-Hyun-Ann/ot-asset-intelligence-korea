@@ -161,6 +161,148 @@ def test_missing_version_never_compares(raw):
     assert in_range(raw, parse_range("<=48")) is Tri.UNKNOWN
 
 
+# ------------------------------------------------------------------ 3b. 영향 범위 끝과 수정 버전 사이 (F10 · ADR-052)
+# 정답의 출처: ICSA-26-036-02 는 영향 범위를 `<=48`, 조치를 "update firmware version 49 or later" 로 적는다.
+# 48 과 49 사이의 버전(48.1)에 대해 권고문은 아무 말도 하지 않는다 — 말하지 않은 것을 '비영향 확인' 으로 쓰지 않는다.
+def _fw_asset(tmp_path, version, *, base="melsec-iqr-fw49", method="manual"):
+    """예시 자산의 펌웨어 버전만 바꾼 합성 자산. method 는 관측값(manual)으로 명시한다 —
+    설정값(project_file)은 ADR-038 이 이미 '정보 부족' 으로 보내므로 이 규칙을 검사하지 못한다."""
+    from otai.model import load_asset
+    body = support.load_body(asset_path(base))
+    body["asset_id"] = f"t-fw-{version}"
+    for comp in body["components"]:
+        comp["version"] = {"raw": version}
+        comp["method"] = method
+    p = tmp_path / f"fw-{version}-{base}.json"
+    p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return load_asset(p)
+
+
+def _a1(tmp_path=None, *, drop_fix=False, change=None, name="variant"):
+    """ICSA-26-036-02. change(doc) 를 주면 그렇게 고친 합성 사본을 읽는다 (원문은 건드리지 않는다)."""
+    from otai.csaf import load_advisory
+    if not drop_fix and change is None:
+        return load_advisory(REPO / A1)
+    doc = support.load_body(A1)
+    if drop_fix:
+        for v in doc["vulnerabilities"]:
+            v["remediations"] = [r for r in v["remediations"] if r["category"] != "vendor_fix"]
+    if change is not None:
+        change(doc)
+    p = tmp_path / f"icsa-26-036-02-{'nofix' if drop_fix else name}.json"
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return load_advisory(p)
+
+
+def _bounded_range(doc):
+    """영향 범위에 **시작이 있는** 권고문으로 바꾼다: 4.0 이상 4.2 미만이 영향, 조치는 "4.3 or later".
+    (저장소의 권고문 2건은 전부 `<N` · `<=N` 꼴이라 시작이 없다.)"""
+    def walk(branches):
+        for b in branches or ():
+            if b.get("category") == "product_version_range":
+                b["name"] = "vers:intdot/>=4.0|<4.2"
+            walk(b.get("branches"))
+    walk(doc["product_tree"]["branches"])
+    for v in doc["vulnerabilities"]:
+        for r in v["remediations"]:
+            if r["category"] == "vendor_fix":
+                r["details"] = r["details"].replace("version 49 or later", "version 4.3 or later")
+
+
+def test_f10_version_between_range_end_and_fix_is_not_confirmed_unaffected(tmp_path):
+    from otai.applicability import decide_applicability
+    from otai.priority import evaluate_priority
+    asset = _fw_asset(tmp_path, "48.1")
+    d = decide_applicability(asset, _a1(), AS_OF)
+    assert d.status == "insufficient_information"
+    assert d.next_best_question and "48.1" in d.next_best_question and "49" in d.next_best_question
+    assert any("48.1" in m and "49" in m for m in d.fields["missing"]), d.fields
+    assert evaluate_priority(d, asset).bucket != "P4"          # '종결' 등급으로 가지 않는다
+
+
+@pytest.mark.parametrize("version,status", [
+    ("48", "affected_confirmed"), ("48.0", "affected_confirmed"),          # 범위 안
+    ("49", "not_affected_confirmed"), ("49.0", "not_affected_confirmed"),  # 수정 버전 — 권고문이 말한 값
+    ("50", "not_affected_confirmed"), ("49.1", "not_affected_confirmed"),  # 수정 버전보다 높다
+])
+def test_f10_control_versions_the_advisory_speaks_about_are_unchanged(tmp_path, version, status):
+    """대조군: 권고문이 말한 버전(범위 안 · 수정 버전 이상)의 판정은 그대로다."""
+    from otai.applicability import decide_applicability
+    assert decide_applicability(_fw_asset(tmp_path, version), _a1(), AS_OF).status == status
+
+
+def test_f10_patch_evidence_cannot_make_a_gap_version_fixed(tmp_path):
+    """패치 증거가 있어도 버전이 수정 버전보다 낮으면 '수정 확인' 이 아니다 — 증거와 버전이 서로 어긋난다."""
+    from otai.applicability import decide_applicability
+    patched = _fw_asset(tmp_path, "49", base="melsec-iqr-patched")
+    gap = _fw_asset(tmp_path, "48.1", base="melsec-iqr-patched")
+    assert decide_applicability(patched, _a1(), AS_OF).status == "fixed"          # 대조군
+    assert decide_applicability(gap, _a1(), AS_OF).status == "insufficient_information"
+
+
+def test_f10_without_a_known_fix_version_the_verdict_is_unchanged(tmp_path):
+    """한계를 굳힌다: 권고문에서 수정 버전을 읽지 못하면 틈이 어디까지인지 알 수 없어 예전처럼 판정한다."""
+    from otai.applicability import decide_applicability, fixed_versions
+    adv = _a1(tmp_path, drop_fix=True)
+    assert fixed_versions(adv, "CSAFPID-0001") == ()
+    assert decide_applicability(_fw_asset(tmp_path, "48.1"), adv, AS_OF).status == "not_affected_confirmed"
+
+
+def test_f10_fix_version_comes_from_the_vendor_fix_sentence():
+    """수정 버전의 출처: 그 제품에 걸린 vendor_fix 조치 문장의 '<버전> or later'. 두 권고문의 실제 문장으로 확인한다."""
+    from otai.applicability import fixed_versions
+    from otai.csaf import load_advisory
+    assert fixed_versions(_a1(), "CSAFPID-0001") == ("49",)
+    assert fixed_versions(_a1(), "CSAFPID-9999") == ()                    # 다른 제품의 조치는 읽지 않는다
+    a2 = load_advisory(REPO / A2)
+    assert fixed_versions(a2, "CSAFPID-0001") == ("3.1.6",)               # "Update to V3.1.6 or later version"
+    none_available = next(pid for v in a2.vulnerabilities for r in v.remediations
+                          if r.get("category") == "none_available" for pid in r.get("product_ids", ()))
+    assert fixed_versions(a2, none_available) == ()                       # "Currently no fix is available"
+
+
+@pytest.mark.parametrize("version,status", [
+    ("3.9", "not_affected_confirmed"),          # 범위의 시작(4.0)보다 낮다 — 권고문이 말한 자리. 예전 판정 그대로
+    ("3", "not_affected_confirmed"),
+    ("4.0", "affected_confirmed"), ("4.1", "affected_confirmed"),
+    ("4.2", "insufficient_information"),        # 범위 끝(4.2 미만)과 수정 버전(4.3) 사이
+    ("4.2.5", "insufficient_information"),
+    ("4.3", "not_affected_confirmed"), ("5", "not_affected_confirmed"),
+])
+def test_f10_only_the_gap_above_the_range_end_is_unknown(tmp_path, version, status):
+    """'사이' 는 영향 범위의 **위쪽 끝**과 수정 버전 사이만이다. 범위의 아래쪽 밖은 수정 버전보다 낮아도 예전 판정 그대로다."""
+    from otai.applicability import decide_applicability, fixed_versions
+    adv = _a1(tmp_path, change=_bounded_range, name="bounded")
+    if fixed_versions(adv, "CSAFPID-0001") != ("4.3",):
+        pytest.fail("전제 깨짐: 합성 권고문에서 수정 버전 4.3 을 읽지 못했다")
+    assert decide_applicability(_fw_asset(tmp_path, version), adv, AS_OF).status == status
+
+
+@pytest.mark.parametrize("rng,version,expected", [
+    ("<=48", "48.1", True), ("<=48", "48", False), ("<=48", "47", False), ("<49", "49", True),
+    ("vers:intdot/>=4.0|<4.2", "4.2", True), ("vers:intdot/>=4.0|<4.2", "3.9", False),
+    ("vers:intdot/>=4.0|<4.2", "4.1", False), ("=48", "48.1", True), ("=48", "47", False), ("=48", "48", False),
+    ("vers:intdot/!=48", "48", False), ("vers:all/*", "99", False), ("<=48", None, False), ("<=48", "unknown", False),
+    ("garbage", "49", False),
+])
+def test_f10_above_upper_end(rng, version, expected):
+    from otai.versions import above_upper_end, parse_range
+    assert above_upper_end(version, parse_range(rng)) is expected
+
+
+def test_f10_fix_version_is_not_read_from_a_mitigation_sentence(tmp_path):
+    """수정 버전은 `vendor_fix` 조치에서만 읽는다. 완화 조치(mitigation) 문장에 "50 or later" 가 있어도 수정 버전이 아니다."""
+    from otai.applicability import fixed_versions
+
+    def change(doc):
+        for v in doc["vulnerabilities"]:
+            v["remediations"] = [r for r in v["remediations"] if r["category"] != "vendor_fix"]
+            v["remediations"][0]["details"] += " Use engineering software version 50 or later."
+            assert v["remediations"][0]["category"] == "mitigation"
+
+    assert fixed_versions(_a1(tmp_path, change=change, name="mitigation"), "CSAFPID-0001") == ()
+
+
 # ------------------------------------------------------------------ 4. 도달성 — 모름은 '아니오' 가 아니다
 def _reach(topo, asset_id):
     from otai.paths import evaluate_reachability

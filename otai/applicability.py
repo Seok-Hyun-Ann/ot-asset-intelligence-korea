@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -28,10 +29,12 @@ from .identity import IdentityResult, resolve_product
 from .logic import Tri
 from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, parse_ts
 from .capability import grants_from_cvss, requires_from_cvss
-from .versions import in_range, parse_range
+from .versions import above_upper_end, in_range, parse_range
 
 # 1.1.0: vers:all/* 를 와일드카드로 인식 (ADR-023). 판정이 바뀌므로 버전을 올린다.
-RULE_VERSION = "applicability/1.1.0"
+# 1.2.0: 영향 범위 밖이지만 수정 버전보다 낮은 버전은 '비영향 확인'·'수정 확인' 이
+#        아니라 '정보 부족' (ADR-052 F10). 판정이 바뀌므로 버전을 올린다.
+RULE_VERSION = "applicability/1.2.0"
 
 # 부록 B 한국어 문구 — UI 문자열의 정본
 PHRASES = {
@@ -182,6 +185,37 @@ def _compute_input_hash(asset: Asset, advisory: Advisory, as_of: str,
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+#: 조치 문장에서 수정 버전을 읽는 **유일한** 모양: "<버전> or later".
+#: 실제 문장 — "update firmware version 49 or later" (ICSA-26-036-02),
+#: "Update to V3.1.6 or later version" (ICSA-26-071-04).
+_FIX_VERSION_RE = re.compile(
+    r"(?<![A-Za-z0-9.])[vV]?([0-9]+(?:\.[0-9]+)*)\s+or\s+later\b", re.IGNORECASE)
+
+
+def fixed_versions(advisory: Advisory, product_id: str) -> Tuple[str, ...]:
+    """권고문이 이 product 에 대해 말한 **수정 버전** (ADR-052 F10). 모르면 빈 튜플.
+
+    출처는 하나다: 그 product 에 걸린 `remediations[]` 중 `category == "vendor_fix"`
+    인 조치의 `details` 문장에 있는 "<버전> or later". CSAF 에는 수정 버전을 담는
+    전용 칸이 없고(`product_status.fixed` 는 product id 목록이다), 우리가 가진 두
+    권고문은 둘 다 이 문장으로만 말한다.
+
+    **읽지 못하면 지어내지 않는다.** 문장 모양이 다르거나 조치가 없으면 빈 튜플이고,
+    그때는 '범위 끝과 수정 버전 사이' 를 알 수 없어 예전 판정이 그대로 나온다.
+    """
+    found = []
+    for v in advisory.vulnerabilities:
+        for r in v.remediations:
+            if r.get("category") != "vendor_fix":
+                continue
+            if product_id not in (r.get("product_ids") or ()):
+                continue
+            for m in _FIX_VERSION_RE.finditer(str(r.get("details") or "")):
+                if m.group(1) not in found:
+                    found.append(m.group(1))
+    return tuple(found)
+
+
 def _vex_status(advisory: Advisory, product_ids) -> Dict[str, bool]:
     """권고문이 이 product 들에 대해 선언한 VEX 상태를 모은다."""
     seen = {"known_affected": False, "known_not_affected": False,
@@ -321,6 +355,7 @@ def decide_applicability(
     deciding: Optional[Component] = None
     ranges_seen: List[str] = []
     ambiguous_component = False
+    below_fix: List[str] = []      # 범위의 위쪽 끝을 넘었는데 이 수정 버전들보다 낮다 (F10)
     for m in ident.matches:
         comp = select_component(projected, m.product)
         if comp is None and len(projected.components) > 1:
@@ -333,12 +368,26 @@ def decide_applicability(
         results.append(r)
         if deciding is None or r is Tri.TRUE:
             deciding = comp
+        if r is Tri.FALSE and above_upper_end(version_raw, rng):
+            # 범위의 **위쪽 끝을 넘었다**고 끝이 아니다. 권고문이 "N 이상으로 올려라" 고
+            # 했는데 이 버전이 N 보다 낮으면, 범위 끝과 N 사이에 있다 — 권고문이 말하지
+            # 않은 자리다. 범위의 아래쪽 밖(시작보다 낮은 버전)은 해당하지 않는다.
+            # 일치한 product 마다(= 구간마다) 그 product 의 수정 버전으로 따로 본다.
+            # 비교는 범위 평가와 같은 관례(0 채움 · V 접두)를 쓴다.
+            for fix in fixed_versions(advisory, m.product.product_id):
+                if in_range(version_raw, parse_range("<" + fix)) is Tri.TRUE \
+                        and fix not in below_fix:
+                    below_fix.append(fix)
 
     # 여러 product 가 일치하면(Siemens 의 겹치는 범위) 원문을 전부 보존한다
     raw_expression = " | ".join(ranges_seen) if ranges_seen else None
     version_verdict = Tri.or_(*results) if results else Tri.UNKNOWN
 
     comp_desc = deciding.type if deciding else "component"
+    # 영향 범위의 끝과 수정 버전 **사이**에 있는가 (ADR-052 F10): 어느 구간에도 들지
+    # 않고(전체 판정 FALSE), 일치한 product 가운데 하나라도 '그 구간의 위쪽 끝을 넘었고
+    # 그 product 의 수정 버전보다 낮다'. '안전' 쪽 결론(비영향 확인·수정 확인)을 막는다.
+    in_gap = version_verdict is Tri.FALSE and bool(below_fix)
     # 이 버전이 관측값인가 설정값인가. 아래 결론 단계가 이걸 본다 (ADR-038).
     claimed = is_claimed(deciding)
     if claimed:
@@ -356,6 +405,21 @@ def decide_applicability(
         conditions.append(
             "버전 %s 가 영향 범위 %s 밖입니다." % (deciding.version_raw, raw_expression)
         )
+        if in_gap:
+            fixes = ", ".join(below_fix)
+            missing.append("%s.version — %s 는 영향 범위 %s 와 수정 버전 %s 사이"
+                           % (comp_desc, deciding.version_raw, raw_expression, fixes))
+            conditions.append(
+                "그러나 권고문이 말한 수정 버전 %s 보다 낮습니다. 영향 범위의 끝과 수정 "
+                "버전 사이의 버전에 대해 권고문은 아무 말도 하지 않습니다 — 말하지 않은 "
+                "것을 '비영향 확인' 으로 쓰지 않습니다." % fixes
+            )
+            question = (
+                "%s 의 정확한 버전을 확인해 주세요. 지금 적힌 %s 는 영향 범위 %s 와 수정 "
+                "버전 %s 사이에 있습니다 — 표기가 정확한지, 정확하다면 제조사가 이 버전을 "
+                "어떻게 분류하는지 확인이 필요합니다."
+                % (comp_desc, deciding.version_raw, raw_expression, fixes)
+            )
     else:
         missing.append("%s.version" % comp_desc)
         conditions.append(
@@ -393,7 +457,8 @@ def decide_applicability(
 
     # --- 6. 패치 증거 → fixed (표 10: 설치 증거가 있어야 한다) ---
     remediation = projected.remediation_for(advisory.advisory_id)
-    if remediation and version_verdict is Tri.FALSE and ident.is_matched and not claimed:
+    if remediation and version_verdict is Tri.FALSE and ident.is_matched and not claimed \
+            and not in_gap:      # 수정 버전보다 낮은데 '수정 확인' 일 수는 없다 (F10)
         matched.append("remediation_evidence=%s" % remediation.get("evidence_id"))
         conditions.append(
             "수정 버전 설치 증거(%s)가 확인되었습니다." % remediation.get("evidence_id")
@@ -431,6 +496,9 @@ def decide_applicability(
     elif ident.is_matched:
         if version_verdict is Tri.TRUE:
             status = "affected_confirmed"
+        elif in_gap:
+            # 범위 밖이지만 수정 버전보다 낮다 — 모르는 것은 모른다고 한다 (F10)
+            status = "insufficient_information"
         elif version_verdict is Tri.FALSE:
             status = "not_affected_confirmed"
         else:

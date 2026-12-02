@@ -143,6 +143,43 @@ def _eval(version: Tuple[int, ...], c: Constraint) -> Tri:
     return Tri.TRUE if ok else Tri.FALSE
 
 
+def above_upper_end(version_raw: Optional[str], rng: VersionRange) -> bool:
+    """버전이 범위의 **위쪽 끝을 넘어선 자리**에 있는가 (ADR-052 F10).
+
+    범위 하나는 제약들의 논리곱 — 구간 하나다. '위쪽 끝을 넘었다' 는:
+
+      - 아래쪽 제약(`>=` · `>`)은 **전부 만족**하고 (범위의 시작보다 낮지 않다)
+      - 위쪽 제약(`<=` · `<`) 가운데 **하나 이상을 어긴다** (범위의 끝보다 높다)
+
+    `=N` 은 시작과 끝이 같은 구간으로 본다 (N 보다 높으면 위, 낮으면 아래).
+    `!=N` 은 끝이 아니므로 세지 않는다. 범위의 **아래쪽 밖**(시작보다 낮은 버전)은
+    거짓이다 — 권고문이 "N 부터 영향" 이라고 적었다면 그 아래에 대해서는 말을 한 것이다.
+
+    버전이나 범위를 읽지 못하면, 또는 모든 버전이 영향(`vers:all/*`)이면 거짓이다.
+    비교는 `in_range` 와 같은 관례(0 채움 · `V` 접두 제거)를 쓴다.
+    """
+    v = parse_version(version_raw)
+    if v is None or not rng.parseable or rng.wildcard:
+        return False
+    if rng.scheme not in (INTDOT, "generic", "semver"):
+        return False
+    past_end = False
+    for c in rng.constraints:
+        a, b = _pad(v, c.version)
+        if c.op in (">=", ">"):
+            if _eval(v, c) is Tri.FALSE:
+                return False              # 시작보다 낮다 — 아래쪽 밖
+        elif c.op in ("<=", "<"):
+            if _eval(v, c) is Tri.FALSE:
+                past_end = True
+        elif c.op == "=":
+            if a < b:
+                return False
+            if a > b:
+                past_end = True
+    return past_end
+
+
 def in_range(version_raw: Optional[str], rng: VersionRange) -> Tri:
     """버전이 범위 안인가. 판단 불가는 UNKNOWN.
 
