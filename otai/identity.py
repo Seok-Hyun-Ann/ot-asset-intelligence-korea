@@ -213,7 +213,8 @@ def could_match(asset: Asset, index: AdvisoryIndex) -> bool:
     """이 자산이 이 권고문의 제품 중 **하나라도** 일치할 가능성이 있는가.
 
     False 면 판정을 건너뛰어도 된다 — 결과가 `no_known_match` 로 확정이다.
-    `tests/test_prefilter.py` 가 전 corpus 에서 이 동치를 실제로 확인한다.
+    이 동치를 전 corpus 에서 확인하는 테스트는 2026-12 테스트 개편 뒤 아직 다시 만들지
+    않았다 — `docs/VERIFICATION.md` 의 '아직 테스트가 없는 영역', 방법은 ADR-030.
     """
     ident = asset.identity
     if not ident.has_any:

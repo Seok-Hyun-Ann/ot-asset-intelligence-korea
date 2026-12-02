@@ -14,7 +14,9 @@ web = ["fastapi>=0.110", "uvicorn>=0.29", "psycopg[binary]>=3.1"]
 # 엑셀 자산대장 읽기 (ADR-046). openpyxl 은 **순수 파이썬**이라 폐쇄망 반입에
 # 플랫폼 wheel 이 필요하지 않다. CSV 만 쓰면 없어도 된다.
 xlsx = ["openpyxl>=3.1"]
-# 개발·검증. `scripts/check_web.py` 는 playwright 와 브라우저(`playwright install chromium`)가 필요하다.
+# 개발·검증. 테스트는 `python -m pytest`, 검증 표는 `scripts/verify_matrix.py` 다.
+# playwright 는 브라우저 화면 검사용이다(`playwright install chromium` 필요) — 그 검사 스크립트
+# (`scripts/check_web.py`)는 2026-12 테스트 개편 전 이름이고 지금 저장소에는 없다.
 dev = ["pytest>=8.0", "hypothesis>=6.100", "playwright>=1.44", "httpx>=0.27", "httpx2>=2.0",
        "openpyxl>=3.1",
        "fastapi>=0.110", "uvicorn>=0.29", "psycopg[binary]>=3.1"]

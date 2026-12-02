@@ -9,8 +9,9 @@
 아니라 관측들에서 계산한 뷰이고, 자산 행은 그 뷰의 캐시일 뿐이다.
 
 저장소는 `otai/db.py` 의 `Conn` 을 통해 SQLite 와 PostgreSQL 을 모두 쓴다 (ADR-027).
-웹앱은 PostgreSQL 이 기본이고 CLI 는 SQLite 다. 두 엔진에서 목록·패싯·완성도가
-같은 결과를 내는지는 `tests/test_postgres_backend.py` 가 확인한다.
+웹앱은 PostgreSQL 이 기본이고 CLI 는 SQLite 다. PostgreSQL 쪽은 `tests/test_postgres.py` 가
+append-only 와 `/api/actions` 의 건수까지 확인한다. 두 엔진의 목록·패싯·완성도를 맞대어
+보는 테스트는 2026-12 테스트 개편 뒤 아직 다시 만들지 않았다.
 """
 from __future__ import annotations
 
