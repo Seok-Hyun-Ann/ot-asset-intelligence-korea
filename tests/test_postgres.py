@@ -50,6 +50,23 @@ def test_pg_append_only_tables_refuse_rewrite(pg_dsn, table, sql):
         s.close()
 
 
+@pytest.mark.parametrize("table", support.APPEND_ONLY)
+def test_pg_append_only_tables_refuse_upsert(pg_dsn, table):
+    """PostgreSQL 에는 INSERT OR REPLACE 가 없다 — 같은 자리는 ON CONFLICT DO UPDATE 이고, 갱신 트리거가 막아야 한다 (ADR-052 F6)."""
+    s = support.store_with_rows(pg_dsn)
+    try:
+        row = s.conn.one(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 1")
+        cols = list(row.keys())
+        before = s.conn.one(f"SELECT COUNT(*) AS c FROM {table}")["c"]
+        with pytest.raises(s.conn.integrity_error, match="append-only"):
+            s.conn.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+                           "ON CONFLICT (id) DO UPDATE SET id = excluded.id", [row[c] for c in cols])
+        assert s.conn.one(f"SELECT COUNT(*) AS c FROM {table}")["c"] == before
+        assert s.conn.one(f"SELECT * FROM {table} WHERE id = ?", (row["id"],)) == row
+    finally:
+        s.close()
+
+
 def test_pg_web_app_serves_actions(pg_dsn, sandbox, monkeypatch):
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient

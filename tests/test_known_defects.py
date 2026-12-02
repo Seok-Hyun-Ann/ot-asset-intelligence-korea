@@ -938,25 +938,40 @@ def test_f5_broken_xlsx_is_unsafe_input(tmp_path, case):
     _expect_unsafe(lambda: xlsxread.scan(p))
 
 
-# ── F6 · SQLite INSERT OR REPLACE 로 append-only 판정 기록을 덮어쓴다
-@known_defect("F6")
-def test_f6_insert_or_replace_cannot_overwrite_a_decision(tmp_path):
+# ── F6 · INSERT OR REPLACE · upsert 로도 append-only 기록을 덮어쓰지 못한다 (ADR-052)
+def test_f6_every_sqlite_connection_runs_delete_triggers_on_replace(tmp_path):
+    """Conn 이 여는 SQLite 연결은 모두 recursive_triggers 가 켜져 있다 — 꺼져 있으면 REPLACE 가 삭제 트리거를 비켜 간다."""
+    from otai.db import Conn
+    from otai.repo import Repo
+    from otai.store import Store
+    opened = [Conn(str(tmp_path / "a.db")), Store(str(tmp_path / "b.db")).conn, Repo(str(tmp_path / "c.db")).conn]
+    try:
+        assert [c.one("PRAGMA recursive_triggers")[0] for c in opened] == [1, 1, 1]
+    finally:
+        for c in opened:
+            c.close()
+
+
+REWRITES = {
+    "replace": "INSERT OR REPLACE INTO {t} ({cols}) VALUES ({marks})",
+    "upsert": "INSERT INTO {t} ({cols}) VALUES ({marks}) ON CONFLICT (id) DO UPDATE SET id = excluded.id",
+}
+
+
+@pytest.mark.parametrize("how", list(REWRITES))
+@pytest.mark.parametrize("table", support.APPEND_ONLY)
+def test_f6_append_only_tables_refuse_overwrite_by_insert(tmp_path, table, how):
     s = support.store_with_rows(tmp_path / "s.db")
     try:
-        row = s.conn.one("SELECT * FROM decision ORDER BY id LIMIT 1")
-        cols = ("id", "asset_id", "advisory_id", "as_of", "status", "rule_version",
-                "parser_version", "input_hash", "card_json")
-        vals = [row[c] for c in cols]
-        vals[4] = "not_affected_confirmed"
-        try:
-            s.conn.execute(f"INSERT OR REPLACE INTO decision ({', '.join(cols)}) "
-                           f"VALUES ({', '.join('?' * len(cols))})", vals)
-        except s.conn.integrity_error:
-            return
-        after = s.conn.one("SELECT status FROM decision WHERE id = ?", (row["id"],))["status"]
+        before = s.conn.query(f"SELECT * FROM {table} ORDER BY id")
+        assert before, f"전제 깨짐: {table} 에 행이 없다"
+        cols = list(before[0].keys())
+        sql = REWRITES[how].format(t=table, cols=", ".join(cols), marks=", ".join("?" * len(cols)))
+        with pytest.raises(s.conn.integrity_error, match="append-only"):
+            s.conn.execute(sql, [before[0][c] for c in cols])
+        assert s.conn.query(f"SELECT * FROM {table} ORDER BY id") == before
     finally:
         s.close()
-    raise AssertionError(f"INSERT OR REPLACE 가 판정 기록을 덮어썼습니다: {row['status']} → {after}")
 
 
 # ── F7 · method "project" 가 설정값으로 다뤄지지 않는다 (사용자 결정: 설정값으로 취급)

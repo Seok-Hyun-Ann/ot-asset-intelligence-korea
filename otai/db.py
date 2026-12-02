@@ -54,6 +54,9 @@ class Conn:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             self._c = sqlite3.connect(path, check_same_thread=False)
             self._c.row_factory = sqlite3.Row
+            # SQLite 는 기본값(recursive_triggers=OFF)에서 충돌 행을 지우고 새로 넣는 삽입(`OR REPLACE`)에
+            # 삭제 트리거를 돌리지 않는다 — append-only 트리거를 비켜 간다. 연결마다 켠다 (ADR-052).
+            self._c.execute("PRAGMA recursive_triggers = ON")
 
     # ---- 실행 -----------------------------------------------------------
     def _sql(self, sql: str) -> str:
