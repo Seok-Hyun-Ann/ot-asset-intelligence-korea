@@ -100,10 +100,31 @@ class Context:
         return self._cache[key]
 
 
+#: 관측이 오래돼도(stale) **유지하는** 마지막 확정 판정 (ADR-052 F13, 사용자 결정 "마지막 확인대로 유지").
+#: '비영향 확인' 은 여기 없다 — 오래된 '비영향' 은 유지하지 않고 P3 으로 올린다.
+HELD_STATUSES = ("affected_confirmed",)
+
+
+def held_status(decision: Decision) -> Optional[str]:
+    """오래된 판정이 다시 관측될 때까지 유지하는 마지막 확정 판정. 유지하지 않으면 None.
+
+    관측이 오래됐다는 것은 '모른다' 가 아니라 '확인한 지 오래됐다' 다. 마지막으로 확인한 것이
+    '적용 확인' 이면, 다시 관측해 뒤집히기 전까지는 그 판정으로 등급을 매긴다 — 안 그러면
+    신선도 기준을 줄이는 것만으로 P0 항목이 P3 으로 내려간다.
+    """
+    if decision.status == "stale" and decision.last_confirmed_status in HELD_STATUSES:
+        return decision.last_confirmed_status
+    return None
+
+
 def _applicable(ctx: Context) -> Precondition:
     st = ctx.decision.status
     if st in ("affected_confirmed", "affected_likely"):
         return Precondition("적용성", Tri.TRUE, "적용 상태 %s" % st)
+    held = held_status(ctx.decision)
+    if held is not None:
+        return Precondition("적용성", Tri.TRUE,
+                            "적용 상태 stale — 마지막으로 확인된 판정 %s 을(를) 유지" % held)
     if st in ("candidate", "insufficient_information", "stale", "conflicting_evidence"):
         return Precondition("적용성", Tri.UNKNOWN, "적용 상태 %s — 확정되지 않음" % st)
     return Precondition("적용성", Tri.FALSE, "적용 상태 %s" % st)
@@ -331,7 +352,10 @@ def evaluate_hard_rules(ctx: Context) -> Tuple[RuleOutcome, ...]:
         pres = tuple(fn(ctx) for fn in rule.preconditions)
         fired = Tri.and_(*(p.value for p in pres))
         floor = ctx.policy.hard_rule_floors.get(rule.rule_id, rule.floor)
-        if fired is Tri.TRUE and rule.escalate_when:
+        # 상향 조건은 **보류된 규칙에도** 본다 (ADR-052 F13). 발화했을 때만 보면 보류 항목의
+        # '확정 시 최소' 가 P1 로 적힌다 — 확인하면 P0 이 되는 항목을 P1 이라고 말하는 것이다.
+        # 상향 조건을 모르면(UNKNOWN) 올리지 않는다: 아는 만큼만 말한다.
+        if fired is not Tri.FALSE and rule.escalate_when:
             extra = {p.name: p.value for p in pres}
             hit = extra.get(rule.escalate_when)
             if hit is None:
@@ -340,7 +364,9 @@ def evaluate_hard_rules(ctx: Context) -> Tuple[RuleOutcome, ...]:
                     p = fn(ctx)
                     if p.name == rule.escalate_when:
                         hit = p.value
-                        pres = pres + (p,)
+                        if fired is Tri.TRUE:
+                            # 보류된 규칙의 '막고 있는 것' 목록에는 넣지 않는다 — 발화를 막는 조건이 아니다
+                            pres = pres + (p,)
             if hit is Tri.TRUE and rule.escalate_to:
                 floor = rule.escalate_to
         out.append(RuleOutcome(rule.rule_id, rule.condition, fired, floor, pres))
@@ -491,7 +517,21 @@ def evaluate_priority(
     blocked = [o for o in outcomes if o.fired is Tri.UNKNOWN]
 
     base = ctx.policy.base_bucket.get(decision.status, "P3")
+    base_of = "적용 상태 %s" % decision.status
     rationale: List[str] = []
+
+    # 0) 오래된 판정 — 마지막으로 확인된 판정대로 매긴다 (ADR-052 F13).
+    #    강제규칙은 `_applicable` 이 이미 그 판정으로 평가했다. 기본 등급도 그 판정의 것을
+    #    쓰되, 정책이 stale 을 더 높이 올려 두었으면 높은 쪽을 따른다 (내려가지 않는다).
+    held = held_status(decision)
+    if held is not None:
+        held_base = ctx.policy.base_bucket.get(held, "P3")
+        if BUCKET_ORDER[held_base] < BUCKET_ORDER[base]:
+            base, base_of = held_base, "마지막 확인 %s" % held
+        rationale.append(
+            "정보 오래됨 — 마지막으로 확인된 판정 %s (관측 %s) 대로 등급을 매깁니다. "
+            "다시 관측할 때까지 유지합니다."
+            % (held, (decision.last_confirmed_observed_at or "시점 미상")[:10]))
 
     # 1) 발화한 강제규칙이 있으면 가장 급한 floor 를 따른다 — 렌즈로 못 내린다
     if fired:
@@ -540,8 +580,7 @@ def evaluate_priority(
             % (", ".join(p.rule_id for p in pending), floor_if_confirmed)
         )
     elif not fired:
-        rationale.append("발화한 강제규칙 없음 — 적용 상태 %s 의 기본 등급 %s"
-                         % (decision.status, base))
+        rationale.append("발화한 강제규칙 없음 — %s 의 기본 등급 %s" % (base_of, base))
 
     # 3) 승인된 위험 수용 (FR-ACT-001)
     #

@@ -92,6 +92,11 @@ class Decision:
     cvss_vector: Optional[str] = None
     grants: Tuple[str, ...] = ()      # 이 취약점이 공격자에게 주는 능력
     requires: Tuple[str, ...] = ()    # 쓰려면 이미 있어야 하는 능력
+    # 상태가 stale 일 때만 채운다: 오래되기 직전의 확정 판정과 그 관측 시점 (ADR-052 F13).
+    # 우선순위 엔진이 '마지막 확인대로 유지' 에 쓴다. **카드(`to_card`)에는 넣지 않는다** —
+    # 카드의 상태는 stale 그대로이고, 무엇을 유지했는지는 행동 큐 항목의 근거 줄이 말한다.
+    last_confirmed_status: Optional[str] = None
+    last_confirmed_observed_at: Optional[str] = None
 
     def to_card(self) -> dict:
         return {
@@ -285,7 +290,8 @@ def decide_applicability(
     question: Optional[str] = None
     raw_expression: Optional[str] = None
 
-    def build(status: str, level=None, conf=0.0, cves=(), cvss=(None, None)) -> Decision:
+    def build(status: str, level=None, conf=0.0, cves=(), cvss=(None, None),
+              last_confirmed=(None, None)) -> Decision:
         score, vector = cvss
         return Decision(
             status=status,
@@ -315,6 +321,8 @@ def decide_applicability(
             cvss_vector=vector,
             grants=tuple(sorted(grants_from_cvss(vector))),
             requires=tuple(sorted(requires_from_cvss(vector))),
+            last_confirmed_status=last_confirmed[0],
+            last_confirmed_observed_at=last_confirmed[1],
         )
 
     # --- 1. 자산에 식별 재료가 있는가 ---
@@ -546,6 +554,8 @@ def decide_applicability(
                 % (deciding.observed_at, freshness_days),
             )
             question = "%s 의 버전을 다시 관측해 주세요." % comp_desc
-            return build("stale", level, conf, cves, cvss)
+            # 오래되기 직전의 판정을 버리지 않고 함께 넘긴다 (ADR-052 F13).
+            return build("stale", level, conf, cves, cvss,
+                         last_confirmed=(status, deciding.observed_at))
 
     return build(status, level, conf, cves, cvss)

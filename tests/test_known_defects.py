@@ -1280,3 +1280,183 @@ def test_f12_a_stored_unknown_method_stops_the_sweep_and_says_why(sandbox, tmp_p
         for key in ("repo", "store"):
             if api.CTX.get(key) is not None:
                 api.CTX[key].close()
+
+
+# ── F13 · 관측이 오래되면(stale) 마지막에 '적용 확인' 이던 항목도 강제규칙이 꺼져 등급이 떨어진다
+ADV1, ADV2 = "ICSA-26-036-02", "ICSA-26-071-04"
+FRESHNESS_STEPS = [365, 90, 30, 3]      # 예시 자산 11대는 기준 시점 17~22일 전에 관측됐다 — 3일이면 전부 오래된 것이 된다
+
+
+def _queue_json(*, freshness=None, topo=False, assets=None, data="empty"):
+    """`queue --json` 을 (자산, 권고문) → 항목 사전으로. 기본은 예시 자산 12대 × 권고문 2건."""
+    args = ["queue", "--assets", *(assets or [asset_path(a) for a in ASSET_IDS]), "--advisory", A1, support.A2,
+            "--kev", KEV, "--data", data, "--as-of", AS_OF, "--json"]
+    if topo:
+        args += ["--topology", TOPOLOGY]
+    if freshness is not None:
+        args += ["--freshness-days", str(freshness)]
+    r = run_cli(*args)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: queue 실행 실패 rc={r.rc} {r.err}")
+    return {(i["asset_id"], i["advisory_id"]): i for i in json.loads(r.out)}
+
+
+def _held_tag(item) -> list:
+    """'마지막 확인대로 유지' 를 말하는 근거 줄."""
+    return [line for line in item["rationale"] if "마지막으로 확인된 판정" in line]
+
+
+def _lowrisk_fw48(root: Path) -> str:
+    """강제규칙이 하나도 서지 않는 '적용 확인' 자산 — 예시 lowrisk 의 펌웨어만 48 로 바꾼 합성 자산 (method 는 manual 그대로)."""
+    body = support.load_body(asset_path("melsec-iqr-lowrisk"))
+    body["asset_id"] = "syn-lowrisk-fw48"
+    body["components"][0]["version"] = {"raw": "48"}
+    (root / "syn").mkdir(exist_ok=True)
+    p = root / "syn" / "syn-lowrisk-fw48.json"
+    p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return str(p)
+
+
+@pytest.mark.parametrize("asset_id,bucket,rules", [("melsec-iqr-fw48", "P0", ["H02", "H03"]),
+                                                    ("melsec-iqr-r08pcpu", "P1", ["H03"])])
+def test_f13_stale_affected_item_keeps_its_bucket_and_hard_rules(sandbox, asset_id, bucket, rules):
+    fresh = _queue_json(topo=True)[(asset_id, ADV1)]
+    if (fresh["status"], fresh["bucket"], fresh["fired_rules"]) != ("affected_confirmed", bucket, rules):
+        pytest.fail(f"전제 깨짐: 신선할 때의 판정이 다릅니다 {fresh['status']} {fresh['bucket']} {fresh['fired_rules']}")
+    old = _queue_json(freshness=3, topo=True)[(asset_id, ADV1)]
+    if old["status"] != "stale":
+        pytest.fail(f"전제 깨짐: 3일 기준에서 stale 이 아닙니다 ({old['status']})")
+    assert (old["bucket"], old["fired_rules"]) == (bucket, rules), (
+        f"관측이 오래됐다는 이유만으로 등급이 내려갔습니다: {bucket} {rules} → {old['bucket']} {old['fired_rules']}")
+
+
+def test_f13_stale_affected_item_without_a_hard_rule_keeps_its_base_bucket(sandbox):
+    syn = _lowrisk_fw48(sandbox)
+    fresh = _queue_json(assets=[syn])[("syn-lowrisk-fw48", ADV1)]
+    if (fresh["status"], fresh["bucket"], fresh["fired_rules"], fresh["pending_escalations"]) != (
+            "affected_confirmed", "P2", [], []):
+        pytest.fail(f"전제 깨짐: 강제규칙 없는 '적용 확인' P2 가 아닙니다 {fresh['bucket']} {fresh['fired_rules']}")
+    old = _queue_json(assets=[syn], freshness=3)[("syn-lowrisk-fw48", ADV1)]
+    assert (old["status"], old["bucket"]) == ("stale", "P2"), (old["status"], old["bucket"], old["rationale"])
+
+
+def test_f13_held_item_names_the_verdict_it_keeps_and_when_it_was_observed(sandbox):
+    old = _queue_json(freshness=3, topo=True)[("melsec-iqr-fw48", ADV1)]
+    tag = _held_tag(old)
+    assert len(tag) == 1 and "affected_confirmed" in tag[0] and "2026-08-20" in tag[0], old["rationale"]
+
+
+def test_f13_control_stale_card_asks_for_a_new_observation(sandbox):
+    """대조군: 오래된 판정의 카드는 예전부터 상태 stale 과 '다시 관측' 질문을 낸다 — F13 뒤에도 그대로다 (상태는 바꾸지 않는다)."""
+    r = run_cli("decide", "--asset", asset_path("melsec-iqr-fw48"), "--advisory", A1, "--as-of", AS_OF,
+                "--freshness-days", "3", "--json")
+    card = json.loads(r.out)
+    assert (r.rc, card["status"]) == (0, "stale") and "다시 관측" in card["next_best_question"], (r.rc, r.out)
+
+
+@pytest.mark.parametrize("asset_id,adv", [("melsec-iqr-fw49", ADV1), ("melsec-iqr-lowrisk", ADV1),
+                                           ("s7-1518-mfp-v316", ADV2)])
+def test_f13_control_stale_not_affected_item_goes_to_p3_and_is_not_held(sandbox, asset_id, adv):
+    """대조군: 마지막 판정이 '비영향 확인' 이던 항목은 오래되면 P4 → P3 으로 **올라간다** — 그 판정을 유지하지 않는다."""
+    fresh = _queue_json(topo=True)[(asset_id, adv)]
+    old = _queue_json(freshness=3, topo=True)[(asset_id, adv)]
+    assert (fresh["status"], fresh["bucket"]) == ("not_affected_confirmed", "P4")
+    assert (old["status"], old["bucket"], old["fired_rules"], old["pending_escalations"], _held_tag(old)) == (
+        "stale", "P3", [], [], [])
+
+
+def test_f13_shorter_freshness_never_makes_any_item_less_urgent(sandbox):
+    """예시 자산 전부 × 신선도 {365, 90, 30, 3} × 토폴로지 {없음, 있음}: 365일 때보다 덜 급해지는 항목이 없고,
+    365일에 발화한 강제규칙은 발화한 채로 있거나 보류로 보인다 — 말없이 사라지지 않는다."""
+    from otai.priority import BUCKET_ORDER
+    worse = []
+    for topo in (False, True):
+        ref = _queue_json(freshness=365, topo=topo)
+        for days in FRESHNESS_STEPS:
+            now = _queue_json(freshness=days, topo=topo)
+            if set(now) != set(ref):
+                pytest.fail(f"전제 깨짐: 항목 집합이 달라졌습니다 ({days}일, 토폴로지={topo})")
+            for key, a in ref.items():
+                b = now[key]
+                if BUCKET_ORDER[b["bucket"]] > BUCKET_ORDER[a["bucket"]]:
+                    worse.append((days, topo, key[0], a["bucket"], b["bucket"]))
+                seen = set(b["fired_rules"]) | {p["rule_id"] for p in b["pending_escalations"]}
+                gone = sorted(set(a["fired_rules"]) - seen)
+                if gone:
+                    worse.append((days, topo, key[0], "강제규칙 사라짐", gone))
+    assert worse == [], f"신선도를 줄였더니 덜 급해진 항목: {worse}"
+
+
+@pytest.mark.parametrize("with_topo", [False, True], ids=["notopo", "topo"])
+def test_f13_stale_fixture_is_held_at_the_default_freshness(with_topo):
+    """예시 melsec-iqr-stale (48 ∈ '<=48' · 관측 2023-01-05): 기본 365일에서도 오래됐다. 마지막 확인은 '적용 확인' 이다."""
+    it = priority_item("melsec-iqr-stale", with_topo)
+    tag = [line for line in it.rationale if "마지막으로 확인된 판정" in line]
+    assert (it.status, it.bucket, it.floor_if_confirmed, [p.rule_id for p in it.pending_escalations]) == (
+        "stale", "P?", "P0", ["H02"]), (it.status, it.bucket, it.rationale)
+    assert len(tag) == 1 and "2023-01-05" in tag[0], it.rationale
+
+
+def _stale_lowrisk_item(tmp_path: Path, **policy_kw):
+    """강제규칙 없는 '적용 확인' 자산을 3일 기준으로 오래되게 판정한 뒤 주어진 정책으로 등급을 매긴다."""
+    from otai.applicability import decide_applicability
+    from otai.csaf import load_advisory
+    from otai.kev import load_kev
+    from otai.model import load_asset
+    from otai.priority import evaluate_priority
+    asset = load_asset(_lowrisk_fw48(tmp_path))
+    d = decide_applicability(asset, load_advisory(REPO / A1), AS_OF, freshness_days=3)
+    if d.status != "stale":
+        pytest.fail(f"전제 깨짐: stale 이 아닙니다 ({d.status})")
+    return evaluate_priority(d, asset, kev=load_kev(REPO / KEV), policy=_policy(**policy_kw))
+
+
+def test_f13_held_item_follows_a_raised_base_bucket_of_its_last_verdict(tmp_path):
+    it = _stale_lowrisk_item(tmp_path, base_bucket=_base(affected_confirmed="P1"))
+    assert it.bucket == "P1", (it.bucket, it.rationale)
+
+
+def test_f13_control_held_item_is_never_below_the_stale_base_bucket(tmp_path):
+    """대조군: 정책이 stale 의 기본 등급을 '적용 확인' 보다 높게 올려 두었으면(F3 이 허용한다) 그 높은 쪽을 따른다."""
+    it = _stale_lowrisk_item(tmp_path, base_bucket=_base(stale="P1"))
+    assert it.bucket == "P1", (it.bucket, it.rationale)
+
+
+def _pending_h01(tmp_path: Path, safety):
+    """r08pcpu(공정 안전 영향만 바꾼 사본) · 기준 시점 당일 등재된 KEV · 토폴로지 없음 → H01 은 '유효 경로' 미상으로 보류된다."""
+    from otai.applicability import decide_applicability
+    from otai.csaf import load_advisory
+    from otai.kev import load_kev
+    from otai.model import asset_from_dict
+    from otai.priority import evaluate_priority
+    from otai.timeline import kev_at
+    body = support.load_body(asset_path("melsec-iqr-r08pcpu"))
+    body["operations"].pop("safety_criticality", None)
+    if safety is not None:
+        body["operations"]["safety_criticality"] = safety
+    asset = asset_from_dict(body)
+    kev = kev_at(load_kev(support.kev_file(tmp_path / "kev", [("CVE-2025-15080", AS_OF)])), AS_OF)
+    it = evaluate_priority(decide_applicability(asset, load_advisory(REPO / A1), AS_OF), asset, kev=kev)
+    h01 = [p for p in it.pending_escalations if p.rule_id == "H01"]
+    if len(h01) != 1 or h01[0].missing != ["유효 경로"]:
+        pytest.fail(f"전제 깨짐: H01 이 '유효 경로' 하나로 보류되지 않았습니다 {[(p.rule_id, p.missing) for p in it.pending_escalations]}")
+    return h01[0]
+
+
+def test_f13_control_fired_h01_with_safety_impact_is_p0(tmp_path):
+    """대조군: 같은 자산에 토폴로지를 주면 H01 이 발화하고 공정 안전 영향 때문에 P0 이다 — 보류일 때도 그 수를 말해야 한다."""
+    from otai.kev import load_kev
+    kev = load_kev(support.kev_file(tmp_path / "kev", [("CVE-2025-15080", AS_OF)]))
+    it = priority_item("melsec-iqr-r08pcpu", True, kev=kev)
+    assert ("H01" in it.fired_rules, it.bucket) == (True, "P0"), (it.fired_rules, it.bucket)
+
+
+def test_f13_pending_h01_floor_includes_the_p0_escalation(tmp_path):
+    h01 = _pending_h01(tmp_path, "high")
+    assert h01.floor_if_confirmed == "P0" and "P0" in h01.question, (h01.floor_if_confirmed, h01.question)
+
+
+@pytest.mark.parametrize("safety", ["low", "medium", None], ids=["low", "medium", "unknown"])
+def test_f13_control_pending_h01_floor_stays_p1_without_a_known_safety_impact(tmp_path, safety):
+    """대조군: 상향 조건(공정 안전 영향)이 성립하지 않거나 모르면 보류된 H01 의 '확정 시 최소' 는 P1 그대로다."""
+    assert _pending_h01(tmp_path, safety).floor_if_confirmed == "P1"
