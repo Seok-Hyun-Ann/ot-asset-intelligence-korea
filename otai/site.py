@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .safeio import UnsafeInput, bounded_json_load
+from .safeio import UnsafeInput, bounded_json_load, json_bool
 from .topology import INFERRED, OBSERVED, UNKNOWN
 
 #: 구역 노드 이름의 접두. 자산 id 와 섞이지 않게 둔다.
@@ -151,8 +151,8 @@ def load_site(path) -> Site:
         zones.append(Zone(
             name=name,
             purdue_level=None if lvl is None else float(lvl),
-            is_critical=bool(z.get("is_critical")),
-            is_entry_point=bool(z.get("is_entry_point")),
+            is_critical=json_bool(z, "is_critical", "구역 '%s'" % name, p.name),
+            is_entry_point=json_bool(z, "is_entry_point", "구역 '%s'" % name, p.name),
             factory=z.get("factory"), note=z.get("note"),
             internal_reachability=internal))
 
@@ -178,14 +178,15 @@ def load_site(path) -> Site:
             src=src, dst=dst, status=status, protocol=c.get("protocol"),
             port=None if port is None else int(port),
             grants=tuple(c.get("grants") or ()),
-            legitimate=bool(c.get("legitimate")), note=c.get("note")))
+            legitimate=json_bool(c, "legitimate", "%d번째 연결" % i, p.name),
+            note=c.get("note")))
 
     meta = doc.get("site") or {}
     return Site(name=meta.get("name") or p.stem, zones=tuple(zones),
                 conduits=tuple(conduits),
                 sha256=hashlib.sha256(p.read_bytes()).hexdigest(),
                 source=p.name, note=meta.get("note"),
-                conduits_complete=bool(meta.get("conduits_complete")))
+                conduits_complete=json_bool(meta, "conduits_complete", "site", p.name))
 
 
 @dataclass

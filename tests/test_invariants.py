@@ -206,7 +206,7 @@ def test_one_inferred_edge_blocks_confirmation(tmp_path):
     assert len(r.blocking_edges) > 0
 
 
-@pytest.mark.parametrize("value", [ABSENT, False, 0], ids=["absent", "false", "zero"])
+@pytest.mark.parametrize("value", [ABSENT, False], ids=["absent", "false"])   # 0 은 불리언이 아니다 — 거부를 test_known_defects 의 F1 이 검사한다
 def test_site_without_complete_declaration_never_says_unreachable(tmp_path, value):
     # 연결 목록을 비워야 '아니오' 가 나올 수 있는 조건이 된다 (support.site_topology 참조)
     topo = site_topology(tmp_path, value, drop_conduits=True)

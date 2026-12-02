@@ -27,18 +27,99 @@ def test_every_known_defect_has_a_test():
     assert [f for f in KNOWN_DEFECTS if f'@known_defect("{f}"' not in src] == []
 
 
-# ── F1 · 사이트 프로파일의 문자열 "false" 를 '연결을 전부 적었다' 로 읽는다 (false safe)
-@known_defect("F1")
+# ── F1 · 사이트 프로파일의 불리언 칸을 bool() 로 읽는다 — 문자열 "false" 가 참이 된다 (false safe)
+def _expect_value_error(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"ValueError 가 아니라 {type(exc).__name__} 가 났습니다: {exc}") from exc
+    raise AssertionError("거부되지 않았습니다")
+
+
+# JSON 불리언(true·false)이 아닌 값 전부. "true"·1 이 있어야 '문자열은 조용히 거짓으로 읽는' 수정이 통과하지 못한다.
+F1_VALUES = ["false", "False", "no", "아니오", "true", 1, 0, None]
+F1_IDS = ["str-false", "str-False", "str-no", "str-아니오", "str-true", "int-1", "int-0", "null"]
+F1_FIELDS = [("site", "conduits_complete"), ("zones", "is_critical"),
+             ("zones", "is_entry_point"), ("conduits", "legitimate")]
+
+
+def _site_with(tmp_path: Path, where: str, field: str, value) -> Path:
+    """site-fixtures.json 의 불리언 칸 하나만 바꾼 사본."""
+    doc = support.load_body(support.SITE)
+    target = doc["site"] if where == "site" else doc[where][0]
+    target[field] = value
+    p = tmp_path / "site.json"
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("where,field", F1_FIELDS)
+def test_f1_control_json_booleans_load(tmp_path, where, field, value):
+    """대조군: JSON true·false 는 읽히고 그 값 그대로 실린다 — 안 그러면 아래 거부 테스트가 공허하다."""
+    from otai.site import load_site
+    site = load_site(_site_with(tmp_path, where, field, value))
+    got = (site.conduits_complete if where == "site"
+           else getattr((site.zones if where == "zones" else site.conduits)[0], field))
+    assert got is value
+
+
+@pytest.mark.parametrize("value", F1_VALUES, ids=F1_IDS)
+@pytest.mark.parametrize("where,field", F1_FIELDS)
+def test_f1_site_profile_rejects_non_boolean(tmp_path, where, field, value):
+    from otai.site import load_site
+    _expect_value_error(load_site, _site_with(tmp_path, where, field, value))
+
+
 @pytest.mark.parametrize("value", ["false", "False", "no", "아니오"])
 def test_f1_string_false_is_not_complete(tmp_path, value):
-    from otai.paths import evaluate_reachability
-    from otai.safeio import UnsafeInput
-    try:
-        topo = support.site_topology(tmp_path, value, drop_conduits=True)   # 실측: 지금은 8대가 '아니오'
-    except (ValueError, UnsafeInput):
-        return                                  # 고친 모양 1: 불리언이 아니면 거부한다
-    falses = [a for a in ASSET_IDS if evaluate_reachability(topo, a, as_of=AS_OF).verdict is Tri.FALSE]
-    assert falses == [], f"conduits_complete={value!r} 인데 '닿지 않는다' 가 나왔습니다: {falses}"
+    """끝까지: 문자열로 적은 conduits_complete 로는 토폴로지가 만들어지지 않는다 ('닿지 않는다' 가 나올 길이 없다)."""
+    _expect_value_error(lambda: support.site_topology(tmp_path, value, drop_conduits=True))
+
+
+# 같은 모양의 형제 — 토폴로지 파일과 구역 선언 파일도 불리언 칸을 bool() 로 읽었다 (같이 고친다)
+F1_SIBLINGS = [("topology", "nodes", "is_entry_point"), ("topology", "edges", "legitimate"),
+               ("zonemap", "zones", "is_entry_point"), ("zonemap", "zones", "is_critical")]
+F1_SIBLING_IDS = ["topology-node-is_entry_point", "topology-edge-legitimate",
+                  "zonemap-is_entry_point", "zonemap-is_critical"]
+ZONEMAP = "fixtures/topology/4sics-zones.json"
+
+
+def _sibling_with(tmp_path: Path, kind: str, where: str, field: str, value) -> Path:
+    """참조 토폴로지 / 4SICS 구역 선언의 불리언 칸 하나(첫 항목)만 바꾼 사본."""
+    doc = support.load_body(TOPOLOGY if kind == "topology" else ZONEMAP)
+    doc[where][0][field] = value
+    p = tmp_path / f"{kind}.json"
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+def _load_sibling(kind: str, path: Path):
+    if kind == "topology":
+        from otai.topology import load_topology
+        return load_topology(path)
+    from otai.zonemap import load_zonemap
+    return load_zonemap(path)
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("kind,where,field", F1_SIBLINGS, ids=F1_SIBLING_IDS)
+def test_f1_control_sibling_json_booleans_load(tmp_path, kind, where, field, value):
+    """대조군: 두 파일도 JSON true·false 는 읽히고 그 값 그대로 실린다."""
+    loaded = _load_sibling(kind, _sibling_with(tmp_path, kind, where, field, value))
+    first_id = support.load_body(TOPOLOGY)["nodes"][0]["node_id"]
+    obj = {"nodes": lambda: loaded.nodes[first_id], "edges": lambda: loaded.edges[0],
+           "zones": lambda: loaded.rules[0]}[where]()
+    assert getattr(obj, field) is value
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None],
+                         ids=["str-false", "str-true", "int-0", "int-1", "null"])
+@pytest.mark.parametrize("kind,where,field", F1_SIBLINGS, ids=F1_SIBLING_IDS)
+def test_f1_topology_and_zonemap_reject_non_boolean(tmp_path, kind, where, field, value):
+    _expect_value_error(_load_sibling, kind, _sibling_with(tmp_path, kind, where, field, value))
 
 
 # ── F2 · CLI 가 기준 시점 이후에 KEV 에 오른 항목을 그 시점 판정에 쓴다

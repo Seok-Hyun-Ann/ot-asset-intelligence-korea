@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .safeio import bounded_json_load
+from .safeio import bounded_json_load, json_bool
 
 OBSERVED = "observed"
 INFERRED = "inferred"
@@ -183,7 +183,8 @@ def load_topology(path) -> Topology:
             label=n.get("label", n["node_id"]),
             asset_id=n.get("asset_id"),
             safety_criticality=n.get("safety_criticality"),
-            is_entry_point=bool(n.get("is_entry_point")),
+            is_entry_point=json_bool(n, "is_entry_point", "노드 '%s'" % n["node_id"],
+                                     path.name),
             evidence=n.get("evidence") or {},
             vendor_hint=n.get("vendor_hint"),
         )
@@ -204,7 +205,8 @@ def load_topology(path) -> Topology:
                 requires=tuple(e.get("requires") or ()),
                 grants=tuple(e.get("grants") or ()),
                 controls=tuple(e.get("controls") or ()),
-                legitimate=bool(e.get("legitimate")),
+                legitimate=json_bool(e, "legitimate",
+                                     "엣지 %s → %s" % (e["src"], e["dst"]), path.name),
                 evidence=e.get("evidence") or {},
             )
         )

@@ -134,6 +134,28 @@ def safe_extract(zip_path, dest, **limits) -> List[str]:
 # --------------------------------------------------------------------------
 # JSON
 # --------------------------------------------------------------------------
+def json_bool(obj: dict, key: str, where: str, source: str) -> bool:
+    """불리언 선언을 읽는다. **JSON 불리언(`true`·`false`)만 받는다** (ADR-052 F1).
+
+    `bool(값)` 으로 읽으면 문자열 `"false"`·`"no"`·`"아니오"` 가 참이 된다. 그 칸이
+    사이트 프로파일의 `conduits_complete` 면 "연결을 전부 적었다" 로 읽혀 도달성이
+    '닿지 않는다' 까지 간다 — 사람이 '아니다' 라고 적은 것이 안전 쪽 결론을 만든다.
+    뜻을 짐작해서 고쳐 읽지 않는다. 키가 없으면 기본값(거짓)이고, 그 밖의 값
+    (문자열·숫자·null)은 `ValueError` 로 거부한다.
+
+    사람이 손으로 적는 파일 셋(사이트 프로파일·토폴로지·구역 선언)이 같은 함수로
+    읽는다 — 한 파일은 막고 다른 파일은 받으면 같은 실수가 다른 문으로 들어온다.
+    """
+    if key not in obj:
+        return False
+    value = obj[key]
+    if value is True or value is False:
+        return value
+    raise ValueError(
+        "%s 의 %s 는 true 또는 false 여야 합니다 (받은 것: %r) — 따옴표 없이 적거나 "
+        "키를 지워 주세요 (%s)" % (where, key, value, source))
+
+
 def _depth(obj, limit: int, level: int = 0) -> None:
     if level > limit:
         raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit)

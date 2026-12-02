@@ -7,7 +7,6 @@
 import pytest
 
 KNOWN_DEFECTS = {
-    "F1": "site.py 가 conduits_complete 를 bool() 로 읽어 문자열 \"false\" 를 참으로 본다 → 도달성 '아니오' (false safe)",
     "F2": "CLI queue·report 가 KEV 를 기준 시점으로 거르지 않는다 (웹 API 만 kev_at 으로 거른다)",
     "F3": "정책이 강제규칙 하한을 낮추거나 임계값으로 발화를 끌 수 있다 (README '안전 하한')",
     "F4": "보고서 CSV·xlsx 와 /api/actions.csv 가 수식 문자를 소독하지 않는다",
