@@ -61,7 +61,7 @@ CONFIRMED_STATES = ("affected_confirmed", "not_affected_confirmed")
 #:
 #: 식별(주문번호)은 여기 해당하지 않는다 — 그건 문서화된 현장 기록이고,
 #: 오래되면 신선도 정책이 따로 잡는다.
-CLAIMED_METHODS = ("project_file",)
+CLAIMED_METHODS = ("project_file", "project")
 
 
 def is_claimed(component) -> bool:

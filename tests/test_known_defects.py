@@ -974,8 +974,7 @@ def test_f6_append_only_tables_refuse_overwrite_by_insert(tmp_path, table, how):
         s.close()
 
 
-# ── F7 · method "project" 가 설정값으로 다뤄지지 않는다 (사용자 결정: 설정값으로 취급)
-@known_defect("F7")
+# ── F7 · method "project" 도 설정값이다 — "project_file" 과 같은 판정이 나온다 (ADR-052)
 def test_f7_project_method_is_claimed_like_project_file(tmp_path):
     from otai.applicability import decide_applicability
     from otai.csaf import load_advisory

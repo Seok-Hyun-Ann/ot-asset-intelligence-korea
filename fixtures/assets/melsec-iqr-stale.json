@@ -4,7 +4,7 @@
   "components": [
     {
       "evidence_id": "ev-diagnostic-export-20260820",
-      "method": "project",
+      "method": "manual",
       "observed_at": "2023-01-05T09:00:00Z",
       "type": "controller_firmware",
       "version": {
