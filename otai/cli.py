@@ -232,6 +232,8 @@ def _policy(args):
     자산이 CLI 와 화면에서 다른 등급**으로 나올 수 있었다. 정책 파일을 고치고
     "왜 안 변하지" 로 반나절 태울 자리다.
     """
+    # 판정하는 명령은 전부 같은 `--data` 를 받는다 (queue · report · decide · controls · paths ·
+    # render · ask). 하나라도 빠지면 그 명령만 ./data 의 정책으로 판정한다 (ADR-052 F14b).
     data = getattr(args, "data", None)
     try:
         if data:
@@ -1269,7 +1271,7 @@ def _cmd_ask(args) -> int:
         advs.extend(sorted(pp.rglob("*.json")) if pp.is_dir() else [pp])
     if not advs:
         raise SystemExit("권고문을 찾지 못했습니다: %s" % args.advisory)
-    # ask 는 정책 저장소를 따로 두지 않는다 — 다른 명령과 같은 자리(./data)의 승인된 정책을 쓴다.
+    # ask 도 다른 판정 명령과 같은 자리의 승인된 정책을 쓴다 — --data, 안 주면 ./data (ADR-052 F14b).
     return serve(advs, args.as_of, port=args.port, topology=args.topology,
                  outdir=args.out, open_browser=not args.no_open, policy=_policy(args))
 
@@ -1360,6 +1362,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--freshness-days", type=int, default=None, dest="freshness_days",
                    help="확정 상태에 요구할 관측 신선도(일). 안 주면 승인된 정책의 값 "
                         "(기본 %d). 정책보다 길게는 줄 수 없습니다" % DEFAULT_FRESHNESS_DAYS)
+    d.add_argument("--data", type=Path, default=None,
+                   help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     d.set_defaults(func=_cmd_decide)
 
     q = sub.add_parser("queue", help="행동 큐 — P0 → P? → P1 → P2 → P3 → P4")
@@ -1390,6 +1394,8 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--as-of", required=True, dest="as_of")
     pa.add_argument("--limit", type=int, default=3, help="출력할 경로 수")
     pa.add_argument("--top", type=int, default=3, help="차단 후보 수")
+    pa.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     pa.set_defaults(func=_cmd_paths)
 
     r = sub.add_parser("render", help="결정적 SVG 를 담은 자기완결 HTML 생성")
@@ -1400,6 +1406,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--top", type=int, default=3)
     r.add_argument("--attack", type=Path, default=None, help="ATT&CK ICS STIX 번들")
     r.add_argument("--no-attack", action="store_true")
+    r.add_argument("--data", type=Path, default=None,
+                   help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     r.set_defaults(func=_cmd_render)
 
     k = sub.add_parser("keygen", help="번들 서명 키쌍 생성 (Ed25519)")
@@ -1502,6 +1510,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="도구가 답할 수 없는 항목까지 전부 표시")
     ct.add_argument("--json", action="store_true")
     ct.add_argument("--as-of", required=True, dest="as_of")
+    ct.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     ct.set_defaults(func=_cmd_controls)
 
     cap = _audited(sub.add_parser(
@@ -1611,6 +1621,8 @@ def build_parser() -> argparse.ArgumentParser:
     ak.add_argument("--out", type=Path, default=Path("fixtures/assets"),
                     help="자산 파일 저장 위치")
     ak.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않음")
+    ak.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     ak.set_defaults(func=_cmd_ask)
 
     w = sub.add_parser("web", help="웹앱 실행 (표 25 화면 · 표 29 API)")

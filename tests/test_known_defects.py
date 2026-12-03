@@ -1468,7 +1468,7 @@ FW49, FW48, R08 = "melsec-iqr-fw49", "melsec-iqr-fw48", "melsec-iqr-r08pcpu"
 
 
 def _approve(sandbox: Path, data: str, **fields) -> None:
-    """후보 정책을 써서 `policy approve` 로 승인한다. data="data" 면 --data 를 받지 않는 명령과 웹앱이 읽는 자리다."""
+    """후보 정책을 써서 `policy approve` 로 승인한다. data="data" 면 --data 를 주지 않은 명령과 웹앱이 읽는 자리다."""
     cand = sandbox / ("cand-%s.json" % "-".join("%s%s" % kv for kv in sorted(fields.items())))
     cand.write_text(json.dumps(fields), encoding="utf-8")
     r = run_cli("policy", "approve", "--candidate", cand.name, "--data", data)
@@ -1644,7 +1644,7 @@ def test_f14_rollback_to_a_longer_freshness_policy_is_refused(sandbox):
 
 # 판정 길 하나하나 — 승인된 신선도
 def test_f14_approved_freshness_reaches_decide(sandbox):
-    """decide 는 --data 를 받지 않는다 — 다른 명령의 기본 자리(./data)에서 승인된 정책을 읽는다."""
+    """--data 를 주지 않으면 다른 명령과 같은 기본 자리(./data)에서 승인된 정책을 읽는다."""
     _approve(sandbox, "data", freshness_days=SHORT)
     r = run_cli("decide", "--asset", asset_path(FW49), "--advisory", A1, "--as-of", AS_OF, "--json")
     assert (r.rc, json.loads(r.out)["status"]) == (0, "stale"), (r.rc, r.out, r.err)
@@ -1687,7 +1687,7 @@ def test_f14_control_ask_without_an_approved_policy(sandbox, monkeypatch):
 
 
 def test_f14_approved_freshness_reaches_ask(sandbox, monkeypatch):
-    """ask 는 정책 저장소를 따로 두지 않는다 — 다른 명령의 기본 자리(./data)에서 승인된 정책을 읽는다."""
+    """ask 도 --data 를 주지 않으면 다른 명령과 같은 기본 자리(./data)에서 승인된 정책을 읽는다."""
     _approve(sandbox, "data", freshness_days=SHORT)
     j = _ask_judgment(sandbox, monkeypatch, FW49)
     assert (j["status"], j["bucket"]) == ("stale", "P3"), (j["status"], j["bucket"])
@@ -1834,3 +1834,110 @@ def test_f14_every_decision_call_passes_the_policy_values_explicitly():
     """otai/ 의 모든 판정·경로 호출과, 승인된 정책을 읽는 scripts/inventory.py 가 신선도 · 홉 수를 **적어서** 넘긴다."""
     files = sorted((REPO / "otai").glob("*.py")) + [REPO / "scripts" / "inventory.py"]
     assert _calls_without_policy_value(files) == []
+
+
+# ── F14b · 판정 명령은 전부 같은 --data 를 받는다 (decide · controls · paths · render · ask 는 ./data 의 정책만 읽었다 — ADR-052)
+DATA_COMMANDS = ["decide", "controls", "paths", "render", "ask"]
+
+
+def _decide_status(*extra) -> tuple:
+    r = run_cli("decide", "--asset", asset_path(FW49), "--advisory", A1, "--as-of", AS_OF, "--json", *extra)
+    return r.rc, (json.loads(r.out)["status"] if r.rc == 0 else r.err.strip().splitlines()[-1:])
+
+
+def _paths_out(*extra):
+    r = run_cli("paths", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF, *extra)
+    m = re.search(r"^경로 (\d+)개", r.out, re.M)
+    return r.rc, (int(m.group(1)) if m else r.err.strip().splitlines()[-1:])
+
+
+@pytest.mark.parametrize("command", DATA_COMMANDS)
+def test_f14b_control_a_policy_in_another_folder_is_not_picked_up_without_the_flag(sandbox, monkeypatch, command):
+    """대조군: 다른 폴더(pol)에 승인한 정책은 --data 를 주지 않으면 닿지 않는다 — 기본 자리(./data)만 본다."""
+    _approve(sandbox, "pol", freshness_days=SHORT, max_hops=8)
+    if command == "decide":
+        assert _decide_status() == (0, "not_affected_confirmed")
+    elif command == "paths":
+        assert _paths_out() == (0, 2)
+    elif command == "render":
+        r = run_cli("render", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF,
+                    "--out", "out/f14b.html", "--no-attack")
+        assert r.rc == 0 and "경로 2개" in (sandbox / "out/f14b.html").read_text(encoding="utf-8")
+    elif command == "controls":
+        r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", _chain_topology(sandbox),
+                    "--kev", KEV, "--standards", "data/controls", "--as-of", AS_OF, "--json")
+        assert r.rc == 0 and "모든 구간이 확인된 경로" not in r.out
+    else:
+        j = _ask_judgment(sandbox, monkeypatch, FW49)
+        assert (j["status"], j["bucket"]) == ("not_affected_confirmed", "P4")
+
+
+def test_f14b_decide_reads_the_policy_under_data(sandbox):
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    assert _decide_status("--data", "pol") == (0, "stale")
+
+
+def test_f14b_paths_reads_the_policy_under_data(sandbox):
+    _approve(sandbox, "pol", max_hops=8)
+    assert _paths_out("--data", "pol") == (0, 10)
+
+
+def test_f14b_render_reads_the_policy_under_data(sandbox):
+    _approve(sandbox, "pol", max_hops=8)
+    r = run_cli("render", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF, "--out", "out/f14b.html",
+                "--no-attack", "--data", "pol")
+    assert r.rc == 0, (r.rc, r.err.strip().splitlines()[-1:])
+    assert "경로 10개" in (sandbox / "out/f14b.html").read_text(encoding="utf-8")
+
+
+def test_f14b_controls_reads_the_policy_under_data(sandbox):
+    """신선도와 홉 수 둘 다 — 근거 문장(도달성)과 판정 상태가 승인된 정책대로다."""
+    _approve(sandbox, "pol", freshness_days=SHORT, max_hops=8)
+    r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", _chain_topology(sandbox),
+                "--kev", KEV, "--standards", "data/controls", "--as-of", AS_OF, "--json", "--data", "pol")
+    assert r.rc == 0, (r.rc, r.err.strip().splitlines()[-1:])
+    assert "모든 구간이 확인된 경로" in r.out
+
+
+def test_f14b_ask_reads_the_policy_under_data(sandbox, monkeypatch):
+    from otai import server
+    from otai.model import load_asset
+
+    class NoSocket:
+        def __init__(self, *a, **k): pass
+        def serve_forever(self): pass
+        def server_close(self): pass
+
+    monkeypatch.setattr(server, "HTTPServer", NoSocket)
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    r = run_cli("ask", "--advisory", A1, "--topology", TOPOLOGY, "--as-of", AS_OF, "--no-open", "--data", "pol")
+    assert r.rc == 0, (r.rc, r.err.strip().splitlines()[-1:])
+    j = server.judge(load_asset(sandbox / asset_path(FW49)))["judgments"][0]
+    assert (j["status"], j["bucket"]) == ("stale", "P3"), (j["status"], j["bucket"])
+
+
+def test_f14b_controls_and_queue_judge_alike_under_the_same_data(sandbox):
+    """보고된 증상 그대로: queue --data X 와 controls --data X 가 같은 등급을 말한다 (그전에는 controls 가 ./data 를 봤다)."""
+    _approve(sandbox, "pol", max_hops=8)
+    chain = _chain_topology(sandbox)
+    q = _queue_one(FW48, topology=chain, data="pol")
+    r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", chain, "--kev", KEV,
+                "--standards", "data/controls", "--as-of", AS_OF, "--json", "--all", "--data", "pol")
+    assert r.rc == 0, (r.rc, r.err.strip().splitlines()[-1:])
+    assert (q["bucket"], "H02" in q["fired_rules"]) == ("P0", True), _triple(q)
+    assert "H02 가 발화했습니다" in r.out and "할 일 → P0" in r.out
+
+
+@pytest.mark.parametrize("command", DATA_COMMANDS)
+def test_f14b_data_flag_has_the_same_default_and_type_as_queue(command):
+    """--data 는 queue · report 와 같은 뜻이다: 안 주면 None(= ./data 를 본다), 주면 경로."""
+    base = {"decide": ["--asset", "a.json", "--advisory", "b.json"],
+            "controls": ["--asset", "a.json"],
+            "paths": ["--topology", "t.json", "--target", "x"],
+            "render": ["--topology", "t.json", "--target", "x", "--out", "o.html"],
+            "ask": []}[command]
+    queue = _parse("queue", "--assets", "a", "--advisory", "b", "--as-of", AS_OF, "--data", "pol")
+    given = _parse(command, *base, "--as-of", AS_OF, "--data", "pol")
+    absent = _parse(command, *base, "--as-of", AS_OF)
+    assert given != 2, "--data 를 받지 않습니다"
+    assert (given.data, absent.data) == (queue.data, None) == (Path("pol"), None)
