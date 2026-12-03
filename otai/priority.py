@@ -533,7 +533,10 @@ def _priority_hash(decision: Decision, ctx: Context, lens_name: str,
         "policy_version": ctx.policy.version,
         "kev_catalog_version": ctx.kev.catalog_version if ctx.kev else None,
         "kev_sha256": ctx.kev.sha256 if ctx.kev else None,
-        "topology": ctx.topology.source_path if ctx.topology else None,
+        # 토폴로지는 **내용의 지문**으로 적는다 — 파일 이름으로 적으면 같은 이름으로 내용을 고친
+        # 토폴로지가 같은 지문에 다른 등급을 낸다 (ADR-052 F22). 이름은 항목의 `topology_source` 에 있다.
+        # 토폴로지가 없으면 전과 같이 None 이다 — 그 항목들의 지문은 바뀌지 않는다.
+        "topology": ctx.topology.sha256 if ctx.topology else None,
         "lens": lens_name,
         "max_cvss": ctx.max_cvss,
         "exception": None if exception is None else {

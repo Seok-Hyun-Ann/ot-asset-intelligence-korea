@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -96,6 +98,46 @@ class Topology:
     source_path: str = ""
     _out: Optional[Dict[str, Tuple[Edge, ...]]] = None
     _in: Optional[Dict[str, Tuple[Edge, ...]]] = None
+    #: 내용의 지문을 한 번 계산해 둔 것. 생성자가 받지 않는다 — `dataclasses.replace` 로 만든 사본이
+    #: 옛 지문을 물려받지 않게 한다.
+    _sha256: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+
+    # ---- 내용의 지문 -----------------------------------------------------
+    @property
+    def sha256(self) -> str:
+        """**읽은 내용**의 지문 — 우선순위 지문(`priority_input_hash`)에 들어간다 (ADR-052 F22).
+
+        파일 이름(`source_path`)은 넣지 않는다. 이름만 적던 때에는 같은 이름으로 내용을 고친
+        토폴로지가 같은 지문에 다른 등급을 냈다. 넣는 것은 엔진이 읽어 들인 것 전부다:
+
+          · 노드마다 모든 칸 (id · 종류 · Purdue 레벨 · 구역 · 이름표 · 자산 · 안전 중요도 · 진입점 · 근거 · 제조사 단서)
+          · 엣지마다 모든 칸 (양 끝 · 관계 · 상태 · 프로토콜 · 포트 · 요구/부여 능력 · 통제 · 정상 통신 · 근거)
+          · 출처(`provenance`) 전부 — '연결 목록이 전부가 아니다' 같은 선언이 '아니오' 를 '모름' 으로 바꾼다
+
+        파일의 바이트가 아니라 읽은 값으로 만든다. 그래서 노드 · 엣지를 적은 순서, 들여쓰기,
+        엔진이 읽지 않는 키(`_설명` 등)는 지문을 움직이지 않고, 코드로 만든 토폴로지(`without()` 의
+        사본 포함)에도 지문이 있다. 엣지는 내용 순으로 정렬한다 — 같은 엣지를 두 번 적으면 두 번 센다.
+
+        한 번 계산해 기억한다. 이 객체의 노드 · 엣지는 만든 뒤에 바꾸지 않는다(`without()` 은 새 객체를
+        만든다) — 바꾸는 코드를 넣으면 이 값도 다시 계산하게 해야 한다.
+        """
+        if self._sha256 is None:
+            nodes = [{"node_id": n.node_id, "node_type": n.node_type, "purdue_level": n.purdue_level,
+                      "zone": n.zone, "label": n.label, "asset_id": n.asset_id,
+                      "safety_criticality": n.safety_criticality, "is_entry_point": n.is_entry_point,
+                      "evidence": n.evidence, "vendor_hint": n.vendor_hint}
+                     for _, n in sorted(self.nodes.items())]
+            edges = sorted(
+                json.dumps({"src": e.src, "dst": e.dst, "edge_type": e.edge_type, "status": e.status,
+                            "protocol": e.protocol, "port": e.port, "requires": list(e.requires),
+                            "grants": list(e.grants), "controls": list(e.controls),
+                            "legitimate": e.legitimate, "evidence": e.evidence},
+                           ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+                for e in self.edges)
+            blob = json.dumps({"nodes": nodes, "edges": edges, "provenance": self.provenance},
+                              ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+            self._sha256 = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+        return self._sha256
 
     # ---- 인덱스 ----------------------------------------------------------
     def _build_index(self):

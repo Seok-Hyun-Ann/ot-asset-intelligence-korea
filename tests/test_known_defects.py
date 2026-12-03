@@ -4993,3 +4993,151 @@ def test_o13_a_longer_capable_route_through_an_inferred_edge_is_not_called_confi
     assert "제어 쓰기를 할 수 있는 더 긴 길이 있습니다" in words and "모든 구간이 확인된" not in words, words
     after = _f18_reach(topo, max_hops=6, cap="control_write")
     assert (after.verdict, getattr(after, "cause", None)) == (Tri.UNKNOWN, "unconfirmed_path")
+
+
+# ── F22 · priority_input_hash 가 토폴로지를 파일 이름으로만 적는다 — 내용이 달라도 지문이 같다
+def _f22_doc(edges=None, **kw) -> dict:
+    """`_f18_topology` 가 쓰는 것과 같은 합성 토폴로지를 dict 로 (기본: E→A→C→D→T 4홉 확인 경로)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        return json.loads(_f18_topology(Path(tmp), F18_SHORT_ONLY if edges is None else edges, **kw).read_text(encoding="utf-8"))
+
+
+def _f22_item(folder: Path, doc: dict, name="site.json"):
+    from otai.topology import load_topology
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return _f18_item(load_topology(folder / name))
+
+
+def test_f22_control_the_two_topologies_give_different_buckets(tmp_path):
+    """대조군(전제): 이름이 같은 `site.json` 둘 — 4홉 확인 경로가 있는 것과 길이 없는 것 — 은 등급이 다르다 (P0 [H02] · P2 [])."""
+    a, b = _f22_item(tmp_path / "a", _f22_doc()), _f22_item(tmp_path / "b", _f22_doc([("E", "A")]))
+    assert [(i.bucket, i.fired_rules, i.topology_source) for i in (a, b)] == [("P0", ["H02"], "site.json"), ("P2", [], "site.json")]
+
+
+def test_f22_same_file_name_with_different_content_gives_a_different_fingerprint(tmp_path):
+    """같은 이름 · 다른 내용의 토폴로지는 지문이 다르다 — 등급이 갈리는 두 입력이 같은 지문을 갖지 않는다."""
+    a, b = _f22_item(tmp_path / "a", _f22_doc()), _f22_item(tmp_path / "b", _f22_doc([("E", "A")]))
+    if a.bucket == b.bucket:
+        pytest.fail("전제 깨짐: 두 토폴로지의 등급이 같습니다")
+    assert a.priority_input_hash != b.priority_input_hash
+
+
+def _f22_edge(doc, src, dst):
+    return next(e for e in doc["edges"] if (e["src"], e["dst"]) == (src, dst))
+
+
+def _f22_node(doc, node_id):
+    return next(n for n in doc["nodes"] if n["node_id"] == node_id)
+
+
+F22_CHANGES = {
+    # 엔진이 읽는 칸 하나씩 — 바꾸면 지문이 달라져야 한다
+    "edge-status": lambda d: _f22_edge(d, "A", "C").__setitem__("status", "inferred"),
+    "edge-grants": lambda d: _f22_edge(d, "D", "T").__setitem__("grants", ["network"]),
+    "edge-requires": lambda d: _f22_edge(d, "D", "T").__setitem__("requires", ["credentials"]),
+    "edge-removed": lambda d: d["edges"].remove(_f22_edge(d, "A", "C")),
+    "edge-doubled": lambda d: d["edges"].append(dict(_f22_edge(d, "A", "C"))),
+    "edge-evidence": lambda d: _f22_edge(d, "A", "C")["evidence"].__setitem__("observed_at", "2020-01-01T00:00:00Z"),
+    "edge-legitimate": lambda d: _f22_edge(d, "A", "C").__setitem__("legitimate", False),
+    "node-level": lambda d: _f22_node(d, "E").__setitem__("purdue_level", 5.0),
+    "node-level-unknown": lambda d: _f22_node(d, "E").__setitem__("purdue_level", None),
+    "node-entry-point": lambda d: _f22_node(d, "A").__setitem__("is_entry_point", True),
+    "node-safety": lambda d: _f22_node(d, "T").__setitem__("safety_criticality", "low"),
+    "node-asset": lambda d: _f22_node(d, "A").__setitem__("asset_id", "other-asset"),
+    "node-label": lambda d: _f22_node(d, "A").__setitem__("label", "다른 이름표"),
+    "provenance-incomplete": lambda d: d["provenance"].__setitem__("edges_may_be_incomplete", True),
+    "provenance-source": lambda d: d["provenance"].__setitem__("source", "pcap"),
+}
+
+
+@pytest.mark.parametrize("change", sorted(F22_CHANGES))
+def test_f22_every_part_of_the_topology_the_engine_reads_is_in_the_fingerprint(tmp_path, change):
+    """노드 · 엣지 · 출처(provenance)의 칸 하나를 바꾸면 지문이 달라진다 — 파일 이름은 그대로다."""
+    doc = _f22_doc()
+    base = _f22_item(tmp_path / "a", doc)
+    F22_CHANGES[change](doc)
+    assert _f22_item(tmp_path / "b", doc).priority_input_hash != base.priority_input_hash
+
+
+def test_f22_same_content_under_another_file_name_gives_the_same_fingerprint(tmp_path):
+    """같은 내용이면 파일 이름 · 폴더가 달라도 지문이 같다 — 지문은 내용의 지문이고, 이름은 옆의 `topology_source` 가 적는다."""
+    a, b = _f22_item(tmp_path / "a", _f22_doc(), "site.json"), _f22_item(tmp_path / "b", _f22_doc(), "site-copy.json")
+    assert (a.topology_source, b.topology_source) == ("site.json", "site-copy.json")
+    assert a.priority_input_hash == b.priority_input_hash
+
+
+def test_f22_control_what_the_engine_does_not_read_does_not_move_the_fingerprint(tmp_path):
+    """대조군: 엔진이 읽지 않는 것(노드 · 엣지를 적은 순서 · 설명 키 · 들여쓰기)은 지문을 움직이지 않는다."""
+    doc = _f22_doc()
+    base = _f22_item(tmp_path / "a", doc)
+    doc["nodes"].reverse()
+    doc["edges"].reverse()
+    doc["_설명"] = ["사람이 읽으라고 적은 줄"]
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "site.json").write_text(json.dumps(doc, ensure_ascii=False, indent=3, sort_keys=True), encoding="utf-8")
+    from otai.topology import load_topology
+    assert _f18_item(load_topology(tmp_path / "b" / "site.json")).priority_input_hash == base.priority_input_hash
+
+
+def test_f22_control_without_a_topology_the_fingerprint_is_what_it_was():
+    """대조군: 토폴로지 없이 매긴 항목의 지문은 한 글자도 바뀌지 않는다 (고치기 전 `94331a9` 에서 잰 값)."""
+    item = priority_item(FW48)
+    assert item.topology_source is None
+    assert item.priority_input_hash == "55f27a9b2ec1267bf41da6fab16bf9f49125b1bdd52e7b423b66d2012ded5e46"
+
+
+def test_f22_the_topology_carries_a_digest_of_its_content(tmp_path):
+    """`Topology.sha256` — 읽은 내용의 지문. 다시 읽어도 같고, 엣지 하나를 뺀 사본(`without`)은 다르고, 코드로 만든 것에도 있다."""
+    from otai.topology import Topology, load_topology
+    path = _f18_topology(tmp_path, F18_SHORT_ONLY)
+    one, two = load_topology(path), load_topology(path)
+    digest = getattr(one, "sha256", None)
+    assert isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest), digest
+    assert getattr(two, "sha256", None) == digest
+    assert getattr(one.without(one.edges[0].key), "sha256", None) not in (None, digest)
+    made = Topology(nodes=dict(one.nodes), edges=one.edges, provenance=dict(one.provenance), source_path="")
+    assert getattr(made, "sha256", None) == digest
+
+
+def _f22_other(value):
+    """같은 칸에 넣을 **다른** 값."""
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, (int, float)):
+        return value + 1
+    if isinstance(value, str):
+        return value + "-다름"
+    if isinstance(value, tuple):
+        return value + ("다름",)
+    if isinstance(value, dict):
+        return {**value, "다름": 1}
+    return "다름"                                               # None
+
+
+def test_f22_every_field_of_a_node_and_an_edge_is_in_the_digest(tmp_path):
+    """`Node` · `Edge` 의 칸을 **하나씩 전부** 바꿔 본다(`dataclasses.fields` 로 센다) — 지문에서 빠진 칸이 있으면 걸린다.
+    나중에 칸을 더하고 지문에 넣지 않아도 여기서 걸린다(F22 와 같은 모양의 결함)."""
+    import dataclasses
+    from otai.topology import Edge, Node, Topology, load_topology
+    topo = load_topology(_f18_topology(tmp_path, F18_SHORT_ONLY))
+    base = getattr(topo, "sha256", None)
+    assert isinstance(base, str), "Topology.sha256 이 없습니다"
+
+    def digest(nodes, edges):
+        return Topology(nodes=nodes, edges=edges, provenance=dict(topo.provenance), source_path=topo.source_path).sha256
+
+    missed = []
+    node = topo.nodes["T"]
+    for f in dataclasses.fields(Node):
+        changed = dataclasses.replace(node, **{f.name: _f22_other(getattr(node, f.name))})
+        if digest({**topo.nodes, "T": changed}, topo.edges) == base:
+            missed.append("Node." + f.name)
+    edge = topo.edges[0]
+    for f in dataclasses.fields(Edge):
+        changed = dataclasses.replace(edge, **{f.name: _f22_other(getattr(edge, f.name))})
+        if digest(dict(topo.nodes), (changed,) + topo.edges[1:]) == base:
+            missed.append("Edge." + f.name)
+    assert missed == []
+    assert digest(dict(topo.nodes), topo.edges) == base       # 바꾸지 않으면 같다
