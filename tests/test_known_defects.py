@@ -3384,3 +3384,21 @@ def test_o9_help_documents_the_exit_codes():
     """`otai --help` 가 종료 코드 셋(0 · 1 · 2)의 뜻을 적는다."""
     r = run_cli("--help")
     assert r.rc == 0 and "종료 코드: 0 성공 · 1 입력" in r.out and "2 명령줄 사용법 오류" in r.out, r.out[-300:]
+
+
+# ── O10 · 기획서(SPEC) 표의 관측 방법 어휘가 코드 · ADR 과 다르다
+def test_o10_control_the_spec_row_keeps_its_original_words():
+    """대조군: 기획서의 원래 값은 지우지 않는다 — 안내를 덧붙일 뿐이다."""
+    row = [ln for ln in (REPO / "docs/SPEC_v1.0.md").read_text(encoding="utf-8").splitlines()
+           if ln.startswith("| observation_method |")]
+    assert len(row) == 1 and "manual OCR project pcap query" in row[0]
+
+
+def test_o10_the_spec_row_points_to_the_vocabulary_in_force():
+    """기획서의 observation_method 행이 지금 쓰는 어휘(코드의 KNOWN_METHODS)와 ADR-052 F12 를 가리킨다."""
+    from otai.model import KNOWN_METHODS
+    row = [ln for ln in (REPO / "docs/SPEC_v1.0.md").read_text(encoding="utf-8").splitlines()
+           if ln.startswith("| observation_method |")][0]
+    assert "ADR-052 F12" in row and "ADR-042" in row
+    assert [m for m in KNOWN_METHODS if "`%s`" % m not in row] == []
+    assert "빈칸" in row and "거부" in row

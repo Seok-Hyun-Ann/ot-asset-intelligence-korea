@@ -876,7 +876,7 @@ Modbus Security는 기존 Modbus 메시지를 TLS로 보호하고 X.509 인증�
 | maintenance_window | schedule | 선택 | 다음 창 주기 제약 | 운영 |
 | backup_status | object | 선택 | 백업 복원 시험 시점 | 운영 |
 | lifecycle_status | enum | 선택 | supported EOL EOS unknown | 벤더 현장 |
-| observation_method | enum | 필수 | manual OCR project pcap query | 시스템 |
+| observation_method | enum | 필수 | manual OCR project pcap query — *기획 당시의 어휘다. 지금 받는 값은 `manual` · `import` · `capture`(관측값) · `project_file` · `project`(설정값)이고, 그 밖의 값(`OCR` · `pcap` · `query` 포함)은 읽을 때 거부하며 빈칸은 미확인으로 다룬다 — DECISIONS.md 의 ADR-042 · ADR-052 F12* | 시스템 |
 | observed_at | datetime | 필수 | 현장 관측 시각 | 시스템 입력 |
 | valid_until | datetime | 선택 | 신선도 만료 | 정책 |
 | confidence | 0 to 1 label | 필수 | 관측 확신과 결론 확신 분리 | 수집기 검토자 |
