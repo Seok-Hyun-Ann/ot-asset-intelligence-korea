@@ -4209,3 +4209,239 @@ def test_f17b_control_an_empty_folder_still_loads_nothing_and_says_so(sandbox, t
     (tmp_path / "empty-seed").mkdir()
     rc, out, started, stored = _f17b_web_seed(sandbox, tmp_path, monkeypatch, tmp_path / "empty-seed")
     assert (rc, started, stored) == (0, 1, {}) and "자산 0건" in out, (rc, out)
+
+
+# ── F23 · 웹의 입구가 엔진이 읽지 못하는 본문을 받아 웹 전체를 세운다 · 글자가 아닌 CSV 에 500 (ADR-052)
+F23_BODIES = {
+    # 이름 → (POST /api/assets 에 보내는 본문, 400 의 이유에 있어야 하는 말). 고치기 전의 응답은 조각의 표에 적었다.
+    "components-is-a-string": ({"asset_id": "x1", "components": "oops"}, "x1"),
+    "components-holds-a-number": ({"asset_id": "x4", "components": [1]}, "x4"),
+    "component-version-is-a-string": ({"asset_id": "x9", "components": [{"version": "1.0"}]}, "x9"),
+    "network-is-a-number": ({"asset_id": "x6", "network": 3}, "x6"),
+    "identity-is-a-string": ({"asset_id": "x7", "identity": "s"}, "x7"),
+    "operations-is-a-number": ({"asset_id": "x8", "operations": 3}, "x8"),
+    "location-is-a-string": ({"asset_id": "x3", "location": "L"}, "location"),
+    "asset-id-is-a-number": ({"asset_id": 5}, "asset_id"),
+    # 표의 열에 그대로 들어가는 값 — location 이 글자인 것과 같은 모양이다 (그 요청이 500)
+    "asset-type-is-a-list": ({"asset_id": "x10", "asset_type": ["plc"]}, "asset_type"),
+    "zone-is-a-list": ({"asset_id": "x11", "location": {"zone": ["a"]}}, "location.zone"),
+    "factory-is-an-object": ({"asset_id": "x12", "location": {"factory": {"a": 1}}}, "location.factory"),
+}
+
+
+def _f23_state(c) -> dict:
+    """웹 전체가 서 있는가 — 자산 목록 · 첫 화면 · 행동 큐 · 노출 목록의 상태 코드와 저장된 자산 수."""
+    codes = {u: c.get("/api/" + u).status_code for u in ("assets", "context", "actions", "exposures")}
+    listed = c.get("/api/assets")
+    return {**codes, "stored": listed.json()["total"] if listed.status_code == 200 else None}
+
+
+@pytest.mark.parametrize("shape", sorted(F23_BODIES))
+def test_f23_post_assets_refuses_a_body_the_engine_cannot_read(web, shape):
+    """`POST /api/assets` 는 엔진이나 목록이 읽지 못하는 본문을 400 과 이유로 거절하고 아무것도 저장하지 않는다 — 웹은 그대로 선다.
+    고치기 전: 200 으로 받은 뒤 자산 목록 · 첫 화면이 500, 행동 큐 · 노출 목록이 503 이 되거나(components · identity ·
+    operations), 행동 큐 · 노출 목록만 503 이 되거나(network), 그 요청이 500 이거나(location 이 글자 · 표의 열에 들어가는
+    asset_type · location.zone · location.factory 가 목록이나 객체), 숫자 id 가 그대로 저장됐다."""
+    body, word = F23_BODIES[shape]
+    client = web()
+    before = _f23_state(client)
+    r = client.post("/api/assets", json=body)
+    assert r.status_code == 400 and word in r.json()["detail"], (r.status_code, r.text[:200])
+    assert _f23_state(client) == before == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12}
+
+
+@pytest.mark.parametrize("shape", sorted(F23_BODIES))
+def test_f23_the_store_door_itself_refuses_the_same_bodies(tmp_path, shape):
+    """검사는 저장소의 문(`Repo.put`)에 있다 — 웹 POST 만이 아니라 그 문을 지나는 길 전부가 걸린다. 입력 오류 한 갈래(InputError)다."""
+    from otai.repo import Repo
+    from otai.safeio import InputError
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        try:
+            r.put(F23_BODIES[shape][0], AS_OF)
+            raised = None
+        except Exception as exc:                        # noqa: BLE001
+            raised = exc
+        assert isinstance(raised, InputError) and chr(10) not in str(raised), repr(raised)
+        assert (r.count(), r.changes) == (0, 0)
+    finally:
+        r.close()
+
+
+def test_f23_the_store_door_and_the_seed_folder_use_the_same_check(tmp_path):
+    """저장소의 문과 --seed 폴더(F17)는 **같은 검사**다 — 한쪽이 받는 본문을 다른 쪽이 거절하지 않고, 이유의 문장도 같다.
+    모양마다 폴더 하나 — --seed 의 문장은 읽지 못한 파일을 열 개까지만 이름으로 말한다."""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        odd = []
+        for shape, (body, _word) in sorted(F23_BODIES.items()):
+            d = tmp_path / shape
+            d.mkdir()
+            (d / "a.json").write_text(json.dumps(body), encoding="utf-8")
+            try:
+                r.put(body, AS_OF)
+                why = "받았다"
+            except Exception as exc:                    # noqa: BLE001
+                why = str(exc)
+            seed = _rejection(r.import_dir, d, AS_OF)
+            if f"a.json: {why}" not in seed:
+                odd.append((shape, why, seed))
+        assert odd == []
+    finally:
+        r.close()
+
+
+def test_f23_control_post_assets_still_accepts_readable_bodies(web):
+    """대조군: 읽을 수 있는 본문은 그대로 받는다 — 최소 본문 · 예시 자산의 사본 · 모르는 키가 든 본문."""
+    client = web()
+    for body in ({"asset_id": "ok-min"}, _real_copy("ok-copy"), {"asset_id": "ok-extra", "note": {"a": [1, 2]}, "location": {}}):
+        r = client.post("/api/assets", json=body)
+        assert r.status_code == 200 and r.json()["asset_id"] == body["asset_id"], (body["asset_id"], r.text[:160])
+    assert _f23_state(client) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 15}
+
+
+def test_f23_control_an_empty_asset_id_was_already_a_400(web):
+    r = web().post("/api/assets", json={"asset_id": ""})
+    assert r.status_code == 400 and "asset_id" in r.json()["detail"]
+
+
+def test_f23_an_observation_on_a_stored_numeric_id_is_refused_with_the_reason(web):
+    """검사 전에는 숫자 asset_id 가 그대로 저장됐다(열에는 '5', 본문에는 5). 그 행에 관측을 더하면 저장소의 문이 본문을 다시 보고
+    거절한다 — 이유 없는 500 이 아니라 400 과 이유다(웹의 다른 문과 같다). 고치기 전: 200 으로 숫자 id 의 본문을 다시 저장했다."""
+    def prepare(r):
+        r.put({"asset_id": "x-num", "asset_type": "plc"}, AS_OF)
+        r.conn.execute("UPDATE asset_row SET asset_id = ?, body_json = ? WHERE asset_id = ?",      # 검사를 거치지 않고 들어온 행
+                       ("5", json.dumps({"asset_id": 5, "asset_type": "plc"}), "x-num"))
+        r.conn.commit()
+    r = web([FW48], prepare=prepare).post("/api/assets/5/observations", json={"field": "firmware", "value": "1.0"})
+    assert r.status_code == 400 and "asset_id" in r.json()["detail"], (r.status_code, r.text[:200])
+
+
+F23_CSV = {
+    # 이름 → `POST /api/assets/import` 의 본문(JSON 글자 그대로) · 이유에 있어야 하는 말
+    "csv-is-a-number": ('{"csv": 123}', "csv"),
+    "csv-is-a-list": ('{"csv": ["a,b"]}', "csv"),
+    "csv-has-a-lone-surrogate": ('{"csv": "id,model\\n\\ud800,x"}', "UTF-8"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(F23_CSV))
+def test_f23_csv_import_refuses_what_is_not_text_with_a_400(web, shape):
+    """`POST /api/assets/import` 는 글자가 아닌 `csv` 와 UTF-8 로 쓸 수 없는 글자(짝 없는 서러게이트)를 400 과 이유로 거절한다.
+    고치기 전: 500 이었다(임시 파일에 쓰다가 죽었다)."""
+    raw, word = F23_CSV[shape]
+    client = web()
+    r = client.post("/api/assets/import", content=raw.encode("ascii"), headers={"content-type": "application/json"})
+    assert r.status_code == 400 and word in r.json()["detail"], (r.status_code, r.text[:200])
+    assert _f23_state(client) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12}
+
+
+def test_f23_control_csv_import_keeps_what_it_accepted(web, sandbox):
+    """대조군: 빈 `csv` · 없는 `csv` · `null` 은 예전처럼 0행이고, 예시 CSV(5행)는 매핑 표가 있든 없든 그대로 읽는다."""
+    text = (sandbox / support.CSV_SAMPLE).read_text(encoding="utf-8")
+    client = web()
+    seen = [client.post("/api/assets/import", json=payload) for payload in
+            ({}, {"csv": ""}, {"csv": None}, {"csv": text}, {"csv": text, "mapping": {}}, {"csv": text, "mapping": None})]
+    assert [(r.status_code, r.json()["rows"] if r.status_code == 200 else r.text[:80]) for r in seen] == [(200, 0)] * 3 + [(200, 5)] * 3
+
+
+F23_LEGACY = {
+    # 이 검사가 생기기 전에 저장소의 문(Repo.put)이 받던 본문 가운데 **목록**이 읽지 못하는 것 — 전부 JSON 객체다.
+    "components-is-a-string": {"components": "oops"},
+    "components-holds-a-number": {"components": [1]},
+    "identity-is-a-string": {"identity": "s"},
+    "operations-is-a-number": {"operations": 3},
+}
+
+
+def _f23_legacy(shape: str, asset_id: str = "x-legacy"):
+    """검사가 생기기 전에 들어온 행을 만든다 — 지금의 문은 그 본문을 거절하므로, 멀쩡한 행을 넣은 뒤 본문 칸만 직접 바꾼다."""
+    def prepare(r):
+        r.put({"asset_id": asset_id, "asset_type": "plc", "location": {"factory": "F", "zone": "Z"}}, AS_OF)
+        r.conn.execute("UPDATE asset_row SET body_json = ? WHERE asset_id = ?",
+                       (json.dumps({"asset_id": asset_id, **F23_LEGACY[shape]}), asset_id))
+        r.conn.commit()
+    return prepare
+
+
+@pytest.mark.parametrize("shape", sorted(F23_LEGACY))
+def test_f23_a_stored_row_the_listing_cannot_read_is_listed_with_its_error(web, shape):
+    """이미 저장된 읽지 못하는 행 하나가 자산 목록 전체를 500 으로 만들지도, 목록에서 사라지지도 않는다 — 그 행은 `error` 에
+    이유를 달고 나온다(다른 행에는 그 키가 없다). 첫 화면도 뜬다. 고치기 전: 자산 목록 · 첫 화면이 500 이었다."""
+    c = web([FW48, FW49], prepare=_f23_legacy(shape))
+    r = c.get("/api/assets")
+    assert r.status_code == 200 and c.get("/api/context").status_code == 200, (r.status_code, r.text[:160])
+    rows = {x["asset_id"]: x for x in r.json()["items"]}
+    assert sorted(rows) == [FW48, FW49, "x-legacy"] and r.json()["total"] == 3
+    assert rows["x-legacy"].get("error") and (rows["x-legacy"]["zone"], rows["x-legacy"]["asset_type"]) == ("Z", "plc"), rows["x-legacy"]
+    assert [a for a in (FW48, FW49) if "error" in rows[a]] == []
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_f23_the_readers_refuse_to_answer_around_an_unreadable_row_and_name_it(web, reader):
+    """그 행을 빼고 답하면 그 장비는 행동 큐에서 조용히 사라진다 — 읽는 곳은 **어느 자산인지 말하는** 503 이다 (F12 의 결정과 같다).
+    고치기 전: 목록 단계에서 죽어 자산을 말하지 못했다(`'str' object has no attribute 'get'`)."""
+    c = web([FW48, FW49], prepare=_f23_legacy("components-is-a-string"))
+    r = _read(c, reader)
+    assert r.status_code == 503 and "x-legacy" in r.text and "고쳐 넣거나 지우면" in r.text, (r.status_code, r.text[:240])
+
+
+@pytest.mark.parametrize("fix", ["delete", "post"])
+def test_f23_control_deleting_or_fixing_the_unreadable_row_brings_everything_back(web, fix):
+    """대조군(F15 의 복구 길): 그 행을 지우거나 고쳐 넣으면 목록과 읽는 곳이 다시 답한다 — 고치기 전에도 그랬다."""
+    c = web([FW48, FW49], prepare=_f23_legacy("components-is-a-string"))
+    if c.get("/api/actions").status_code != 503:
+        pytest.fail("전제 깨짐: 읽지 못하는 행이 있는데 503 이 아닙니다")
+    w = c.delete("/api/assets/x-legacy") if fix == "delete" else c.post("/api/assets", json=_real_copy("x-legacy"))
+    assert w.status_code == 200, (w.status_code, w.text[:160])
+    rows = c.get("/api/assets").json()["items"]
+    assert [x for x in rows if "error" in x] == [] and len(rows) == (2 if fix == "delete" else 3)
+    assert [_read(c, reader).status_code for reader in READERS] == [200] * 4
+
+
+def test_f23_every_unreadable_row_is_named_at_once(web):
+    def prepare(r):
+        _f23_legacy("components-is-a-string", "x-legacy-a")(r)
+        _f23_legacy("identity-is-a-string", "x-legacy-b")(r)
+    r = web([FW48], prepare=prepare).get("/api/actions")
+    assert r.status_code == 503 and "x-legacy-a" in r.text and "x-legacy-b" in r.text and "2건" in r.text, r.text[:300]
+
+
+F23_PAGES = {
+    # 그 자산을 엔진으로 읽어야 하는 곳 — (주소, 저장소에 둘 행). 시점 비교는 목록이 읽는 행(network 가 숫자)도 본다.
+    "findings": ("/api/assets/x-legacy/findings", _f23_legacy("components-is-a-string")),
+    "mindmap": ("/api/assets/x-legacy/mindmap", _f23_legacy("components-is-a-string")),
+    "timeline-diff": ("/api/timeline/diff?before=2026-02-01", _f23_legacy("components-is-a-string")),
+    "timeline-diff-engine-only": ("/api/timeline/diff?before=2026-02-01", _stored_unreadable_row),
+}
+
+
+@pytest.mark.parametrize("page", sorted(F23_PAGES))
+def test_f23_pages_that_read_the_unreadable_asset_say_so_instead_of_a_500(web, page):
+    """그 자산을 엔진으로 읽어야 하는 화면(발견 · 마인드맵 · 시점 비교)도 이유 없는 500 이 아니라 자산을 말하는 503 이다."""
+    url, prepare = F23_PAGES[page]
+    who = FW49 if prepare is _stored_unreadable_row else "x-legacy"
+    r = web([FW48, FW49], prepare=prepare).get(url)
+    assert r.status_code == 503 and who in r.json()["detail"], (r.status_code, r.text[:200])
+
+
+def test_f23_control_the_raw_body_of_the_unreadable_row_can_still_be_fetched(web):
+    """대조군: 고치려면 무엇이 들어 있는지 봐야 한다 — 본문 조회는 고치기 전에도 그대로 답했다."""
+    got = web([FW48], prepare=_f23_legacy("components-is-a-string")).get("/api/assets/x-legacy")
+    assert got.status_code == 200 and got.json()["body"]["components"] == "oops", got.text[:160]
+
+
+def test_f23_purging_the_examples_leaves_the_unreadable_row_and_does_not_die(web):
+    """'예시 지우기' 는 읽지 못하는 행을 예시로 치지 않는다 — 지우지 않고(지울지는 사람이 본다) 죽지도 않는다. 고치기 전: 500."""
+    c = web([FW48], prepare=_f23_legacy("components-is-a-string"))
+    purge = c.post("/api/assets/purge-demo")
+    assert purge.status_code == 200 and (purge.json()["deleted"], purge.json()["remaining"]) == (1, 1), purge.text[:160]
+    assert [x["asset_id"] for x in c.get("/api/assets").json()["items"]] == ["x-legacy"]
+
+
+def test_f23_control_an_engine_level_unreadable_row_is_still_named_by_the_sweep(web):
+    """대조군(F15): 목록은 읽지만 엔진이 읽지 못하는 행(network 가 숫자)은 전수 계산이 자산을 말하며 멈춘다 — 그대로다."""
+    c = web([FW49, FW48], prepare=_stored_unreadable_row)
+    r = c.get("/api/actions")
+    assert c.get("/api/assets").status_code == 200 and r.status_code == 503 and FW49 in r.json()["detail"], r.text[:200]

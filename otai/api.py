@@ -249,6 +249,18 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             "exposures": [], "questions": [],
         }
 
+    def _unread_sentence(listing) -> Optional[str]:
+        """목록이 읽지 못한 행(`error` 칸 — ADR-052 F23)이 있으면 그 자산들을 말하는 한 문장. 없으면 None.
+
+        그 행을 빼고 계산하면 그 장비는 행동 큐에서 조용히 사라진다 — F12 의 결정과 같이 어느 자산인지 말하고
+        멈춘다. 잘려도 수와 할 일이 남도록 앞에 둔다(실패 문장은 300자에서 자른다)."""
+        unread = [str(r["asset_id"]) for r in listing if r.get("error")]
+        if not unread:
+            return None
+        return ("저장된 자산 %d건을 읽지 못합니다(이유는 /api/assets 의 error 칸) — %s%s"
+                % (len(unread), " · ".join(unread[:5]),
+                   " · 외 %d건" % (len(unread) - 5) if len(unread) > 5 else ""))
+
     def run_sweep(rec: Dict[str, Any]) -> None:
         import time as _t
         t0 = _t.perf_counter()
@@ -263,6 +275,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 return
             listing = repo.list()
             rec["total"] = len(listing)
+            unread = _unread_sentence(listing)
+            if unread:                      # 그 행을 빼고 답하지 않는다 — 고쳐 넣거나 지우면 다시 계산한다 (F15)
+                raise ValueError(unread)
             rows, pairs, skipped, evaluated, no_match = [], 0, 0, 0, 0
             exposures, questions = [], []
             rec["not_yet_published"] = len(advisories) - len(BASE_VIS)
@@ -450,8 +465,20 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 return a
         raise HTTPException(404, "권고문을 찾지 못했습니다: %s" % advisory_id)
 
+    def _stored_asset(asset_id: str):
+        """저장된 자산을 엔진이 읽는 모양으로. 없으면 None. 읽지 못하면 이유 없는 500 이 아니라 자산을 말하는 503 (ADR-052 F23)."""
+        try:
+            return repo.asset(asset_id)
+        except UnknownMethod:
+            raise                               # 위의 처리기가 자산과 값을 말하는 503 으로 바꾼다 (F12)
+        except Exception as exc:
+            # 검사가 생기기 전에 들어온, 엔진이 읽지 못하는 행 — 고쳐 넣거나 지우면 풀린다
+            raise HTTPException(
+                503, "저장된 자산 %s 을(를) 읽지 못했습니다 (%s: %s) — 그 자산을 고쳐 넣거나 지워 주세요"
+                     % (asset_id, type(exc).__name__, " ".join(str(exc).split())[:200]))
+
     def _asset(asset_id: str):
-        a = repo.asset(asset_id)
+        a = _stored_asset(asset_id)
         if a is None:
             raise HTTPException(404, "자산을 찾지 못했습니다: %s" % asset_id)
         return a
@@ -605,7 +632,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             raise HTTPException(400, "asset_id 가 필요합니다")
         try:
             repo.put(body, CTX["as_of"])
-        except ValueError as exc:                 # 모르는 method (ADR-052 F12)
+        except ValueError as exc:                 # 모르는 method (F12) · 엔진이나 목록이 읽지 못하는 본문 (ADR-052 F23)
             raise HTTPException(400, str(exc))
         store.log("import_applied", as_of=CTX["as_of"], actor="web",
                   subject=body["asset_id"], detail={"via": "POST /api/assets"})
@@ -646,7 +673,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         updated = apply_answer(asset, field, value, CTX["as_of"])
         cur = repo.body(asset_id) or {}
         merged = _asset_to_body(updated, cur)
-        repo.put(merged, CTX["as_of"])
+        try:
+            repo.put(merged, CTX["as_of"])
+        except ValueError as exc:                 # 저장소의 문이 본문을 거절했다 — 검사 전에 든 숫자 id 등 (ADR-052 F23)
+            raise HTTPException(400, str(exc))
         store.append_assertion(asset_id, field, str(value), as_of=CTX["as_of"],
                                source="web", method="manual")
         return {"body": merged, "level": completeness(merged)}
@@ -868,8 +898,12 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         """
         vis, kv = _at(as_of_v)
         out, fog = [], []
-        for row in repo.list():
-            a = repo.asset(row["asset_id"])
+        listing = repo.list()
+        unread = _unread_sentence(listing)
+        if unread:                          # 그 행을 빼고 비교하지 않는다 (ADR-052 F23)
+            raise HTTPException(503, unread + " — 고쳐 넣거나 지우면 다시 비교합니다")
+        for row in listing:
+            a = _stored_asset(row["asset_id"])
             if a is None:
                 continue
             for adv, ix, k in vis:
@@ -1343,7 +1377,19 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     @app.post("/api/assets/import")
     def import_csv(body: dict = Body(...)):
         """CSV 를 미리보기 하거나 적용한다 (FR-ASSET-003). 기본은 dry-run."""
-        text = body.get("csv") or ""
+        # `csv` 는 CSV 내용을 담은 글자여야 한다 — 글자가 아닌 값 · UTF-8 로 쓸 수 없는 글자(짝 없는 서러게이트)는
+        # 임시 파일에 쓰기 전에 이유를 말하며 거절한다 (ADR-052 F23). 그전에는 500 이었다. 없거나 null 이면 0행이다.
+        text = body.get("csv")
+        if text is None:
+            text = ""
+        if not isinstance(text, str):
+            kind = {bool: "참/거짓", int: "숫자", float: "숫자", list: "목록", dict: "객체"}.get(type(text), type(text).__name__)
+            raise HTTPException(400, "csv 는 CSV 내용을 담은 글자여야 합니다 (받은 것: %s)" % kind)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise HTTPException(400, "csv 의 %d번째 글자를 UTF-8 로 쓸 수 없습니다 (%s) — 짝이 맞지 않는 "
+                                     "서러게이트는 글자가 아닙니다" % (exc.start + 1, exc.reason))
         apply_it = bool(body.get("apply"))
         import tempfile
         # newline="" — 받은 글자를 그대로 쓴다. 기본값이면 Windows 에서 줄바꿈이 다시 바뀐다 (ADR-052 F8).

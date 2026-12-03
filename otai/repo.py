@@ -21,7 +21,7 @@ from typing import Dict, List, Optional
 
 from .safeio import InputError, bounded_json_load
 from .db import Conn, translate_ddl
-from .model import Asset, asset_from_dict, check_component_methods
+from .model import Asset, asset_from_dict
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS zone (
@@ -84,6 +84,43 @@ def _why(exc: Exception) -> str:
     return text if isinstance(exc, ValueError) else "%s: %s" % (type(exc).__name__, text)
 
 
+class BadAssetBody(InputError):
+    """자산 본문을 저장소에 들일 수 없다 — 엔진이나 목록이 읽지 못한다 (ADR-052 F23). `ValueError` 다."""
+
+
+def check_body(body) -> None:
+    """자산 본문을 **엔진과 목록이 읽는 코드로 읽어 본다.** 읽지 못하면 이유를 말하는 입력 오류(`InputError`).
+
+    저장소로 들어오는 문(`Repo.put`)과 `--seed` 폴더(`Repo.import_dirs`)가 이 함수 하나를 쓴다 — 규칙을 따로
+    적지 않고 실제로 읽는 코드(`asset_from_dict` · `Repo._row`)를 불러 본다 (ADR-052 F17 · F23). 그전에는
+    웹의 `POST /api/assets` 가 `{"asset_id": "x1", "components": "oops"}` 같은 본문을 200 으로 받았고, 그 한 행
+    때문에 자산 목록과 첫 화면이 500, 행동 큐가 503 이 됐다. `asset_id` 는 비어 있지 않은 글자여야 하고, 표의 열에
+    그대로 들어가는 `asset_type` · `location.factory` · `location.zone` 은 목록이나 객체가 아니어야 한다 — 그러면
+    저장하다가 500 이었다(숫자는 전처럼 받는다). 모르는 `method` 는 `UnknownMethod` 그대로 나간다 (F12).
+    """
+    if not isinstance(body, dict):
+        raise BadAssetBody("JSON 객체가 아닙니다 (%s)" % type(body).__name__)
+    aid = body.get("asset_id")
+    if not isinstance(aid, str) or not aid:
+        raise BadAssetBody("asset_id 는 비어 있지 않은 글자여야 합니다 (받은 것: %s)"
+                           % ("없음" if aid is None else json.dumps(aid, ensure_ascii=False)[:40]))
+    loc = body.get("location") or {}
+    if not isinstance(loc, dict):
+        raise BadAssetBody("location 이 객체가 아닙니다")
+    for name, value in (("asset_type", body.get("asset_type")), ("location.factory", loc.get("factory")),
+                        ("location.zone", loc.get("zone"))):
+        if isinstance(value, (list, dict)):    # 표의 열에 그대로 들어가는 값 — 목록 · 객체는 저장하다가 500 이었다
+            raise BadAssetBody("%s 에 목록이나 객체를 넣을 수 없습니다 (받은 것: %s)"
+                               % (name, json.dumps(value, ensure_ascii=False)[:40]))
+    try:
+        asset_from_dict(body)                 # 엔진이 읽는 모양 — 모르는 method(F12) 도 여기서 걸린다
+        Repo._row(body, aid, "", "")          # 목록 화면이 읽는 모양
+    except InputError:
+        raise
+    except Exception as exc:                  # 저장은 되지만 읽을 때마다 목록이 죽거나 전수 계산이 서는 본문
+        raise BadAssetBody("자산 %s 의 본문을 읽지 못합니다 (%s)" % (aid, _why(exc))) from exc
+
+
 def completeness(body: dict) -> str:
     """이 자산이 어느 단계까지 채워졌는가 (표 8)."""
     for name, test in LEVELS:
@@ -125,8 +162,9 @@ class Repo:
     # ---- 쓰기 -------------------------------------------------------------
     def put(self, body: dict, as_of: str) -> str:
         # 저장소로 들어오는 문은 여기 하나다 (웹 POST · --seed · 프로젝트 파일 · 자산대장).
-        # 모르는 method 는 들이지 않는다 — 들어온 뒤에는 읽을 때마다 전수 계산이 멈춘다 (ADR-052 F12).
-        check_component_methods(body)
+        # 엔진이나 목록이 읽지 못하는 본문 · 모르는 method 는 들이지 않는다 — 들어온 뒤에는 읽을 때마다
+        # 목록이 죽거나 전수 계산이 멈춘다 (ADR-052 F12 · F23).
+        check_body(body)
         aid = body["asset_id"]
         loc = body.get("location") or {}
         # 자산 행 · 구역 행 · 변경 횟수는 한 묶음이다 — 다른 연결은 셋을 함께 보거나 하나도 보지 못한다.
@@ -197,19 +235,7 @@ class Repo:
             for p in sorted(directory.glob("*.json")):
                 try:
                     body = bounded_json_load(p)
-                    if not isinstance(body, dict):
-                        raise ValueError("JSON 객체가 아닙니다 (%s)" % type(body).__name__)
-                    if not isinstance(body.get("asset_id"), str) or not body["asset_id"]:
-                        raise ValueError("asset_id 가 없습니다")
-                    if not isinstance(body.get("location") or {}, dict):
-                        raise ValueError("location 이 객체가 아닙니다")
-                    try:
-                        asset_from_dict(body)         # 모르는 method(F12) 도 여기서 걸린다
-                        self._row(body, body["asset_id"], "", "")     # 목록 화면이 읽는 모양
-                    except ValueError:
-                        raise
-                    except Exception as exc:          # 저장은 되지만 읽을 때마다 전수 계산을 세우는 본문
-                        raise ValueError("자산 %s 의 본문을 읽지 못합니다 (%s)" % (body["asset_id"], _why(exc)))
+                    check_body(body)                  # 저장소의 문(put)과 같은 검사다 (ADR-052 F23)
                 except Exception as exc:
                     problems.append("%s: %s" % (p.name, _why(exc)))
                     continue
@@ -269,17 +295,36 @@ class Repo:
             args += ["%" + q + "%", "%" + q + "%"]
         out = []
         for r in self.conn.query(sql + " ORDER BY asset_id", args):
-            b = json.loads(r["body_json"])
-            row = self._row(b, r["asset_id"], r["asset_type"], r["updated_as_of"],
-                            factory=r["factory"], zone=r["zone_id"])
+            try:
+                b = json.loads(r["body_json"])
+                row = self._row(b, r["asset_id"], r["asset_type"], r["updated_as_of"],
+                                factory=r["factory"], zone=r["zone_id"])
+            except Exception as exc:
+                # 검사(ADR-052 F23)가 생기기 전에 들어온, 목록이 읽지 못하는 행. 이 한 행 때문에 목록 전체가
+                # 죽지도, 그 행이 목록에서 사라지지도 않는다 — 표의 열만으로 한 줄을 만들고 `error` 에 이유를
+                # 단다. **읽을 수 있는 행에는 `error` 키가 없다.** 전수 계산 · 시점 비교는 이 키를 보고 멈춘다.
+                row = self._unread_row(r, _why(exc))
             if level and row["level"] != level:
                 continue
             out.append(row)
         return out
 
     @staticmethod
+    def _unread_row(r, why: str) -> dict:
+        """목록이 읽지 못한 행의 한 줄 — 표의 열(id · 종류 · 공장 · 구역 · 갱신 시점)과 이유만 있다 (ADR-052 F23)."""
+        return {
+            "asset_id": r["asset_id"], "asset_type": r["asset_type"],
+            "factory": r["factory"], "zone": r["zone_id"],
+            "level": "L0",                    # 읽지 못했으므로 채워진 것을 말할 수 없다
+            "vendor": None, "model": None, "firmware": None, "lifecycle": None, "safety": None,
+            "updated_as_of": r["updated_as_of"],
+            "synthetic": False,               # 예시인지 모른다 — '예시 지우기' 가 지우지 않는다(지울지는 사람이 본다)
+            "error": "저장된 본문을 읽지 못합니다 (%s) — 고쳐 넣거나 지워 주세요" % why,
+        }
+
+    @staticmethod
     def _row(b: dict, asset_id, asset_type, updated_as_of, *, factory=None, zone=None) -> dict:
-        """자산 본문 → 목록 한 줄. `import_dir` 가 넣기 전에 같은 코드로 읽어 본다 (ADR-052 F17)."""
+        """자산 본문 → 목록 한 줄. `check_body` 가 넣기 전에 같은 코드로 읽어 본다 (ADR-052 F17 · F23)."""
         ident = b.get("identity") or {}
         return {
             "asset_id": asset_id,
