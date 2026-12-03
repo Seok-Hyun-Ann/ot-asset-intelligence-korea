@@ -2410,3 +2410,100 @@ def test_f16_control_the_cli_import_keeps_the_file_name_in_evidence_ids(sandbox)
         pytest.fail(f"전제 깨짐: import 실행 실패 {r.rc} {r.err}")
     bodies = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in (sandbox / "out/f16").glob("*.json")}
     assert _evidence_ids(bodies) == [f"ev-assets-sample-line{n}" for n in (2, 3, 6)]
+
+
+# ── F17 · --seed 폴더(Repo.import_dir)는 읽지 못하는 파일이 하나라도 있으면 파일과 이유를 말하고 멈춘다 (ADR-052)
+SEED_BAD = {
+    "broken.json": "{",                                                  # 깨진 JSON
+    "list.json": "[1, 2]",                                               # 객체가 아닌 JSON
+    "noid.json": '{"asset_type": "plc"}',                                # 자산 본문이 아니다 — asset_id 가 없다
+    "unreadable.json": '{"asset_id": "t-unreadable", "network": 3}',     # 저장은 되지만 엔진이 읽지 못한다
+}
+
+
+def _seed_dir(tmp_path: Path, *bad) -> Path:
+    """멀쩡한 자산 둘(fw48 · fw49) 사이에 읽지 못할 파일을 끼운 --seed 폴더."""
+    d = tmp_path / "seed"
+    d.mkdir()
+    for a in (FW48, FW49):
+        (d / f"{a}.json").write_text(json.dumps(support.load_body(asset_path(a)), ensure_ascii=False), encoding="utf-8")
+    for name in bad:
+        (d / name).write_text(SEED_BAD[name], encoding="utf-8")
+    return d
+
+
+@pytest.mark.parametrize("bad", list(SEED_BAD))
+def test_f17_seed_stops_on_a_file_it_cannot_read_and_stores_nothing(tmp_path, bad):
+    """한 줄로 파일과 이유를 말하며 멈춘다. 멀쩡한 파일도 넣지 않는다 — 반만 든 저장소로 서버가 뜨지 않게."""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        msg = _rejection(r.import_dir, _seed_dir(tmp_path, bad), AS_OF)
+        assert bad in msg and "\n" not in msg, msg
+        assert r.count() == 0, f"멈췄는데 {r.count()}대가 들어갔습니다"
+    finally:
+        r.close()
+
+
+def test_f17_seed_names_every_file_it_cannot_read_at_once(tmp_path):
+    """하나 고치고 다시 돌리고 또 하나 — 를 시키지 않는다. 읽지 못한 파일을 전부 이유와 함께 말한다."""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        msg = _rejection(r.import_dir, _seed_dir(tmp_path, *SEED_BAD), AS_OF)
+        assert [name for name in SEED_BAD if name not in msg] == [] and "4개" in msg, msg
+        assert "asset_id" in msg and "JSON" in msg and "t-unreadable" in msg and "\n" not in msg, msg
+    finally:
+        r.close()
+
+
+def test_f17_control_a_clean_seed_folder_loads_every_file(sandbox, tmp_path):
+    """대조군: 커밋된 예시 폴더와 `import --apply` 가 쓴 폴더는 전부 들어간다. *.json 이 아닌 파일은 원래 보지 않는다."""
+    from otai.repo import Repo
+    made = run_cli("import", "--csv", support.CSV_SAMPLE, "--out", "out/f17", "--as-of", AS_OF, "--apply")
+    if made.rc != 0:
+        pytest.fail(f"전제 깨짐: import 실행 실패 {made.rc} {made.err}")
+    (sandbox / "fixtures/assets/README.txt").write_text("자산이 아니다", encoding="utf-8")
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        assert (r.import_dir(sandbox / "fixtures/assets", AS_OF), r.import_dir(sandbox / "out/f17", AS_OF)) == (12, 3)
+        assert r.count() == 15
+    finally:
+        r.close()
+
+
+def _web_seed(sandbox: Path, tmp_path: Path, monkeypatch, seed: Path):
+    """`otai web --seed` 를 실제 명령으로 돌린다 (서버는 띄우지 않는다). (결과, 서버를 띄우려 한 횟수)."""
+    pytest.importorskip("fastapi")
+    uvicorn = pytest.importorskip("uvicorn")
+    from otai import api
+    monkeypatch.setattr(api, "ROOT", sandbox)
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: started.append(1))
+    try:
+        return run_cli("web", "--advisory", A1, "--db", tmp_path / "w.db", "--topology", TOPOLOGY, "--kev", KEV,
+                       "--seed", seed, "--as-of", AS_OF, "--no-open"), started
+    finally:
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()
+                api.CTX[key] = None
+
+
+def test_f17_web_seed_stops_before_the_server_starts(sandbox, tmp_path, monkeypatch):
+    """`web --seed` 가 읽지 못한 파일을 만나면 서버를 띄우지 않는다. 지금 모양은 F12 의 모르는 method 와 같다 —
+    명령 밖으로 나가는 ValueError 한 줄이다(명령줄의 오류 모양을 맞추는 것은 O9)."""
+    started = []
+
+    def run():
+        started.extend(_web_seed(sandbox, tmp_path, monkeypatch, _seed_dir(tmp_path, "broken.json"))[1])
+
+    msg = _rejection(run)
+    assert "broken.json" in msg and "\n" not in msg and started == [], (msg, started)
+
+
+def test_f17_control_web_seed_says_how_many_it_loaded(sandbox, tmp_path, monkeypatch):
+    """대조군: 멀쩡한 폴더는 그대로 불러오고 몇 건인지 말한다."""
+    r, started = _web_seed(sandbox, tmp_path, monkeypatch, sandbox / "fixtures/assets")
+    assert r.rc == 0 and "자산 12건" in r.out and started == [1], (r.rc, r.out, r.err)
