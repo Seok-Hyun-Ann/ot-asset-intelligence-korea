@@ -182,7 +182,8 @@ class BoundedBody:
 
 
 def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
-              topology: Optional[Path], kev_path: Optional[Path]) -> FastAPI:
+              topology: Optional[Path], kev_path: Optional[Path],
+              policy_dir: Optional[Path] = None) -> FastAPI:
     db = str(db)
     repo = Repo(db)
     store = Store(audit_dsn(db))
@@ -195,7 +196,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     bundle = find_bundle()
     attack = load_attack(bundle) if bundle else None
 
-    policy_dir = ROOT / "data"
+    # 승인된 정책을 읽는 자리. `otai web` 은 다른 명령과 같은 자리(`--data`, 안 주면 ./data)를 넘긴다
+    # (ADR-052 F14c). 넘기지 않고 이 함수를 직접 부르면 예전처럼 `ROOT/data` 다. 절대 경로로 굳혀 둔다 —
+    # 요청마다 다시 읽는 자리(F15)가 프로세스의 현재 폴더를 따라 옮겨 가지 않는다.
+    policy_dir = Path(policy_dir).resolve() if policy_dir is not None else ROOT / "data"
     CTX.update(repo=repo, store=store, advisories=advisories, kev=kev, topo=topo,
                attack=attack, as_of=as_of, policy=active_policy(policy_dir))
 

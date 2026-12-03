@@ -231,6 +231,18 @@ def _cmd_render(args) -> int:
     return 0
 
 
+def _data_dir(args) -> Path:
+    """승인된 정책이 놓이는 자리 — `--data`, 안 주면 **명령을 돌린 폴더의 `./data`**.
+
+    정책을 읽는 명령(판정 명령 전부 · `policy show` · `preview` · `web`)과 쓰는 명령(`policy approve` ·
+    `rollback`)이 전부 이 함수 하나로 자리를 정한다 (ADR-052 F14c). 그전에는 `policy show` · `preview` 가
+    `--data` 없이는 `./data` 를 보지 않았고, `web` 은 패키지가 놓인 폴더의 `data` 를 봤고, `--data` 없는
+    `approve` · `rollback` 은 예외로 죽었다 — 승인한 정책이 띄워 둔 웹에 닿지 않을 수 있었다.
+    """
+    data = getattr(args, "data", None)
+    return Path(data) if data else Path("data")
+
+
 def _policy(args):
     """승인된 정책을 읽는다. **CLI 와 웹이 같은 정책을 봐야 한다.**
 
@@ -241,12 +253,8 @@ def _policy(args):
     """
     # 판정하는 명령은 전부 같은 `--data` 를 받는다 (queue · report · decide · controls · paths ·
     # render · ask). 하나라도 빠지면 그 명령만 ./data 의 정책으로 판정한다 (ADR-052 F14b).
-    data = getattr(args, "data", None)
     try:
-        if data:
-            return active_policy(Path(data))
-        default = Path("data")
-        return active_policy(default) if default.exists() else DEFAULT_POLICY
+        return active_policy(_data_dir(args))       # 승인된 것이 없으면 기본 정책이다
     except ValueError as exc:
         # 안전 하한을 어기는 정책으로는 판정하지 않는다 — 기본값으로 몰래 바꾸지도 않는다
         raise SystemExit(str(exc))
@@ -1217,7 +1225,7 @@ def _cmd_policy(args) -> int:
     # `rollback` 까지 막으면 빠져나올 길이 `current` 파일을 손으로 고치는 것뿐이다.
     if args.action == "show":
         try:
-            pol = active_policy(args.data) if args.data else DEFAULT_POLICY
+            pol = active_policy(_data_dir(args))
         except ValueError as exc:
             sys.stderr.write("%s\n" % exc)
             return 2
@@ -1229,14 +1237,14 @@ def _cmd_policy(args) -> int:
 
     if args.action == "rollback":
         # 돌아갈 정책을 **먼저 읽어 검사한다.** 어기는 정책으로는 되돌리지 않는다.
-        target = Path(args.data) / "policy" / str(args.to) / "policy.json"
+        target = _data_dir(args) / "policy" / str(args.to) / "policy.json"
         if target.exists():
             try:
                 load_policy(target)
             except ValueError as exc:
                 sys.stderr.write("정책을 받아들이지 않습니다: %s — 되돌리지 않았습니다\n" % exc)
                 return 2
-        ok = policy_rollback(args.data, args.to)
+        ok = policy_rollback(_data_dir(args), args.to)
         _audit(args, "policy_rolled_back", subject=args.to, detail={"ok": ok})
         sys.stdout.write("%s: %s\n" % ("롤백" if ok else "실패", args.to))
         return 0 if ok else 1
@@ -1249,7 +1257,7 @@ def _cmd_policy(args) -> int:
 
     if args.action == "preview":
         try:
-            current = active_policy(args.data) if args.data else DEFAULT_POLICY
+            current = active_policy(_data_dir(args))
         except ValueError as exc:
             sys.stderr.write("%s\n" % exc)
             return 2
@@ -1262,7 +1270,7 @@ def _cmd_policy(args) -> int:
         return 0
 
     if args.action == "approve":
-        version = policy_approve(candidate, args.data)
+        version = policy_approve(candidate, _data_dir(args))
         _audit(args, "policy_approved", subject=version,
                detail={"approved_by": candidate.approved_by})
         sys.stdout.write("승인: %s\n" % version)
@@ -1332,9 +1340,12 @@ def _cmd_web(args) -> int:
                          % (n, ", ".join(str(d) for d in args.seed)))
         sys.stdout.flush()
 
+    # 웹도 다른 명령과 같은 자리의 승인된 정책을 읽는다 — --data, 안 주면 ./data (ADR-052 F14c).
+    # 시작할 때의 절대 경로로 굳힌다: 띄워 둔 채 승인한 정책을 요청마다 **이 폴더에서** 다시 읽는다 (F15).
+    policy_dir = _data_dir(args).resolve()
     try:
         app = build_app(db=args.db, advisory_paths=advs, as_of=args.as_of,
-                        topology=args.topology, kev_path=args.kev)
+                        topology=args.topology, kev_path=args.kev, policy_dir=policy_dir)
     except ValueError as exc:
         # 승인된 정책이 안전 하한을 어긴다 — 판정 명령과 같은 한 줄로 멈춘다 (ADR-052 F3)
         raise SystemExit(str(exc))
@@ -1342,6 +1353,7 @@ def _cmd_web(args) -> int:
     url = "http://127.0.0.1:%d/" % args.port
     sys.stdout.write("웹앱: %s   (API 문서 %sapi/docs)\n" % (url, url))
     sys.stdout.write("  저장소 %s\n" % args.db)
+    sys.stdout.write("  정책 %s\n" % policy_dir)
     if not ui_built():                            # 라우팅과 같은 기준 — 폴더가 아니라 index.html
         sys.stdout.write("  web/dist/index.html 이 없어 UMD 판으로 뜹니다."
                          "  빌드:  cd frontend && npm run build\n")
@@ -1612,7 +1624,9 @@ def build_parser() -> argparse.ArgumentParser:
     po.add_argument("--store", type=Path, default=None, help="감사 로그 SQLite")
     po.add_argument("action", choices=["show", "preview", "approve", "rollback"])
     po.add_argument("--candidate", type=Path, default=None, help="후보 정책 JSON")
-    po.add_argument("--data", type=Path, default=None, help="정책 저장 디렉터리")
+    po.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). show · preview 는 여기서 읽고 approve · rollback 은 "
+                         "여기에 쓴다 — 판정 명령 · web 의 --data 와 같은 자리다")
     po.add_argument("--to", default=None, help="롤백 대상 정책 id")
     po.add_argument("--assets", nargs="+", type=Path, default=[])
     po.add_argument("--advisory", nargs="+", type=Path, default=[])
@@ -1655,6 +1669,9 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--seed", type=Path, nargs="+", default=None,
                    help="이 디렉터리들의 자산 JSON 을 처음에 불러온다")
     w.add_argument("--no-open", action="store_true")
+    w.add_argument("--data", type=Path, default=None,
+                   help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다 — 띄워 둔 채 "
+                        "`otai policy approve` · `rollback` 한 정책도 이 폴더에서 다시 읽는다")
     w.set_defaults(func=_cmd_web)
     return p
 

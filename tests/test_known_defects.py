@@ -518,7 +518,7 @@ def test_f3_show_says_one_line_for_a_lowering_current_policy(sandbox):
 
 
 def test_f3_web_stops_with_one_line_for_a_lowering_current_policy(sandbox, tmp_path, monkeypatch):
-    """웹앱은 시작할 때 승인된 정책을 읽는다 (api.ROOT/data). 어기는 정책이면 traceback 이 아니라 한 줄로 멈춘다."""
+    """웹앱은 시작할 때 승인된 정책을 읽는다 (`web` 명령은 --data, 안 주면 ./data — F14c). 어기는 정책이면 traceback 이 아니라 한 줄로 멈춘다."""
     pytest.importorskip("fastapi")
     uvicorn = pytest.importorskip("uvicorn")
     from otai import api
@@ -3402,3 +3402,174 @@ def test_o10_the_spec_row_points_to_the_vocabulary_in_force():
     assert "ADR-052 F12" in row and "ADR-042" in row
     assert [m for m in KNOWN_METHODS if "`%s`" % m not in row] == []
     assert "빈칸" in row and "거부" in row
+
+
+# ── F14c · web 과 policy show · preview 가 승인된 정책을 다른 자리에서 찾는다 — 승인한 정책이 띄워 둔 웹에 닿지 않는다
+def _f14c_show(*extra):
+    """`policy show` 가 말하는 신선도. 실패하면 (종료 코드, 마지막 줄)."""
+    r = run_cli("policy", "show", *extra)
+    m = re.search(r'"freshness_days": (\d+)', r.out)
+    return int(m.group(1)) if r.rc == 0 and m else (r.rc, r.err.strip().splitlines()[-1:])
+
+
+def _f14c_preview(*extra):
+    """`policy preview`(후보 = 기본 정책)가 말하는 변경 건수 — 지금 정책이 기본 정책이면 0건이다."""
+    r = run_cli("policy", "preview", "--assets", "fixtures/assets", "--advisory", A1, "--as-of", AS_OF, *extra)
+    m = re.search(r"검사 (\d+)건 · 변경 (\d+)건", r.out)
+    return int(m.group(2)) if r.rc == 0 and m else (r.rc, r.err.strip().splitlines()[-1:])
+
+
+@pytest.fixture
+def f14c_web(sandbox, tmp_path, monkeypatch):
+    """`otai web` 을 실제 명령으로 돌려 만들어진 앱을 받는다 (서버는 띄우지 않는다). api.ROOT 는 **다른 폴더**다 —
+    패키지가 놓인 자리와 명령을 돌린 자리가 다른 경우다. run(*더 줄 인자) → (결과, TestClient 또는 None)."""
+    pytest.importorskip("httpx")
+    uvicorn = pytest.importorskip("uvicorn")
+    from fastapi.testclient import TestClient
+    from otai import api
+    (tmp_path / "package-home").mkdir()
+    monkeypatch.setattr(api, "ROOT", tmp_path / "package-home")
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    apps = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **k: apps.append(app))
+    seed = tmp_path / "f14c-seed"
+    seed.mkdir()
+    (seed / f"{FW49}.json").write_text(json.dumps(support.load_body(asset_path(FW49)), ensure_ascii=False), encoding="utf-8")
+
+    def run(*extra):
+        r = run_cli("web", "--advisory", A1, "--db", tmp_path / "w.db", "--topology", TOPOLOGY, "--kev", KEV,
+                    "--seed", seed, "--as-of", AS_OF, "--no-open", *extra)
+        return r, (TestClient(apps[0], raise_server_exceptions=False) if apps else None)
+
+    yield run
+    for t in _sweep_threads():
+        t.join(20)
+    for key in ("repo", "store"):
+        if api.CTX.get(key) is not None:
+            api.CTX[key].close()
+            api.CTX[key] = None
+
+
+def _f14c_web_says(c) -> object:
+    """띄운 웹이 fw49 를 무엇이라고 하나 — 신선도 10일 정책이 닿았으면 stale 이다."""
+    if c is None:
+        return "웹앱이 만들어지지 않았습니다"
+    r = c.get("/api/actions")
+    if r.status_code != 200:
+        return r.status_code, r.text[:160]
+    return [i["status"] for i in r.json()["items"] if i["asset_id"] == FW49]
+
+
+def test_f14c_policy_show_reads_dot_data_without_the_flag(sandbox):
+    """판정 명령은 --data 를 안 주면 ./data 의 승인된 정책을 쓴다. show 가 다른 것을 보여 주면 '지금 정책' 을 잘못 안다."""
+    _approve(sandbox, "data", freshness_days=SHORT)
+    assert (_f14c_show(), _decide_status()) == (SHORT, (0, "stale"))
+
+
+def test_f14c_policy_preview_compares_against_dot_data_without_the_flag(sandbox):
+    """미리보기의 '지금' 은 판정 명령이 실제로 쓰는 정책이어야 한다 — 기본 정책과 견주면 일어나지 않을 변화를 말한다."""
+    _approve(sandbox, "data", freshness_days=SHORT)
+    seen = (_f14c_preview(), _f14c_preview("--data", "data"))
+    assert seen[0] == seen[1] and seen[1] not in (0, None), seen
+
+
+def test_f14c_control_show_and_preview_read_the_folder_given_with_data(sandbox):
+    """대조군: --data 를 주면 원래 그 폴더를 읽었다."""
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    assert _f14c_show("--data", "pol") == SHORT and _f14c_preview("--data", "pol") > 0
+
+
+def test_f14c_control_show_and_preview_ignore_a_policy_in_another_folder(sandbox):
+    """대조군: 다른 폴더(pol)의 정책은 --data 를 주지 않으면 닿지 않는다 — 판정 명령과 같다 (F14b 의 대조군)."""
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    assert (_f14c_show(), _f14c_preview(), _decide_status()) == (365, 0, (0, "not_affected_confirmed"))
+
+
+@pytest.mark.parametrize("action", ["approve", "rollback"])
+def test_f14c_approve_and_rollback_write_to_dot_data_without_the_flag(sandbox, action):
+    """승인 · 되돌리기도 같은 기본 자리(./data)에 쓴다 — --data 없이 승인한 정책을 --data 없는 판정이 읽는다.
+    고치기 전: --data 를 안 주면 TypeError 추적 출력으로 죽었다."""
+    (sandbox / "ten.json").write_text(json.dumps({"freshness_days": SHORT}), encoding="utf-8")
+    (sandbox / "five.json").write_text(json.dumps({"freshness_days": 5}), encoding="utf-8")
+    try:
+        r = run_cli("policy", "approve", "--candidate", "ten.json")
+        if action == "rollback":
+            first = (sandbox / "data/policy/current").read_text(encoding="utf-8").strip()
+            run_cli("policy", "approve", "--candidate", "five.json")
+            r = run_cli("policy", "rollback", "--to", first)
+    except TypeError as exc:
+        raise AssertionError(f"--data 없는 policy {action} 가 예외로 죽었습니다: {exc}") from exc
+    assert (r.rc, _f14c_show(), _decide_status()) == (0, SHORT, (0, "stale")), (r.rc, r.out, r.err)
+
+
+def test_f14c_web_reads_dot_data_without_the_flag(sandbox, f14c_web):
+    """`web` 도 안 주면 명령을 돌린 폴더의 ./data 다 — 패키지가 놓인 폴더(api.ROOT/data)가 아니다."""
+    _approve(sandbox, "data", freshness_days=SHORT)
+    r, c = f14c_web()
+    assert (r.rc, _f14c_web_says(c)) == (0, ["stale"]), r.err[-200:]
+
+
+def test_f14c_web_reads_the_folder_given_with_data(sandbox, f14c_web):
+    """`web --data pol` — 다른 판정 명령과 같은 인자다. 고치기 전: argparse 가 거부했다(종료 코드 2)."""
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    r, c = f14c_web("--data", "pol")
+    assert (r.rc, _f14c_web_says(c)) == (0, ["stale"]), r.err[-200:]
+
+
+def test_f14c_control_web_ignores_a_policy_in_another_folder(sandbox, f14c_web):
+    """대조군: 다른 폴더(pol)의 정책은 --data 를 주지 않은 웹에 닿지 않는다."""
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    r, c = f14c_web()
+    assert (r.rc, _f14c_web_says(c)) == (0, ["not_affected_confirmed"]), r.err[-200:]
+
+
+@pytest.mark.parametrize("flag", [(), ("--data", "pol")], ids=["dot-data", "data-pol"])
+def test_f14c_a_policy_approved_from_the_command_line_reaches_the_running_web(sandbox, f14c_web, flag):
+    """보고된 증상: 웹을 띄워 둔 채 같은 폴더에서 같은 인자로 `policy approve` 한 정책이 다음 요청부터 닿는다 —
+    F15 가 지켜보는 자리가 승인이 쓰는 자리다. 고치기 전: 웹은 api.ROOT/data 만 봤다."""
+    r, c = f14c_web(*flag)
+    before = _f14c_web_says(c)
+    (sandbox / "ten.json").write_text(json.dumps({"freshness_days": SHORT}), encoding="utf-8")
+    try:
+        a = run_cli("policy", "approve", "--candidate", "ten.json", *flag)
+    except TypeError as exc:
+        raise AssertionError(f"policy approve 가 예외로 죽었습니다: {exc}") from exc
+    assert (r.rc, a.rc, before) == (0, 0, ["not_affected_confirmed"]), (r.rc, a.rc, before)
+    assert _f14c_web_says(c) == ["stale"]
+
+
+def test_f14c_the_running_web_keeps_watching_the_folder_it_started_with(sandbox, tmp_path, f14c_web, monkeypatch):
+    """웹은 시작할 때의 폴더를 끝까지 본다 — 프로세스의 현재 폴더가 바뀌어도 다른 ./data 로 옮겨 가지 않는다."""
+    r, c = f14c_web()
+    before = _f14c_web_says(c)
+    (tmp_path / "other-cwd").mkdir()
+    monkeypatch.chdir(tmp_path / "other-cwd")
+    (tmp_path / "other-cwd" / "ten.json").write_text(json.dumps({"freshness_days": SHORT}), encoding="utf-8")
+    a = run_cli("policy", "approve", "--candidate", "ten.json", "--data", sandbox / "data")
+    assert (r.rc, a.rc, before) == (0, 0, ["not_affected_confirmed"]), (r.rc, a.rc, before)
+    assert _f14c_web_says(c) == ["stale"]
+
+
+def test_f14c_web_says_which_policy_folder_it_reads(sandbox, f14c_web):
+    """시작할 때 승인된 정책을 읽는 자리를 한 줄로 말한다 — `저장소 …` 줄 옆에."""
+    r, _c = f14c_web("--data", "pol")
+    assert r.rc == 0 and re.search(r"^  정책 .*pol$", r.out, re.M), (r.rc, r.out)
+
+
+def test_f14c_web_data_flag_has_the_same_default_and_type_as_queue():
+    queue = _parse("queue", "--assets", "a", "--advisory", "b", "--as-of", AS_OF, "--data", "pol")
+    given, absent = _parse("web", "--as-of", AS_OF, "--data", "pol"), _parse("web", "--as-of", AS_OF)
+    assert given != 2, "--data 를 받지 않습니다"
+    assert (given.data, absent.data) == (queue.data, None) == (Path("pol"), None)
+
+
+def test_f14c_every_command_that_reads_or_writes_the_policy_uses_one_default():
+    """소스 검사: cli.py 에서 승인된 정책을 읽거나 쓰는 호출(active_policy · approve · rollback)은 전부 자리를
+    `_data_dir(args)` 로 정한다 — 한 곳만 args.data 를 직접 보면 그 명령만 다른 자리를 본다. (웹은 위의 행동 테스트가 본다.)"""
+    tree = ast.parse((REPO / "otai" / "cli.py").read_text(encoding="utf-8"))
+    names = {"active_policy", "policy_approve", "policy_rollback"}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) in names]
+    odd = sorted((n.func.id, n.lineno) for n in calls
+                 if not any(isinstance(v, ast.Call) and getattr(v.func, "id", None) == "_data_dir"
+                            for a in n.args for v in ast.walk(a)))
+    assert len(calls) >= 5 and odd == [], odd
