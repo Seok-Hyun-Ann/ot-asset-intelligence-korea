@@ -389,9 +389,11 @@ def search_note(paths: Sequence[AttackPath]) -> Optional[str]:
         far = [(e, h) for e, h in paths.unlisted if h > paths.max_hops]
         near = [e for e, h in paths.unlisted if h <= paths.max_hops]
         if far:
+            # 그 길이 열거되는 길인지는 여기서 모른다 — '올리면 찾는다' 고 약속하지 않는다 (ADR-052 O11)
             notes.append("진입점 %s 에서는 %d홉 안에 경로가 없지만 **더 긴 길이 있습니다** (가장 짧은 것 %d홉) — "
-                         "경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 올리면 더 긴 경로까지 찾습니다"
-                         % (", ".join(e for e, _ in far), paths.max_hops, min(h for _, h in far)))
+                         "경로가 없다는 뜻이 아닙니다. 이 목록은 정책의 max_hops(%d홉)까지만 봅니다"
+                         % (", ".join(e for e, _ in far), paths.max_hops, min(h for _, h in far),
+                            paths.max_hops))
         if near:
             notes.append("진입점 %s 에서는 같은 연결을 두 번 지나야 닿습니다 — 그런 길은 경로 목록에 싣지 않습니다"
                          % ", ".join(near))
@@ -434,6 +436,29 @@ CAUSE_NO_PATH = "no_path"
 
 #: 탐색이 끊겨서 '모름' 인 까닭들 — 받는 쪽은 이것을 '일부 구간이 추론' 으로 읽으면 안 된다
 CAUSES_NOT_SEARCHED = (CAUSE_BEYOND_HOPS, CAUSE_UNLISTED, CAUSE_SEARCH_CUT)
+
+#: 도달성이 '모름' 인 까닭을 **현업자의 말**로 (노출 찾기 · controls 가 쓴다, ADR-052 O11).
+#: 까닭마다 문장이 다르다 — 전부 "일부 구간이 추론" 이라고 하면, 추론 구간이 하나도 없는 망에서
+#: 사람은 없는 추론 구간을 찾으러 간다.
+_WHY_UNKNOWN = {
+    CAUSE_UNCONFIRMED: "일부 구간이 추론이라 확정할 수 없습니다",
+    CAUSE_NO_CAPABILITY: "닿는 길은 있으나 그 길로 제어 쓰기를 할 수 있다는 근거가 없습니다",
+    CAUSE_NO_ENTRY_POINT: "망 구성도에 진입점이 적혀 있지 않습니다 — 닿지 않는다고 단정하지 않습니다",
+    CAUSE_EDGES_INCOMPLETE: "망 구성도의 연결 목록이 전부가 아닙니다 — 닿는 길을 보지 못했을 뿐입니다",
+    CAUSE_BEYOND_HOPS: "%(hops)d홉 안에서는 닿는 길을 찾지 못했지만 탐색이 거기서 끊겼습니다 — "
+                       "더 긴 길이 있어 닿지 않는다고 단정하지 않습니다",
+    CAUSE_UNLISTED: "같은 연결을 두 번 지나야 닿는 길이 있습니다 — 경로 목록에는 싣지 않는 길이지만 "
+                    "닿지 않는다고 단정하지 않습니다",
+    CAUSE_SEARCH_CUT: "경로 탐색을 끝까지 하지 못했습니다 — 닿지 않는다고 단정하지 않습니다",
+    CAUSE_NOT_IN_TOPOLOGY: "이 장비가 망 구성도에 없습니다 — 닿지 않는다고 단정하지 않습니다",
+    CAUSE_NO_TOPOLOGY: "망 구성도가 없습니다",
+}
+
+
+def why_unknown(r: "Reachability") -> str:
+    """'모름' 인 도달성의 까닭 한 문장(마침표 없음). 모르는 까닭 값이면 판정 이유를 그대로 돌려준다."""
+    text = _WHY_UNKNOWN.get(r.cause)
+    return text % {"hops": r.max_hops} if text else r.reason
 
 
 def evaluate_reachability(
@@ -581,13 +606,13 @@ def evaluate_reachability(
                     "경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 %d 이상으로 올리면 그 경로를 "
                     "따라가 확인합니다" % (max_hops, shortest, shortest),
                     cause=CAUSE_BEYOND_HOPS, **cut)
+            # 올려도 열거되지 않는 길이다. '올리면 풀린다' 고 약속하지 않는다 (ADR-052 O11).
             return Reachability(
                 Tri.UNKNOWN, (), (), (),
-                "%d홉 안에는 경로가 없지만 **더 긴 길이 있습니다** (가장 짧은 것 %d홉 · 같은 연결을 "
-                "두 번 지나는 길) — 경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 올리면 더 긴 "
-                "경로까지 찾지만, 같은 연결을 두 번 지나는 길은 경로 목록에 싣지 않습니다"
-                % (max_hops, shortest),
-                cause=CAUSE_BEYOND_HOPS, **cut)
+                "같은 연결을 두 번 지나야 닿는 길이 있습니다 (%d홉) — 그런 길은 경로 목록에 싣지 "
+                "않지만, 닿지 않는다는 뜻이 아닙니다. 정책의 max_hops 를 올려도 이 길은 확인되지 "
+                "않습니다" % shortest,
+                cause=CAUSE_UNLISTED, **cut)
         return Reachability(
             Tri.UNKNOWN, (), (), (),
             "같은 연결을 두 번 지나야 닿는 길이 있습니다 (%d홉) — 그런 길은 경로 목록에 싣지 "

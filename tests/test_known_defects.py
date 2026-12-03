@@ -3127,3 +3127,85 @@ def test_f21_web_attack_paths_and_mindmap_agree(sandbox, tmp_path, monkeypatch):
         for key in ("repo", "store"):
             if api.CTX.get(key) is not None:
                 api.CTX[key].close()
+
+
+# ── O11 · 노출 찾기 · controls 가 모든 '모름' 을 "일부 구간이 추론" 이라고 말한다 · 풀리지 않는 것을 풀린다고 말한다
+def _o11_exposure_words(topo) -> str:
+    from otai import exposure
+    from otai.model import load_asset
+    check = exposure._reachable(load_asset(REPO / asset_path(FW48)), topo, AS_OF, 5)
+    if check.value is not Tri.UNKNOWN:
+        pytest.fail(f"전제 깨짐: 이 토폴로지에서 도달성이 '모름' 이 아니다 — {check}")
+    return check.evidence
+
+
+O11_CASES = {
+    # 까닭 → (토폴로지, 문장에 있어야 하는 말)
+    "no-entry-point": (dict(edges=[("E", "T")], entries=()), "진입점이 적혀 있지 않습니다"),
+    "edges-incomplete": (dict(edges=[("E", "A")], provenance={"synthetic": True, "edges_may_be_incomplete": True}),
+                         "연결 목록이 전부가 아닙니다"),
+    "no-capability-evidence": (dict(edges=[("E", "T", {"grants": ["network"]})]), "제어 쓰기를 할 수 있다는 근거가 없습니다"),
+    "route-reuses-a-connection": (dict(edges=F18_REUSE), "같은 연결을 두 번 지나야"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(O11_CASES))
+def test_o11_exposure_says_why_reachability_is_unknown(tmp_path, case):
+    """노출 찾기의 '모름' 문장이 실제 까닭을 말한다 — 추론 구간이 없는데 "일부 구간이 추론" 이라고 하지 않는다."""
+    kw, want = O11_CASES[case]
+    words = _o11_exposure_words(_f18_load(tmp_path, **kw))
+    assert want in words and "추론" not in words and "더 긴 길" not in words, words
+
+
+def test_o11_control_an_inferred_route_is_still_described_as_inferred(tmp_path):
+    """대조군: 정말 추론 구간 때문에 모르는 경우의 문장은 그대로다."""
+    topo = _f18_load(tmp_path, [("E", "T", {"status": "inferred"})])
+    assert _o11_exposure_words(topo) == "일부 구간이 추론이라 확정할 수 없습니다"
+
+
+def _o11_controls(sandbox, **kw) -> str:
+    _f18_topology(sandbox, name="o11.json", **kw)
+    r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", "o11.json", "--kev", KEV,
+                "--standards", "data/controls", "--as-of", AS_OF)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: controls 실행 실패 {r.rc} {r.err}")
+    return r.out
+
+
+@pytest.mark.parametrize("case", ["no-entry-point", "edges-incomplete", "route-reuses-a-connection"])
+def test_o11_controls_says_why_reachability_is_unknown(sandbox, case):
+    """controls 의 도달성 근거 줄도 실제 까닭을 말한다."""
+    kw, want = O11_CASES[case]
+    out = _o11_controls(sandbox, **kw)
+    assert want in out and "경로 일부가 추론이라" not in out and "더 긴 길이 있어" not in out, out
+
+
+def test_o11_control_controls_still_describes_an_inferred_route_as_inferred(sandbox):
+    """대조군: 추론 구간 때문에 모르는 경우 controls 의 문장은 그대로다."""
+    assert "경로 일부가 추론이라" in _o11_controls(sandbox, edges=[("E", "T", {"status": "inferred"})])
+
+
+def test_o11_a_route_that_needs_a_connection_twice_is_never_promised_to_resolve(sandbox):
+    """같은 연결을 두 번 지나야만 닿는 길(5홉): 4홉으로 본 판정도, 5홉으로 본 `paths` 도 'max_hops 를 올리면' 풀린다고 말하지 않는다."""
+    path = _f18_topology(sandbox, F18_REUSE, name="reuse.json")
+    from otai.topology import load_topology
+    r = _f18_reach(load_topology(path), max_hops=4)
+    p = run_cli("paths", "--topology", "reuse.json", "--target", "T", "--as-of", AS_OF)
+    if r.verdict is not Tri.UNKNOWN or p.rc != 0:
+        pytest.fail(f"전제 깨짐: {r.verdict} {p.rc} {p.err}")
+    assert getattr(r, "cause", None) == "unlisted_path" and "올리면" not in r.reason and "올려도" in r.reason, r.reason
+    assert "경로 0개" in p.out and "올리면" not in p.out and "같은 연결을 두 번" in p.out, p.out
+
+
+def test_o11_the_listing_note_does_not_promise_either(tmp_path):
+    """목록 옆의 주의 문장(상한 밖의 길)도 '올리면 찾는다' 고 약속하지 않는다 — 그 길이 열거되는 길인지 모르기 때문이다."""
+    from otai import paths
+    found = paths.find_paths(_f18_load(tmp_path, F18_REUSE), "T", as_of=AS_OF, max_hops=4)
+    note = getattr(paths, "search_note", lambda _: None)(found) or ""
+    assert "더 긴 길이 있습니다" in note and "올리면" not in note, note
+
+
+def test_o11_control_a_listable_longer_route_still_names_the_hop_count_to_raise(tmp_path):
+    """대조군: 올리면 정말 열거되는 길(6홉 사슬)은 여전히 'max_hops 를 6 이상으로' 를 말한다."""
+    r = _f18_reach(_f18_load(tmp_path, F18_CHAIN6))
+    assert r.cause == "beyond_max_hops" and "max_hops 를 6 이상으로 올리면" in r.reason, r.reason
