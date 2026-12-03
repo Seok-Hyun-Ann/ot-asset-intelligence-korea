@@ -29,7 +29,23 @@ from .paths import evaluate_reachability, find_paths
 from .policy import DEFAULT_POLICY, Policy
 from .topology import Topology
 
-POLICY_VERSION = "priority/1.0.0"
+#: **우선순위 엔진의 판** (ADR-052 F19). 정책의 판(`Policy.version` = "policy/<지문>")과 다른 것이다 —
+#: 정책은 사람이 승인하는 값들이고, 이것은 그 값으로 등급을 매기는 코드다.
+#:
+#: `priority_input_hash` 는 **입력**의 지문이다. 같은 지문에 다른 등급이 나올 수 있는 변경을 하면
+#: 이 판을 올린다. 그래야 저장해 둔 출력 둘이 '입력이 달라서' 다른지 '엔진이 달라서' 다른지
+#: 가를 수 있다 — 카드가 `input_hash` 옆에 `rule_version` 을 싣는 것과 같다. 모든 우선순위 출력이
+#: 지문 옆에 이 값을 싣는다.
+#:
+#: 1.0.0 → 1.1.0 (ADR-052) — 같은 입력에 등급이 바뀐 것:
+#:   · F13  오래된(stale) 판정은 마지막 '적용 확인' 대로 등급을 매긴다 (P3 → P0/P1/P2/P?) ·
+#:          보류된 H01 의 '확정 시 최소' 가 P0 상향을 반영한다
+#:   · F18  홉 수 밖에만 경로가 있으면 도달성이 '아니오' 가 아니라 '모름' — 강제규칙이 꺼지지 않고
+#:          보류된다 (예: P2 → P?) · 상한 안에서 놓치던 경로를 찾는다
+#:   · F20  외부 진입점이 추론 경로로 닿으면 H03 이 꺼지지 않고 보류된다
+#:   · F21  진입점에 놓인 자산은 닿는다 — H03 이 발화하거나 보류된다
+#: (F14 는 여기 없다: 정책의 신선도 · 홉 수는 `policy_version` 과 적용성 지문에 이미 들어 있다.)
+PRIORITY_ENGINE_VERSION = "priority/1.1.0"
 
 # 표 24 + ADR-007 의 `P?`. 정렬은 이 순서를 따른다.
 BUCKETS = ("P0", "P?", "P1", "P2", "P3", "P4")
@@ -466,6 +482,8 @@ class QueueItem:
     kev_snapshot: Optional[str]
     as_of: str
     priority_input_hash: str
+    #: 이 항목을 매긴 엔진의 판. 지문(입력) 옆에 싣는다 — 지문에는 넣지 않는다 (ADR-052 F19)
+    priority_engine_version: str = PRIORITY_ENGINE_VERSION
     topology_source: Optional[str] = None
     exception_applied: bool = False
     exception_expires: Optional[str] = None
@@ -504,6 +522,7 @@ class QueueItem:
             "signals": {k: round(v, 4) for k, v in sorted(self.signals.items())},
             "as_of": self.as_of,
             "priority_input_hash": self.priority_input_hash,
+            "priority_engine_version": self.priority_engine_version,
         }
 
 

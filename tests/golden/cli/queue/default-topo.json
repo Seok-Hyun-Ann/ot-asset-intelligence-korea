@@ -20,6 +20,7 @@
     "lens_score": 3.94,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "225889045162b41f85c99c3351d845a31722e3420da9221ce8195313cc876bbc",
     "rationale": [
       "강제규칙 H02 발화 (무인증 원격 쓰기가 중요 자산에 도달) → 최소 P0",
@@ -75,6 +76,7 @@
       }
     ],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "8e8a5abf314ab726ce437d8c20d35d359b296de448efe9b72f0d2db43bbec0bb",
     "rationale": [
       "강제규칙 H02, H03 이(가) 전제조건 미상으로 보류되었습니다. 확정 시 최소 P0."
@@ -119,6 +121,7 @@
       }
     ],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "d420dff784952fa142301a028b2dc268181d5169a8bf09bafcd2f529f66d58f9",
     "rationale": [
       "정보 오래됨 — 마지막으로 확인된 판정 affected_confirmed (관측 2023-01-05) 대로 등급을 매깁니다. 다시 관측할 때까지 유지합니다.",
@@ -155,6 +158,7 @@
     "lens_score": 4.94,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "5e60ebee0e6f67110851073a7368a950d435ccf9dc15107b5c6d6ca9e7f241e6",
     "rationale": [
       "강제규칙 H04 발화 (EOL + 원격접속 경계 자산 + 버전 미상) → 최소 P1"
@@ -200,6 +204,7 @@
       }
     ],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "715b2b5a909cfd8c05e2b52ebe835dc6b55f49e9bf9a96c36951b8bec69320ab",
     "rationale": [
       "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
@@ -233,6 +238,7 @@
     "lens_score": 3.44,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "9e02f1a8582a3077d0a9ed7df2f16355d3d643fa6e5fa5f8152a96002b3bde92",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 insufficient_information 의 기본 등급 P3"
@@ -266,6 +272,7 @@
     "lens_score": 3.04,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "b3fd7a50461771a52230c58f1b8777d5cf1a59b28bb3b02003561f753334ebb9",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 candidate 의 기본 등급 P3"
@@ -299,6 +306,7 @@
     "lens_score": 3.94,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "bb41de167c6fa47522e74f8162b8ce9b52f2ff5bc409cb6b605577014760e5e5",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
@@ -332,6 +340,7 @@
     "lens_score": 3.46,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "f7dfbc9f40b1c4d79cbe4c951c661604739889cb4935fb212b93b8e47b8ebb02",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
@@ -365,6 +374,7 @@
     "lens_score": 3.44,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "5fc92e24dd887bcbdb8142cff7c4e5d801984806ee8304a2754839e9362b7852",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 fixed 의 기본 등급 P4"
@@ -398,6 +408,7 @@
     "lens_score": 2.14,
     "pending_escalations": [],
     "policy_version": "policy/91b69293f2a4",
+    "priority_engine_version": "priority/1.1.0",
     "priority_input_hash": "9149aaa8fd62aabc1797383ed6ad0d4caa181567954e51cc5709d29b399373d5",
     "rationale": [
       "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"

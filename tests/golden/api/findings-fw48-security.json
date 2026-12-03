@@ -48,6 +48,7 @@
    "pending": [],
    "phrase": "적용 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "강제규칙 H02 발화 (무인증 원격 쓰기가 중요 자산에 도달) → 최소 P0",

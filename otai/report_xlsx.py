@@ -110,6 +110,7 @@ def _summary(wb, rep: Report):
     row("", "이 보고서에는 '생성 시각' 이 없습니다. 기준 시점만 있고, 같은 입력이면 "
             "같은 파일이 나옵니다 — 해시를 맞춰 재현을 확인할 수 있습니다.")
     row("규칙 버전", rep.policy_version)
+    row("우선순위 엔진", rep.priority_engine_version)
     row("KEV 스냅샷", rep.kev_snapshot or "미로드")
     row("권고문", "%d건" % rep.advisories)
     row("토폴로지", "%s%s" % (rep.topology_source or "없음",

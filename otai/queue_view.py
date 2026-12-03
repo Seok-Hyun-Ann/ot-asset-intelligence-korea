@@ -62,6 +62,6 @@ def render_queue(items: Sequence[QueueItem], lens: str, kev_snapshot=None) -> st
     if n_pending:
         L.append("확인 필요 %d건 — 전제조건이 미상이라 강제규칙을 보류했습니다." % n_pending)
         L.append("경로 엔진(슬라이스 3)이 붙으면 이 항목들이 실제 등급으로 확정됩니다.")
-    L.append("정책=%s  렌즈는 같은 버킷 안의 정렬만 바꿉니다 (SPEC 11.3)."
-             % items[0].policy_version)
+    L.append("정책=%s  엔진=%s  렌즈는 같은 버킷 안의 정렬만 바꿉니다 (SPEC 11.3)."
+             % (items[0].policy_version, items[0].priority_engine_version))
     return "\n".join(L)

@@ -525,6 +525,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             "advisory_sha256": d.evidence.get("advisory_sha256"),
             "input_hash": d.input_hash, "as_of": d.as_of,
             "rule_version": d.rule_version, "policy_version": it.policy_version,
+            "priority_engine_version": it.priority_engine_version,
             "lens_score": round(it.lens_score, 3),
         }
 

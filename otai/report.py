@@ -31,7 +31,8 @@ from .exposure import find as find_exposure
 from .identity import could_match, index_advisory
 from .logic import Tri
 from .paths import evaluate_reachability
-from .priority import BUCKET_ORDER, BUCKET_PHRASES, evaluate_priority, sort_queue
+from .priority import (BUCKET_ORDER, BUCKET_PHRASES, PRIORITY_ENGINE_VERSION, evaluate_priority,
+                       sort_queue)
 from .repo import completeness
 
 #: 보고서가 반드시 싣는 문장. 지우지 말 것 — 이게 없으면 등급이 사실로 읽힌다.
@@ -133,6 +134,8 @@ class CoverageRow:
 class Report:
     as_of: str
     policy_version: str
+    #: 등급을 매긴 엔진의 판 — 정책 판 옆에 싣는다 (ADR-052 F19)
+    priority_engine_version: str
     kev_snapshot: Optional[str]
     topology_source: Optional[str]
     topology_synthetic: Optional[bool]
@@ -220,6 +223,7 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
     rep = Report(
         as_of=as_of,
         policy_version=getattr(policy, "version", None) or "policy/default",
+        priority_engine_version=PRIORITY_ENGINE_VERSION,
         kev_snapshot=getattr(kev, "catalog_version", None),
         topology_source=str(getattr(topology, "source_path", "") or "") or None,
         topology_synthetic=(None if topology is None

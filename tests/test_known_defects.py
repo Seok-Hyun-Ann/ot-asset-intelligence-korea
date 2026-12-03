@@ -3209,3 +3209,71 @@ def test_o11_control_a_listable_longer_route_still_names_the_hop_count_to_raise(
     """대조군: 올리면 정말 열거되는 길(6홉 사슬)은 여전히 'max_hops 를 6 이상으로' 를 말한다."""
     r = _f18_reach(_f18_load(tmp_path, F18_CHAIN6))
     assert r.cause == "beyond_max_hops" and "max_hops 를 6 이상으로 올리면" in r.reason, r.reason
+
+
+# ── F19 · 우선순위 엔진의 판이 정의만 있고 어느 출력에도 없다 — 같은 지문에 다른 등급을 가를 수 없다
+ENGINE_KEY = "priority_engine_version"
+
+
+def _f19_engine_version():
+    from otai import priority
+    return getattr(priority, "PRIORITY_ENGINE_VERSION", None)
+
+
+def test_f19_the_engine_version_is_declared_once_and_was_bumped():
+    """판은 `priority/<숫자.숫자.숫자>` 이고 1.0.0 이 아니다(이 PR 에서 등급이 바뀌었다). 옛 이름 POLICY_VERSION 은 없다."""
+    from otai import priority
+    version = _f19_engine_version()
+    assert version is not None and re.fullmatch(r"priority/\d+\.\d+\.\d+", version) and version != "priority/1.0.0"
+    assert not hasattr(priority, "POLICY_VERSION")       # 정책의 판이 아니다 — 헷갈리는 이름을 남기지 않는다
+
+
+def test_f19_queue_json_carries_the_engine_version_beside_the_hash(sandbox):
+    """`queue --json` 의 모든 항목이 지문 바로 옆에 엔진 판을 싣는다."""
+    rows = list(_queue_json(topo=True).values())
+    assert rows and all(r.get(ENGINE_KEY) == _f19_engine_version() is not None for r in rows)
+    assert all("priority_input_hash" in r and "policy_version" in r for r in rows)
+
+
+def test_f19_queue_text_names_the_engine_version(sandbox):
+    """`queue` 의 글 출력: 정책 판을 적는 줄이 엔진 판도 적는다."""
+    r = run_cli("queue", "--assets", *[asset_path(a) for a in ASSET_IDS], "--advisory", A1, "--kev", KEV, "--data", "empty", "--as-of", AS_OF)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: queue 실행 실패 {r.rc} {r.err}")
+    assert re.search(r"^정책=policy/\S+  엔진=%s  " % re.escape(str(_f19_engine_version())), r.out, re.M), r.out[-300:]
+
+
+def test_f19_web_actions_and_findings_carry_the_engine_version(client):
+    """웹: 행동 큐 항목과 자산별 판정이 엔진 판을 싣는다."""
+    items = client.get("/api/actions").json()["items"]
+    findings = client.get(f"/api/assets/{FW48}/findings").json()
+    rows = findings["findings"] if isinstance(findings, dict) else findings
+    assert items and all(i.get(ENGINE_KEY) == _f19_engine_version() is not None for i in items)
+    assert rows and all(f.get(ENGINE_KEY) == _f19_engine_version() is not None for f in rows)
+
+
+@pytest.mark.parametrize("ext", ["html", "csv", "xlsx"])
+def test_f19_reports_carry_the_engine_version(sandbox, ext):
+    """보고서 셋(HTML · CSV · XLSX) 모두 정책 판 옆에 엔진 판을 적는다."""
+    out = f"out/f19.{ext}"
+    r = run_cli("report", "--assets", *[asset_path(a) for a in ASSET_IDS], "--advisory", A1, "--kev", KEV, "--topology", TOPOLOGY,
+                "--data", "empty", "--as-of", AS_OF, "--out", out)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: report 실행 실패 {r.rc} {r.err}")
+    version = str(_f19_engine_version())
+    if ext == "xlsx":
+        with zipfile.ZipFile(sandbox / out) as z:
+            text = "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".xml"))
+    else:
+        text = (sandbox / out).read_text(encoding="utf-8-sig")
+    assert "우선순위 엔진" in text and version in text
+
+
+def test_f19_control_the_hash_is_still_the_inputs_only():
+    """대조군: 지문은 입력의 지문 그대로다 — 엔진 판을 넣지 않았다 (판은 옆에 싣는다). 골든에 적힌 값과 같다."""
+    golden = json.loads((REPO / "tests/golden/cli/queue/default-topo.json").read_text(encoding="utf-8"))
+    want = {(g["asset_id"], g["advisory_id"]): g["priority_input_hash"] for g in golden}
+    item = priority_item(FW48, with_topology=True)
+    if (FW48, item.advisory_id) not in want:
+        pytest.fail("전제 깨짐: 골든에 fw48 항목이 없습니다")
+    assert item.priority_input_hash == want[(FW48, item.advisory_id)]

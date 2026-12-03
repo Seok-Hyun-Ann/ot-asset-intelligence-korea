@@ -57,6 +57,7 @@
    "pending": [],
    "phrase": "적용 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "강제규칙 H02 발화 (무인증 원격 쓰기가 중요 자산에 도달) → 최소 P0",
@@ -134,6 +135,7 @@
    ],
    "phrase": "적용 가능성 높음",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "강제규칙 H02, H03 이(가) 전제조건 미상으로 보류되었습니다. 확정 시 최소 P0."
@@ -201,6 +203,7 @@
    ],
    "phrase": "정보 오래됨",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "정보 오래됨 — 마지막으로 확인된 판정 affected_confirmed (관측 2023-01-05) 대로 등급을 매깁니다. 다시 관측할 때까지 유지합니다.",
@@ -261,6 +264,7 @@
    "pending": [],
    "phrase": "정보 부족",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "강제규칙 H04 발화 (EOL + 원격접속 경계 자산 + 버전 미상) → 최소 P1"
@@ -328,6 +332,7 @@
    ],
    "phrase": "적용 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
@@ -385,6 +390,7 @@
    "pending": [],
    "phrase": "정보 부족",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "발화한 강제규칙 없음 — 적용 상태 insufficient_information 의 기본 등급 P3"
@@ -443,6 +449,7 @@
    "pending": [],
    "phrase": "후보",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "발화한 강제규칙 없음 — 적용 상태 candidate 의 기본 등급 P3"
@@ -500,6 +507,7 @@
    "pending": [],
    "phrase": "비영향 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
@@ -557,6 +565,7 @@
    "pending": [],
    "phrase": "비영향 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
@@ -616,6 +625,7 @@
    "pending": [],
    "phrase": "수정 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "발화한 강제규칙 없음 — 적용 상태 fixed 의 기본 등급 P4"
@@ -673,6 +683,7 @@
    "pending": [],
    "phrase": "비영향 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "발화한 강제규칙 없음 — 적용 상태 not_affected_confirmed 의 기본 등급 P4"
