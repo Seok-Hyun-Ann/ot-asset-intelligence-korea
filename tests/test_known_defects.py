@@ -1750,11 +1750,8 @@ def test_f14_approved_max_hops_reaches_the_render_command(sandbox):
     assert "경로 10개" in (sandbox / "out/f14.html").read_text(encoding="utf-8")
 
 
-def test_f14_control_six_hops_away_is_not_reached_by_default(sandbox):
-    """대조군: 6홉 떨어진 fw48 은 기본 5홉으로는 '경로 없음' 이라 강제규칙이 서지 않는다 (P2)."""
-    assert _triple(_queue_one(FW48, topology=_chain_topology(sandbox))) == ("affected_confirmed", "P2", [])
-
-
+# (기본 5홉에서 이 자산이 어떻게 나오는지는 F18 이 본다 — test_f18_six_hops_away_is_p_unknown_until_the_hop_limit_is_raised.
+#  F14 때의 대조군은 '경로 없음 · P2' 를 적어 두었고, 그것이 F18 의 결함이었다.)
 def test_f14_approved_max_hops_reaches_the_hard_rules(sandbox):
     """승인된 8홉 → 같은 자산에 경로가 잡혀 H03(외부 상위 Zone 도달)이 발화한다."""
     _approve(sandbox, "pol", max_hops=8)
@@ -2507,3 +2504,491 @@ def test_f17_control_web_seed_says_how_many_it_loaded(sandbox, tmp_path, monkeyp
     """대조군: 멀쩡한 폴더는 그대로 불러오고 몇 건인지 말한다."""
     r, started = _web_seed(sandbox, tmp_path, monkeypatch, sandbox / "fixtures/assets")
     assert r.rc == 0 and "자산 12건" in r.out and started == [1], (r.rc, r.out, r.err)
+
+
+# ── F18 · 경로 찾기가 끝까지 찾지 않고 '경로 없음'(FALSE)이라고 답한다
+F18_EV = {"method": "firewall_config", "observed_at": "2026-08-18T00:00:00Z", "confidence": 0.95}
+
+
+def _f18_topology(folder: Path, edges, *, entries=("E",), levels=None, name="f18.json", provenance=None) -> Path:
+    """합성 토폴로지 파일. edges 의 원소는 (src, dst) 또는 (src, dst, {엣지 칸}). 노드 `T` 가 표적(자산 fw48 · 안전 중요)이다."""
+    levels = levels or {}
+    names = sorted({n for e in edges for n in e[:2]} | set(entries) | {"T"})
+    nodes = []
+    for n in names:
+        node = {"node_id": n, "node_type": "server", "purdue_level": levels.get(n, 3.0), "zone": "Z", "label": n,
+                "is_entry_point": n in entries}
+        if n == "T":
+            node.update(asset_id=FW48, safety_criticality="high", node_type="plc", purdue_level=levels.get(n, 1.0))
+        nodes.append(node)
+    out = []
+    for e in edges:
+        edge = {"src": e[0], "dst": e[1], "edge_type": "can_reach", "status": "observed", "protocol": "tcp", "port": 502,
+                "grants": ["control_write"] if e[1] == "T" else ["network"], "legitimate": True, "controls": [],
+                "evidence": dict(F18_EV)}
+        edge.update(e[2] if len(e) > 2 else {})
+        out.append(edge)
+    path = folder / name
+    path.write_text(json.dumps({"provenance": provenance or {"synthetic": True, "warning": "테스트용 합성 토폴로지"},
+                                "nodes": nodes, "edges": out}, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _f18_load(folder: Path, edges, **kw):
+    from otai.topology import load_topology
+    return load_topology(_f18_topology(folder, edges, **kw))
+
+
+def _f18_reach(topo, max_hops=5, cap=None):
+    from otai.paths import evaluate_reachability
+    return evaluate_reachability(topo, FW48, as_of=AS_OF, max_hops=max_hops, require_capability=cap)
+
+
+def _f18_hops(topo, max_hops=5):
+    from otai.paths import find_paths
+    return sorted(len(p.hops) for p in find_paths(topo, "T", as_of=AS_OF, max_hops=max_hops))
+
+
+# 짧은 길 E-A-C-D-T (4홉)과 먼 길(6홉)이 중간 지점 C 에서 만난다. 두 가지 간선 이름 순서 — 어느 쪽이든 4홉 경로는 있다.
+F18_SHORT_ONLY = [("E", "A"), ("A", "C"), ("C", "D"), ("D", "T")]
+F18_ORDERS = {
+    "long-branch-sorts-last": [("E", "A"), ("E", "B"), ("B", "X"), ("X", "Y"), ("Y", "C"), ("A", "C"), ("C", "D"), ("D", "T")],
+    "long-branch-sorts-first": [("E", "B"), ("E", "Z"), ("Z", "X"), ("X", "Y"), ("Y", "C"), ("B", "C"), ("C", "D"), ("D", "T")],
+}
+F18_CHAIN6 = [("E", "A"), ("A", "B"), ("B", "C"), ("C", "D"), ("D", "F"), ("F", "T")]
+
+
+def test_f18_control_the_short_route_alone_is_found(tmp_path):
+    """대조군: 짧은 길(4홉)만 있으면 확인 경로 1개 · 도달 '예'."""
+    topo = _f18_load(tmp_path, F18_SHORT_ONLY)
+    assert (_f18_reach(topo).verdict, _f18_hops(topo)) == (Tri.TRUE, [4])
+
+
+@pytest.mark.parametrize("order", sorted(F18_ORDERS))
+def test_f18_a_short_route_is_found_when_a_longer_branch_meets_it(tmp_path, order):
+    """먼 갈래가 같은 중간 지점을 지나도 상한 안의 4홉 경로를 찾는다 — 간선 이름 순서와 무관하게."""
+    topo = _f18_load(tmp_path, F18_ORDERS[order])
+    assert (_f18_reach(topo).verdict, _f18_hops(topo)) == (Tri.TRUE, [4])
+
+
+@pytest.mark.parametrize("order", sorted(F18_ORDERS))
+def test_f18_with_enough_hops_both_routes_are_listed(tmp_path, order):
+    """8홉이면 4홉 · 6홉 경로 둘 다 나온다 — 중간 지점을 한 번 지났다고 다른 갈래를 버리지 않는다."""
+    assert _f18_hops(_f18_load(tmp_path, F18_ORDERS[order]), max_hops=8) == [4, 6]
+
+
+def test_f18_a_path_beyond_the_hop_limit_is_unknown_not_false(tmp_path):
+    """상한(5홉)을 넘는 경로만 있으면 '아니오' 가 아니라 '모름' 이고, 이유가 홉 수와 max_hops 를 말한다."""
+    r = _f18_reach(_f18_load(tmp_path, F18_CHAIN6))
+    assert r.verdict is Tri.UNKNOWN, r.reason
+    assert "6홉" in r.reason and "max_hops" in r.reason and "경로가 없다는 뜻이 아닙니다" in r.reason, r.reason
+    assert getattr(r, "cause", None) == "beyond_max_hops"
+
+
+def test_f18_control_raising_the_hop_limit_confirms_the_long_path(tmp_path):
+    """대조군: 같은 사슬을 6홉으로 보면 확인 경로 1개 — '모름' 은 홉 수를 올리면 풀린다."""
+    topo = _f18_load(tmp_path, F18_CHAIN6)
+    assert (_f18_reach(topo, max_hops=6).verdict, _f18_hops(topo, max_hops=6)) == (Tri.TRUE, [6])
+
+
+@pytest.mark.parametrize("edges", [[("E", "A"), ("B", "T")], [("E", "A"), ("T", "A")], [("A", "T")]],
+                         ids=["island", "wrong-direction", "entry-has-no-edge"])
+def test_f18_control_no_path_at_any_length_is_still_false(tmp_path, edges):
+    """대조군: 홉 수와 무관하게 닿지 않으면 여전히 '아니오' 다 — 수정이 전부를 '모름' 으로 만들지 않는다."""
+    r = _f18_reach(_f18_load(tmp_path, edges))
+    assert (r.verdict, r.reason) == (Tri.FALSE, "토폴로지상 진입점에서 도달하는 경로가 없습니다")
+
+
+# 같은 연결(U→V)을 두 번 지나야만 닿는다: V→U 에서 자격증명을 얻고 돌아와야 V→T 를 지난다. 경로 목록은
+# 같은 엣지를 두 번 쓰는 길을 싣지 않는다 — 그래도 '닿지 않는다' 는 아니다.
+F18_REUSE = [("E", "U"), ("U", "V"), ("V", "U", {"grants": ["credentials"]}),
+             ("V", "T", {"requires": ["credentials"], "grants": ["control_write"]})]
+
+
+@pytest.mark.parametrize("max_hops", [4, 5, 12])
+def test_f18_a_route_that_reuses_a_connection_is_unknown_not_false(tmp_path, max_hops):
+    """목록에 싣지 못하는 길(같은 연결 재사용 · 5홉)도 '아니오' 로 접지 않는다. '올리면 따라간다' 고 말하지도 않는다."""
+    topo = _f18_load(tmp_path, F18_REUSE)
+    r = _f18_reach(topo, max_hops=max_hops)
+    assert r.verdict is Tri.UNKNOWN, r.reason
+    assert _f18_hops(topo, max_hops=max_hops) == [] and "따라가 확인" not in r.reason, r.reason
+    assert "같은 연결을 두 번" in r.reason, r.reason
+
+
+# 열거 상한 — 경로가 MAX_PATHS 를 넘으면 '이상' 이라고 말하고, 확인 경로의 존재는 따로 찾는다
+def _f18_grid(folder: Path, width=9, *, status="inferred", extra=(), **kw):
+    """E → a* → b* → c* → T, 층마다 width 개 전부 연결 → 4홉 경로 width³ 개(기본 729 > 500)."""
+    layers = [["%s%d" % (ch, i) for i in range(width)] for ch in "abc"]
+    edges = [("E", a, {"status": status}) for a in layers[0]]
+    edges += [(x, y, {"status": status}) for up, down in zip(layers, layers[1:]) for x in up for y in down]
+    edges += [(c, "T", {"status": status}) for c in layers[2]]
+    return _f18_load(folder, edges + list(extra), **kw)
+
+
+def test_f18_more_paths_than_the_cap_are_reported_as_at_least(tmp_path):
+    """경로 729개 → 500개에서 멈추고 '잘렸다' 를 싣는다. 판정 이유도 '이상' 이라고 말한다."""
+    from otai.paths import MAX_PATHS, find_paths
+    topo = _f18_grid(tmp_path, status="observed")
+    found = find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    assert (len(found), getattr(found, "truncated", None)) == (MAX_PATHS, True)
+    r = _f18_reach(topo)
+    assert r.verdict is Tri.TRUE and "500개 이상" in r.reason, r.reason
+
+
+def test_f18_exactly_at_the_cap_is_not_called_truncated(tmp_path, monkeypatch):
+    """경로가 상한과 **같은** 수면 전부 나오고, 잘린 것이 아니다 (8개 · 상한 8)."""
+    from otai import paths
+    monkeypatch.setattr(paths, "MAX_PATHS", 8)
+    found = paths.find_paths(_f18_grid(tmp_path, width=2, status="observed"), "T", as_of=AS_OF, max_hops=5)
+    assert (len(found), getattr(found, "truncated", False)) == (8, False)
+
+
+def test_f18_control_a_confirmed_path_past_the_cap_still_confirms(tmp_path):
+    """대조군(새 탐색을 지킨다): 추론 경로 729개가 목록을 채워도, 관측 엣지만으로 된 경로 하나가 있으면 '예' 다.
+
+    확인 경로 E→a0x→T 는 이름 순으로 맨 앞이라 열거에서는 맨 나중에 온다 — 목록(500개)에는 못 든다.
+    """
+    r = _f18_reach(_f18_grid(tmp_path, extra=[("E", "a0x"), ("a0x", "T")]))
+    assert r.verdict is Tri.TRUE and len(r.confirmed_paths) >= 1, r.reason
+
+
+def test_f18_truncated_unconfirmed_paths_say_at_least(tmp_path):
+    """추론 경로만 729개 → '모름' 이고, 이유가 '500개 이상' 이라고 말한다 (500개뿐이라고 하지 않는다)."""
+    r = _f18_reach(_f18_grid(tmp_path))
+    assert r.verdict is Tri.UNKNOWN and "500개 이상" in r.reason and "관측 엣지만으로 이루어진 경로는 없습니다" in r.reason, r.reason
+
+
+@pytest.mark.parametrize("limit,edges", [("MAX_STEPS", F18_SHORT_ONLY),                               # 닿는 그래프 — 열거가 끊긴다
+                                         ("MAX_STATES", [("E", "A"), ("A", "B"), ("B", "C"), ("X", "T")])],  # 닿지 않는 그래프
+                         ids=["MAX_STEPS", "MAX_STATES"])
+def test_f18_a_search_cut_by_its_work_limit_is_unknown(tmp_path, monkeypatch, limit, edges):
+    """작업량 한도에 걸려 끝까지 보지 못한 탐색은 '예' 도 '아니오' 도 아닌 '모름' 이다."""
+    from otai import paths
+    monkeypatch.setattr(paths, limit, 1, raising=False)
+    r = _f18_reach(_f18_load(tmp_path, edges))
+    assert r.verdict is Tri.UNKNOWN and getattr(r, "cause", None) == "search_cut", (r.verdict, r.reason)
+
+
+# 받는 쪽 — 강제규칙 · 노출 · controls · paths · render · 웹
+def test_f18_six_hops_away_is_p_unknown_until_the_hop_limit_is_raised(sandbox):
+    """6홉 떨어진 fw48: 기본 5홉에서는 강제규칙이 **보류**(P? · 확정 시 P0), 8홉 정책이면 발화(P0)."""
+    chain = _chain_topology(sandbox)
+    item = _queue_one(FW48, topology=chain)
+    _approve(sandbox, "pol", max_hops=8)
+    raised = _queue_one(FW48, topology=chain, data="pol")
+    assert (_triple(item), item["floor_if_confirmed"], sorted(p["rule_id"] for p in item["pending_escalations"])) == (
+        ("affected_confirmed", "P?", []), "P0", ["H02", "H03"])
+    assert _triple(raised) == ("affected_confirmed", "P0", ["H02", "H03"])
+
+
+def _f18_item(topo, max_hops=5):
+    import dataclasses
+    from otai.kev import load_kev
+    from otai.model import load_asset
+    from otai.policy import DEFAULT_POLICY
+    from otai.priority import evaluate_priority
+    return evaluate_priority(support.decide(FW48), load_asset(REPO / asset_path(FW48)), kev=load_kev(REPO / KEV),
+                             topology=topo, policy=dataclasses.replace(DEFAULT_POLICY, max_hops=max_hops))
+
+
+def _f18_rules(item):
+    return sorted(item.fired_rules), sorted(p.rule_id for p in item.pending_escalations)
+
+
+# 내부 진입점(L3)은 1홉(제어 쓰기 능력의 근거는 없다), 외부 진입점(L5)은 6홉 — 둘 다 관측 엣지만.
+F18_TWO_ENTRIES = dict(edges=[("ENG", "T", {"grants": ["network"]}), ("NET", "A"), ("A", "B"), ("B", "C"), ("C", "D"), ("D", "F"), ("F", "T")],
+                       entries=("ENG", "NET"), levels={"ENG": 3.0, "NET": 5.0})
+
+
+def test_f18_h03_is_not_ruled_out_by_an_external_path_beyond_the_hop_limit(tmp_path):
+    """외부 진입점의 확인 경로가 홉 수 밖에 있으면 H03 은 '진입점이 모두 내부'(아니오)가 아니라 보류다."""
+    assert _f18_rules(_f18_item(_f18_load(tmp_path, **F18_TWO_ENTRIES))) == ([], ["H02", "H03"])
+
+
+def test_f18_control_h03_fires_once_the_hop_limit_covers_the_external_path(tmp_path):
+    """대조군: 8홉으로 보면 외부 진입점의 확인 경로가 목록에 들어 H03 이 발화한다."""
+    assert _f18_rules(_f18_item(_f18_load(tmp_path, **F18_TWO_ENTRIES), max_hops=8)) == (["H02", "H03"], [])
+
+
+def test_f18_control_h03_stays_off_when_no_external_entry_reaches(tmp_path):
+    """대조군: 외부 진입점이 어떤 길로도 닿지 않으면 H03 은 여전히 '아니오' 다 (보류로 부풀리지 않는다)."""
+    topo = _f18_load(tmp_path, [("ENG", "T", {"grants": ["network"]}), ("NET", "A")], entries=("ENG", "NET"),
+                     levels={"ENG": 3.0, "NET": 5.0})
+    assert _f18_rules(_f18_item(topo)) == ([], ["H02"])
+
+
+def test_f18_control_h03_fires_for_an_external_path_past_the_path_cap(tmp_path, monkeypatch):
+    """대조군(새 탐색을 지킨다): 내부 진입점의 경로가 목록 상한을 다 채워도 외부 진입점의 확인 경로를 따로 찾는다."""
+    from otai import paths
+    monkeypatch.setattr(paths, "MAX_PATHS", 4)
+    topo = _f18_grid(tmp_path, width=2, status="observed", extra=[("NET", "T")], entries=("E", "NET"),
+                     levels={"E": 3.0, "NET": 5.0})
+    assert _f18_rules(_f18_item(topo)) == (["H02", "H03"], [])
+
+
+def test_f18_exposure_and_controls_do_not_call_a_cut_search_an_inference(sandbox):
+    """노출 찾기와 controls 가 '홉 수에서 끊겼다' 를 '닿지 않는다' 로도 '일부 구간이 추론' 으로도 말하지 않는다."""
+    from otai import exposure
+    from otai.model import load_asset
+    from otai.topology import load_topology
+    chain = _chain_topology(sandbox)
+    check = exposure._reachable(load_asset(REPO / asset_path(FW48)), load_topology(sandbox / chain), AS_OF, 5)
+    r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", chain, "--kev", KEV,
+                "--standards", "data/controls", "--as-of", AS_OF, "--json")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: controls 실행 실패 {r.rc} {r.err}")
+    assert check.value is Tri.UNKNOWN and "탐색이 거기서 끊겼습니다" in check.evidence, check
+    assert "탐색이 거기서 끊겼습니다" in r.out and "닿는 길을 찾지 못했습니다. " not in r.out
+    assert "경로 일부가 추론이라" not in r.out
+
+
+def test_f18_paths_and_render_say_when_the_listing_is_not_everything(sandbox):
+    """`paths` · `render`: 경로 0개 옆에 '더 긴 길이 있다' 를 말한다 — '경로 0개' 만 보이면 '없음' 으로 읽힌다."""
+    chain = _chain_topology(sandbox)
+    p = run_cli("paths", "--topology", chain, "--target", "plc-fw48", "--as-of", AS_OF)
+    r = run_cli("render", "--topology", chain, "--target", "plc-fw48", "--as-of", AS_OF, "--out", "out/f18.html",
+                "--no-attack")
+    if p.rc != 0 or r.rc != 0:
+        pytest.fail(f"전제 깨짐: paths/render 실행 실패 {p.rc} {p.err} {r.rc} {r.err}")
+    assert "도달성: 미상" in p.out and "경로 0개" in p.out and "더 긴 길이 있습니다" in p.out, p.out
+    html = (sandbox / "out/f18.html").read_text(encoding="utf-8")
+    assert "이 목록은 전부가 아닙니다" in html and "더 긴 길이 있습니다" in html
+
+
+def test_f18_control_a_complete_listing_carries_no_note(sandbox):
+    """대조군: 탐색이 끊기지 않은 목록(참조 토폴로지의 fw48)에는 주의 문장이 없다."""
+    p = run_cli("paths", "--topology", TOPOLOGY, "--target", "plc-fw48", "--as-of", AS_OF)
+    assert p.rc == 0 and "[주의]" not in p.out and "남습니다" not in p.out
+
+
+def test_f18_blocking_candidates_do_not_report_zero_remaining_while_a_longer_route_remains(sandbox):
+    """참조 토폴로지의 프레스 셀(5홉): 끊으면 5홉 안의 경로가 0개가 되는 엣지 넷 중 셋은 6홉 길이 남는다 — 그렇게 말한다."""
+    from otai.paths import blocking_candidates, find_paths
+    from otai.topology import load_topology
+    topo = load_topology(REPO / TOPOLOGY)
+    zero = [c for c in blocking_candidates(topo, ["cell-press"], as_of=AS_OF, top=4, max_hops=5) if c.paths_remaining == 0]
+    longer = [bool(find_paths(topo.without(c.edge.key), "cell-press", as_of=AS_OF, max_hops=8)) for c in zero]
+    p = run_cli("paths", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF)
+    r = run_cli("render", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF, "--out", "out/f18b.html",
+                "--no-attack")
+    if sorted(longer) != [False, True, True, True] or p.rc != 0 or r.rc != 0:
+        pytest.fail(f"전제 깨짐: '0개 남음' 후보 {len(zero)}개 · 8홉에서 남는 길 {longer} · rc {p.rc} {r.rc}")
+    assert [getattr(c, "longer_remains", False) for c in zero] == longer
+    assert p.out.count("더 긴 길이 남습니다") == 3, p.out
+    assert (sandbox / "out/f18b.html").read_text(encoding="utf-8").count("더 긴 길이 남습니다") == 3
+
+
+def test_f18_web_attack_paths_and_mindmap_say_the_search_was_cut(sandbox, tmp_path, monkeypatch):
+    """웹: 공격 경로 응답의 `"paths": []` 옆에 '전부가 아니다' 가 실리고, 마인드맵의 도달성은 '아니오' 가 아니다."""
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from otai import api
+    from otai.repo import Repo
+    chain = _chain_topology(sandbox)
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    monkeypatch.setattr(api, "ROOT", sandbox)
+    db = str(tmp_path / "otai.db")
+    repo = Repo(db)
+    repo.put(support.load_body(asset_path(FW48)), AS_OF)
+    repo.close()
+    app = api.build_app(db=db, advisory_paths=[sandbox / A1], as_of=AS_OF, topology=sandbox / chain,
+                        kev_path=sandbox / KEV)
+    try:
+        c = TestClient(app)
+        if c.get("/api/exposures").status_code != 200:          # 전수 계산이 끝날 때까지 기다린다 (conftest 와 같은 방법)
+            pytest.fail("전제 깨짐: 전수 계산이 끝나지 않았습니다")
+        paths = c.get(f"/api/graphs/attack-paths?asset_id={FW48}").json()
+        mindmap = json.dumps(c.get(f"/api/assets/{FW48}/mindmap").json(), ensure_ascii=False)
+        item = [i for i in c.get("/api/actions").json()["items"] if i["asset_id"] == FW48][0]
+        search = paths.get("search") or {}
+        assert paths["paths"] == [] and search.get("complete") is False, paths.keys()
+        assert search.get("unlisted") == [{"entry": "internet", "hops": 6}] and "더 긴 길이 있습니다" in search.get("note", "")
+        assert "도달성 미상" in mindmap and "도달성 아니오" not in mindmap
+        assert item["bucket"] == "P?", (item["bucket"], item["fired_rules"])
+    finally:
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()
+
+
+def test_f18_control_web_attack_paths_of_a_complete_search_carry_no_marker(client):
+    """대조군: 끊기지 않은 탐색의 응답에는 표시가 없다 — 평소 응답 모양은 그대로다."""
+    body = client.get(f"/api/graphs/attack-paths?asset_id={FW48}").json()
+    assert body["paths"] and "search" not in body
+    assert all("longer_remains" not in b and "at_least" not in b for b in body["blocks"])
+
+
+# 전수 열거와 맞춰 보기 — 탐색을 줄이는 어떤 꾀도 넣지 않은 열거기(같은 엣지 재사용 금지 · 능력 규칙은 같다)
+def _f18_brute(topo, target: str, max_hops: int):
+    """[(진입점, (엣지 key, …), 엣지들, 마지막 능력)] — 스택 깊이 우선, 가지치기 없음."""
+    out = []
+    for entry in sorted(n.node_id for n in topo.entry_points):
+        stack = [(entry, frozenset({"network"}), ())]
+        while stack:
+            node, caps, hops = stack.pop()
+            if len(hops) >= max_hops:
+                continue
+            for e in topo.out_edges(node):
+                if not set(e.requires) <= caps or any(h.key == e.key for h in hops):
+                    continue
+                new_caps, new_hops = caps | set(e.grants), hops + (e,)
+                if e.dst == target:
+                    out.append((entry, tuple(h.key for h in new_hops), new_hops, new_caps))
+                else:
+                    stack.append((e.dst, new_caps, new_hops))
+    return out
+
+
+def _f18_reachable_at_any_length(topo, target: str) -> bool:
+    """홉 수 · 엣지 재사용 제한 없이, 어느 진입점에서든 한 홉 이상으로 표적에 닿는가 (고정점까지 반복)."""
+    states = {(n.node_id, frozenset({"network"})) for n in topo.entry_points}
+    arrived, grew = False, True
+    while grew:
+        grew = False
+        for node, caps in list(states):
+            for e in topo.out_edges(node):
+                if set(e.requires) <= caps:
+                    arrived = arrived or e.dst == target
+                    nxt = (e.dst, caps | set(e.grants))
+                    if nxt not in states:
+                        states.add(nxt)
+                        grew = True
+    return arrived
+
+
+def _f18_confirmed(edges) -> bool:
+    return all(e.status == "observed" for e in edges)
+
+
+def _f18_expected_verdict(topo, target, max_hops, cap=None) -> Tri:
+    """전수 열거가 정하는 판정. 확인 경로가 있으면 예 · 경로가 있거나 더 긴 길이 있으면 모름 · 어떤 길도 없으면 아니오."""
+    brute = _f18_brute(topo, target, max_hops)
+    if any(_f18_confirmed(es) and (cap is None or cap in caps) for _, _, es, caps in brute):
+        return Tri.TRUE
+    return Tri.UNKNOWN if brute or _f18_reachable_at_any_length(topo, target) else Tri.FALSE
+
+
+def _f18_compare(topo, target: str, max_hops: int, label: str) -> list:
+    """find_paths · evaluate_reachability · blocking_candidates 를 전수 열거와 비교해 어긋난 곳을 돌려준다."""
+    from otai.paths import blocking_candidates, evaluate_reachability, find_paths
+    bad = []
+    brute = _f18_brute(topo, target, max_hops)
+    found = find_paths(topo, target, as_of=AS_OF, max_hops=max_hops)
+    if sorted((p.entry, p.edge_keys, p.is_confirmed) for p in found) != sorted(
+            (entry, keys, _f18_confirmed(es)) for entry, keys, es, _ in brute):
+        bad.append(f"{label}: 경로 목록 {len(found)}개(확인 {sum(p.is_confirmed for p in found)}) ≠ 전수 {len(brute)}개"
+                   f"(확인 {sum(_f18_confirmed(es) for _, _, es, _ in brute)})")
+    node = topo.nodes[target]
+    if node.asset_id:
+        for cap in (None, "control_write"):
+            got = evaluate_reachability(topo, node.asset_id, as_of=AS_OF, max_hops=max_hops, require_capability=cap)
+            want = _f18_expected_verdict(topo, target, max_hops, cap)
+            if got.verdict is not want:
+                bad.append(f"{label}: 판정(능력 {cap}) {got.verdict} ≠ 전수 {want}")
+            if got.verdict is Tri.FALSE and _f18_brute(topo, target, len(topo.edges)):
+                bad.append(f"{label}: '아니오' 인데 홉 수를 풀면 경로가 있다")
+            if got.verdict is Tri.TRUE and not all(p.is_confirmed for p in got.confirmed_paths):
+                bad.append(f"{label}: 확인 경로 목록에 확인되지 않은 경로가 있다")
+    blocks = blocking_candidates(topo, [target], as_of=AS_OF, top=10_000, max_hops=max_hops)
+    if {c.edge.key for c in blocks} != {k for _, keys, _, _ in brute for k in keys}:
+        bad.append(f"{label}: 차단 후보 {len(blocks)}개 ≠ 전수 경로에 나오는 엣지")
+    for c in blocks:
+        pruned = topo.without(c.edge.key)
+        after = len(_f18_brute(pruned, target, max_hops))
+        if (c.paths_cut, c.paths_remaining) != (len(brute) - after, after):
+            bad.append(f"{label}: 차단 {c.edge.key} (끊김 {c.paths_cut} · 남음 {c.paths_remaining}) ≠ 전수 "
+                       f"({len(brute) - after} · {after})")
+        if after == 0 and getattr(c, "longer_remains", False) is not _f18_reachable_at_any_length(pruned, target):
+            bad.append(f"{label}: 차단 {c.edge.key} 뒤 남는 경로 0 — '더 긴 길이 남는다' 표시가 전수와 다르다")
+    return bad
+
+
+def _f18_random_topology(seed: int):
+    """작은 무작위 그래프: 능력 요구/부여 · 엣지 상태 셋 · 진입점 1~2개 · 순환 · 같은 두 노드 사이의 다른 관계."""
+    import random
+    from otai.topology import Edge, Node, Topology
+    rnd = random.Random(seed)
+    n = rnd.randint(4, 8)
+    names = ["n%d" % i for i in range(n)]
+    entries = set(rnd.sample(names, rnd.choice((1, 1, 2))))
+    target = rnd.choice(names)
+    nodes = {x: Node(node_id=x, node_type="server", purdue_level=3.0, zone="Z", label=x,
+                     asset_id=("tgt" if x == target else None), is_entry_point=x in entries) for x in names}
+    edges = []
+    for _ in range(rnd.randint(n, int(n * 2.5))):
+        edges.append(Edge(
+            src=rnd.choice(names), dst=rnd.choice(names),
+            edge_type=rnd.choice(("can_reach", "can_reach", "can_reach", "administers")),
+            status=rnd.choice(("observed",) * 6 + ("inferred",) * 3 + ("unknown",)),
+            requires=rnd.choice(((),) * 6 + (("network",),) * 2 + (("credentials",),) * 2 + (("code_exec",),)),
+            grants=rnd.choice(((),) * 3 + (("network",),) * 2 + (("credentials",),) * 3 + (("code_exec",),) * 2
+                              + (("control_write",),)),
+            evidence=dict(F18_EV)))
+    return Topology(nodes=nodes, edges=tuple(edges), provenance={"synthetic": True}, source_path="random"), target
+
+
+F18_SEEDS = range(400)
+
+
+def test_f18_control_the_random_graphs_cover_every_verdict_and_the_hard_cases():
+    """대조군: 무작위 그래프 400개가 판정 셋과 '상한 안에는 경로가 없고 더 긴 길만 있는' 경우를 담고 있다."""
+    seen, beyond = set(), 0
+    for seed in F18_SEEDS:
+        topo, target = _f18_random_topology(seed)
+        for hops in (3, 5):
+            seen.add(_f18_expected_verdict(topo, target, hops))
+            if not _f18_brute(topo, target, hops) and _f18_reachable_at_any_length(topo, target):
+                beyond += 1
+    assert seen == {Tri.TRUE, Tri.UNKNOWN, Tri.FALSE} and beyond >= 10, (seen, beyond)
+
+
+def test_f18_search_matches_brute_force_on_random_graphs():
+    """무작위 그래프 400개 × 3·5홉: 경로 목록 · 확인/미확인 · 판정(능력 유무) · 차단 후보의 두 수가 전수 열거와 같다."""
+    bad = []
+    for seed in F18_SEEDS:
+        topo, target = _f18_random_topology(seed)
+        for hops in (3, 5):
+            bad += _f18_compare(topo, target, hops, f"seed {seed} · {hops}홉")
+    assert bad == [], "%d곳이 다르다 — 처음 10곳: %s" % (len(bad), bad[:10])
+
+
+def test_f18_a_capped_listing_says_so_on_random_graphs(monkeypatch):
+    """목록 상한을 3으로 줄여도: 넘으면 '잘렸다' 를 싣고, 판정은 상한 없는 전수 열거와 같다."""
+    from otai import paths
+    bad = []
+    for seed in F18_SEEDS:
+        topo, target = _f18_random_topology(seed)
+        brute = _f18_brute(topo, target, 5)
+        found = paths.find_paths(topo, target, as_of=AS_OF, max_hops=5, max_paths=3)
+        if (len(found), getattr(found, "truncated", False)) != (min(len(brute), 3), len(brute) > 3):
+            bad.append(f"seed {seed}: {len(found)}개 · 잘림 {getattr(found, 'truncated', None)} ≠ 전수 {len(brute)}개")
+    monkeypatch.setattr(paths, "MAX_PATHS", 3)
+    for seed in F18_SEEDS:
+        topo, target = _f18_random_topology(seed)
+        for cap in (None, "control_write"):
+            got = paths.evaluate_reachability(topo, "tgt", as_of=AS_OF, max_hops=5, require_capability=cap).verdict
+            if got is not _f18_expected_verdict(topo, target, 5, cap):
+                bad.append(f"seed {seed}: 상한 3 에서 판정(능력 {cap}) {got} ≠ 전수")
+    assert bad == [], "%d곳이 다르다 — 처음 10곳: %s" % (len(bad), bad[:10])
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in (REPO / "fixtures" / "topology").glob("*.json")))
+def test_f18_control_committed_topologies_match_brute_force(name):
+    """대조군(회귀 방지): 커밋된 토폴로지에서는 5·8홉 모두 전수 열거와 같다 — 수정 전에도 같았고 뒤에도 같아야 한다."""
+    from otai.topology import load_topology
+    topo = load_topology(REPO / "fixtures" / "topology" / name)     # 사이트 프로파일 둘은 노드 0개로 읽힌다
+    bad = []
+    for hops in (5, 8):
+        for node in sorted(topo.nodes):
+            bad += [m for m in _f18_compare(topo, node, hops, f"{name} · {node} · {hops}홉") if "표시가 전수와" not in m]
+    assert bad == []
+
+
+def test_f18_control_reference_path_counts_are_pinned():
+    """대조군: 참조 토폴로지의 경로 수(5홉 → 8홉). F14 가 적어 둔 수 그대로다 — 탐색을 바꿔도 움직이지 않는다."""
+    from otai.paths import find_paths
+    from otai.topology import load_topology
+    topo = load_topology(REPO / TOPOLOGY)
+    count = lambda t, h: len(find_paths(topo, t, as_of=AS_OF, max_hops=h))        # noqa: E731
+    assert {t: (count(t, 5), count(t, 8)) for t in ("cell-press", "plc-fw48", "plc-r08pcpu", "hmi-l2-003")} == {
+        "cell-press": (2, 10), "plc-fw48": (6, 6), "plc-r08pcpu": (4, 4), "hmi-l2-003": (4, 4)}

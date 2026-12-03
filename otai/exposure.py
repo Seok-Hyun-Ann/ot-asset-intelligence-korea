@@ -31,7 +31,7 @@ from typing import List, Optional, Tuple
 
 from .logic import Tri
 from .model import Asset
-from .paths import CONTROL_WRITE, MAX_HOPS, evaluate_reachability
+from .paths import CAUSES_NOT_SEARCHED, CONTROL_WRITE, MAX_HOPS, evaluate_reachability
 from .topology import Topology
 
 KINDS = ("exposure", "configuration")
@@ -201,6 +201,11 @@ def _reachable(asset: Asset, topo: Optional[Topology], as_of: str,
                      "모든 구간이 확인된 경로가 있습니다")
     if r.verdict is Tri.FALSE:
         return Check("바깥에서 닿을 수 있음", Tri.FALSE, "닿는 길을 찾지 못했습니다")
+    if r.cause in CAUSES_NOT_SEARCHED:
+        # 추론 구간 때문이 아니라 **탐색이 끊겨서** 모르는 것이다 (ADR-052 F18)
+        return Check("바깥에서 닿을 수 있음", Tri.UNKNOWN,
+                     "%d홉 안에서는 닿는 길을 찾지 못했지만 탐색이 거기서 끊겼습니다 — "
+                     "더 긴 길이 있어 닿지 않는다고 단정하지 않습니다" % r.max_hops)
     return Check("바깥에서 닿을 수 있음", Tri.UNKNOWN,
                  "일부 구간이 추론이라 확정할 수 없습니다")
 

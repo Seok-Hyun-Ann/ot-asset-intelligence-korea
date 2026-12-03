@@ -25,7 +25,7 @@ from .lifecycle import LifecycleView
 from .logic import Tri
 from .capability import CONTROL_WRITE
 from .model import Asset
-from .paths import evaluate_reachability
+from .paths import evaluate_reachability, find_paths
 from .policy import DEFAULT_POLICY, Policy
 from .topology import Topology
 
@@ -190,6 +190,41 @@ def _external_zone(ctx: Context) -> Precondition:
         return Precondition("외부 상위 Zone 도달", Tri.UNKNOWN,
                             "진입점 %s 의 Purdue 레벨이 미상입니다 — 내부라고 "
                             "단정하지 않습니다" % ", ".join(unknown))
+    # 여기까지 오면 **목록에 있는** 확인 경로의 진입점은 모두 내부다. 그 목록이 전부인가 (ADR-052 F18):
+    # 외부(또는 레벨 미상) 진입점에서 오는 확인 경로가 홉 수 밖에 있거나, 열거가 잘려 목록에
+    # 못 들었을 수 있다. 그 진입점들만, 관측 엣지만으로 다시 본다.
+    outside = sorted(n.node_id for n in topo.entry_points
+                     if n.purdue_level is None or n.purdue_level >= 4.0)
+    reachable = {e for e, _ in r.reach}
+    again = [e for e in outside if e in reachable or not r.closure_complete]
+    node = topo.node_for_asset(ctx.asset.asset_id)
+    open_entries: List[str] = []
+    # 레벨을 아는 외부 진입점을 먼저 본다 — 거기서 확인 경로가 나오면 TRUE 다
+    for group in ([e for e in again if topo.nodes[e].purdue_level is not None],
+                  [e for e in again if topo.nodes[e].purdue_level is None]):
+        if not group:
+            continue
+        more = find_paths(topo, node.node_id, as_of=ctx.decision.as_of,
+                          max_hops=ctx.policy.max_hops, entry_ids=group,
+                          observed_only=True, stop_on_confirmed=True)
+        if more and topo.nodes[more[0].entry].purdue_level is not None:
+            return Precondition("외부 상위 Zone 도달", Tri.TRUE,
+                                "외부 진입점 %s 에서 확인 경로 존재" % more[0].entry)
+        if more:
+            return Precondition("외부 상위 Zone 도달", Tri.UNKNOWN,
+                                "진입점 %s 의 Purdue 레벨이 미상입니다 — 내부라고 "
+                                "단정하지 않습니다" % more[0].entry)
+        if more.reach:
+            open_entries += [e for e, _ in more.reach]
+        elif more.truncated or not more.closure_complete:
+            open_entries += group
+    if open_entries:
+        return Precondition(
+            "외부 상위 Zone 도달", Tri.UNKNOWN,
+            "외부(또는 레벨 미상) 진입점 %s 에서 관측 엣지만으로 닿는 길이 %d홉 안에는 없지만 "
+            "더 긴 길이 있습니다(또는 끝까지 보지 못했습니다) — 진입점이 모두 내부라고 단정하지 "
+            "않습니다. 정책의 max_hops 를 올리면 더 긴 경로까지 찾습니다"
+            % (", ".join(open_entries), ctx.policy.max_hops))
     return Precondition("외부 상위 Zone 도달", Tri.FALSE,
                         "확인 경로의 진입점이 모두 내부입니다")
 

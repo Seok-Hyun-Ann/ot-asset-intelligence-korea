@@ -17,7 +17,7 @@ from __future__ import annotations
 import html
 from typing import Dict, Optional, Sequence, Tuple
 
-from .paths import AttackPath, BlockingCandidate
+from .paths import AttackPath, BlockingCandidate, search_note
 from .topology import INFERRED, OBSERVED, UNKNOWN, Edge, Node, Topology
 
 # 레이아웃 상수 — 전부 고정. 난수도 물리 시뮬레이션도 없다.
@@ -204,6 +204,11 @@ def render_html(
     out.append("<h1>공격 경로 — %s</h1>" % _esc(target_label))
     out.append("<div class='meta'>as_of=%s · 토폴로지=%s · 경로 %d개</div>"
                % (_esc(as_of), _esc(topo.source_path), len(paths)))
+    # 목록이 전부가 아니면 그렇다고 말한다 — '경로 0개' 가 '경로 없음' 이 아니다 (ADR-052 F18)
+    note = search_note(paths)
+    if note:
+        out.append("<div class='warn'><b>이 목록은 전부가 아닙니다</b> — %s</div>"
+                   % _esc(note.replace("**", "")))
 
     if prov.get("synthetic"):
         out.append("<div class='warn'><b>합성 토폴로지</b> — %s<br>근거: %s</div>"
@@ -238,8 +243,9 @@ def render_html(
         out.append("<table><tr><th>엣지</th><th>끊기는 공격 경로</th>"
                    "<th>영향받는 정상 통신</th><th>남는 경로</th></tr>")
         for b in blocks:
-            out.append("<tr><td><code>%s</code></td><td>%d</td><td>%d</td><td>%d</td></tr>"
-                       % (_esc(b.edge.key), b.paths_cut, b.legitimate_flows_broken, b.paths_remaining))
+            out.append("<tr><td><code>%s</code></td><td>%d%s</td><td>%d</td><td>%s</td></tr>"
+                       % (_esc(b.edge.key), b.paths_cut, "개 이상" if b.at_least else "",
+                          b.legitimate_flows_broken, _esc(b.remaining_text)))
         out.append("</table>")
         out.append("<div class='meta'>점수 대신 정수 두 개로 제시합니다 — "
                    "\"경로 N개를 끊고 정상 통신 M개를 끊습니다\" (설계 원칙 P6).</div>")

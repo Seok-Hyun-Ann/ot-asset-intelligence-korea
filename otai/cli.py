@@ -26,7 +26,7 @@ from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve, e
                      load_policy, preview as policy_preview,
                      rollback as policy_rollback, save_policy)
 from .sources import compare_cvss, compare_products, link_advisories, provenance_table
-from .paths import blocking_candidates, evaluate_reachability, find_paths
+from .paths import blocking_candidates, evaluate_reachability, find_paths, search_note
 from .priority import LENS_PRESETS, evaluate_priority, sort_queue
 from .queue_view import render_queue
 from .render import render_html
@@ -181,6 +181,10 @@ def _cmd_paths(args) -> int:
                  "더 보려면 --limit)" % (len(paths), len(shown)))
     else:
         L.append("경로 %d개" % len(paths))
+    # 목록이 전부가 아니면(홉 수 밖의 길 · 잘린 열거) 그렇다고 말한다 — '0개' 가 '없음' 이 아니다 (ADR-052 F18)
+    note = search_note(paths)
+    if note:
+        L.append("[주의] %s" % note)
     for p in shown:
         L.append("  [%s] 확신도 %.2f · %d홉  %s" % (p.status, p.confidence, len(p.hops),
                                                  " -> ".join(p.nodes)))

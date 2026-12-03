@@ -34,7 +34,7 @@ from .lifecycle import from_advisory as lifecycle_from_advisory
 from .lifecycle import from_asset as lifecycle_from_asset
 from .lifecycle import resolve as lifecycle_resolve
 from .logic import Tri
-from .paths import blocking_candidates, evaluate_reachability, find_paths
+from .paths import blocking_candidates, evaluate_reachability, find_paths, search_note
 from .policy import DEFAULT_POLICY, active_policy, preview as policy_preview
 from .model import UnknownMethod
 from .priority import BUCKET_ORDER, BUCKET_PHRASES, LENS_PRESETS, evaluate_priority, sort_queue
@@ -1011,7 +1011,13 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         hops = CTX["policy"].max_hops
         paths = find_paths(topo, node.node_id, as_of=aov, max_hops=hops)
         blocks = blocking_candidates(topo, [node.node_id], as_of=aov, top=5, max_hops=hops)
+        # 목록이 전부가 아닐 때만 싣는다 — "paths": [] 가 '경로 없음' 으로 읽히지 않게 (ADR-052 F18)
+        note = search_note(paths)
+        cut = {} if note is None else {"search": {
+            "complete": False, "note": note, "max_hops": hops, "truncated": paths.truncated,
+            "unlisted": [{"entry": e, "hops": h} for e, h in paths.unlisted]}}
         return {
+            **cut,
             "available": True, "node": node.node_id, "label": node.label,
             "warning": topo.provenance.get("warning"),
             "graph": {
@@ -1034,7 +1040,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                       for p in paths],
             "blocks": [{"edge": b.edge.key, "cut": b.paths_cut,
                         "legit": b.legitimate_flows_broken,
-                        "remaining": b.paths_remaining} for b in blocks],
+                        "remaining": b.paths_remaining,
+                        **({"at_least": True} if b.at_least else {}),
+                        **({"longer_remains": True} if b.longer_remains else {})}
+                       for b in blocks],
         }
 
     # ---------------------------------------------------------------- 증거 비교

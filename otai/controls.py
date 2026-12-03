@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .logic import Tri
+from .paths import CAUSES_NOT_SEARCHED
 from .safeio import bounded_json_load
 
 #: 근거 상태 셋. **'양호'·'취약'·판정 어휘를 쓰지 않는다** (ADR-043).
@@ -318,6 +319,11 @@ def _gather(asset, findings, exposures, reachability, capture_endpoints,
             add("blocking_candidates",
                 "경로를 끊는 차단 후보와, 그때 영향받는 정상 통신을 함께 셉니다.",
                 "공격 경로 → 차단 후보")
+        elif v is Tri.UNKNOWN and getattr(reachability, "cause", "") in CAUSES_NOT_SEARCHED:
+            # 추론 구간 때문이 아니라 **탐색이 끊겨서** 모르는 것이다 (ADR-052 F18)
+            add("reachability",
+                "정해 둔 홉 수 안에서는 닿는 길을 찾지 못했지만 탐색이 거기서 끊겼습니다 — "
+                "더 긴 길이 있어 %s 확정하지 못했습니다." % obj)
         elif v is Tri.UNKNOWN:
             add("reachability",
                 "경로 일부가 추론이라 %s 확정하지 못했습니다." % obj)

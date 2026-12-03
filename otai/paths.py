@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
@@ -23,6 +24,10 @@ from .topology import INFERRED, OBSERVED, UNKNOWN, Edge, Node, Topology
 
 MAX_HOPS = 5      # NFR-PERF-002 의 전제
 MAX_PATHS = 500   # 경로 열거는 지수적이다 — 결정적으로 자른다 (R11 그래프 과밀)
+#: 탐색 한도 둘. 시계를 읽지 않고 **센다** — 같은 입력이면 같은 자리에서 멈춘다. 걸리면 결과에
+#: '다 못 봤다' 가 실리고, 그 결과로는 '경로 없음' 을 말하지 않는다 (ADR-052 F18).
+MAX_STATES = 200_000     # `_closure` 가 따라가는 (노드, 능력) 상태 수
+MAX_STEPS = 1_000_000    # 열거가 들여다보는 엣지 수
 
 # 경로 상태 — 엣지 상태에서 파생된다
 PATH_CONFIRMED = "confirmed"    # 모든 엣지 observed
@@ -104,83 +109,266 @@ def _score(edges: Sequence[Edge], as_of_date) -> Tuple[float, Optional[Edge]]:
     return round(worst, 4), worst_edge
 
 
+class PathList(tuple):
+    """`find_paths` 의 결과 — 경로 목록과, **그 목록이 어디서 잘렸는지** (ADR-052 F18).
+
+    `tuple` 이라서 `len()` · 순회 · 자르기는 그대로다. 잘림을 목록 옆에 싣는 까닭:
+    목록이 비었다는 것만으로는 '경로가 없다' 를 말할 수 없기 때문이다. 홉 수 상한 ·
+    `MAX_PATHS` · 작업량 한도 가운데 무엇이 탐색을 끊었는지 받는 쪽이 알아야 한다.
+    """
+    #: 열거를 다 하지 못했다 (`MAX_PATHS` · `MAX_STEPS` · 조기 종료) — 개수는 'N개 **이상**' 이다
+    truncated: bool = False
+    #: 닿는 진입점을 다 찾았다 (`MAX_STATES` 에 걸리지 않았다)
+    closure_complete: bool = True
+    max_hops: int = MAX_HOPS
+    #: (진입점, 최소 홉 수) — **홉 수 상한 없이** 표적에 닿는 진입점 전부. 비어 있고
+    #: `closure_complete` 일 때만 '경로 없음' 이다.
+    reach: Tuple[Tuple[str, int], ...] = ()
+
+    @property
+    def shortest(self) -> Optional[int]:
+        """상한 없이 본 가장 짧은 길의 홉 수. 닿지 않으면 None."""
+        return min((h for _, h in self.reach), default=None)
+
+    @property
+    def unlisted(self) -> Tuple[Tuple[str, int], ...]:
+        """표적에 닿지만 **목록에는 경로가 하나도 없는** 진입점 (진입점, 최소 홉 수).
+
+        홉 수 상한을 넘는 길만 있거나, 같은 연결을 두 번 지나야 하는 길이다.
+        열거가 잘렸으면(`truncated`) 아직 보지 않은 진입점도 여기 든다.
+        """
+        listed = {p.entry for p in self}
+        return tuple((e, h) for e, h in self.reach if e not in listed)
+
+    @property
+    def exhaustive(self) -> bool:
+        """아무것도 탐색을 끊지 않았다 — 목록이 곧 전부다 (목록에 없는 진입점의 길도 없다)."""
+        return not self.truncated and self.closure_complete and not self.unlisted
+
+
+def _path_list(paths, truncated, closure_complete, max_hops, reach) -> PathList:
+    out = PathList(paths)
+    out.truncated = truncated
+    out.closure_complete = closure_complete
+    out.max_hops = max_hops
+    out.reach = tuple(reach)
+    return out
+
+
+_START_CAPS = frozenset({NETWORK})
+
+
+def _moves(topo: Topology, node_id: str, caps: FrozenSet[str], observed_only: bool,
+           skip_key: Optional[str]):
+    """이 상태에서 지날 수 있는 엣지와 지난 뒤의 능력. 엣지는 key 순이다 (인덱스가 정렬해 둔다)."""
+    for edge in topo.out_edges(node_id):
+        if observed_only and edge.status != OBSERVED:
+            continue
+        # 전제조건: 요구 능력을 이미 갖고 있어야 지나갈 수 있다
+        if edge.requires and not caps.issuperset(edge.requires):
+            continue
+        if skip_key is not None and edge.key == skip_key:
+            continue
+        if not edge.grants or caps.issuperset(edge.grants):
+            yield edge, caps
+        else:
+            yield edge, caps | frozenset(edge.grants)
+
+
+def _closure(topo: Topology, target_id: str, entry_ids: Sequence[str], observed_only: bool = False,
+             require_capability: Optional[str] = None, skip_key: Optional[str] = None):
+    """**홉 수 상한 없이** 상태 `(노드, 능력)` 을 끝까지 따라간다.
+
+    돌려주는 것: (상태 → 표적까지 남은 최소 홉 수, 진입점별 최소 홉 수, 다 봤는가).
+
+    '경로 없음' 을 말해도 되는지는 이것이 정한다 (ADR-052 F18). 같은 엣지를 다시 지나는 길도
+    세므로 `find_paths` 가 열거하는 경로보다 **넓다** — 여기서 닿지 않으면 어떤 경로도 없다.
+    남은 홉 수는 열거의 가지치기에도 쓴다: 남은 홉으로 표적에 닿을 수 없는 가지는 들어가지 않는다.
+    상태 수가 `MAX_STATES` 를 넘으면 멈추고 '다 못 봤다' 고 돌려준다.
+    """
+    starts = [(e, _START_CAPS) for e in entry_ids]
+    seen = set(starts)
+    queue = deque(starts)
+    rev: Dict[tuple, list] = {}
+    complete = True
+    while queue:
+        state = queue.popleft()
+        for edge, caps in _moves(topo, state[0], state[1], observed_only, skip_key):
+            nxt = (edge.dst, caps)
+            rev.setdefault(nxt, []).append(state)
+            if nxt not in seen:
+                if len(seen) >= MAX_STATES:
+                    complete = False
+                    continue
+                seen.add(nxt)
+                queue.append(nxt)
+
+    # 표적에 **도착한** 상태에서 거꾸로 — 각 상태에서 표적까지 남은 최소 홉 수
+    dist = {s: 0 for s in rev
+            if s[0] == target_id and (require_capability is None or require_capability in s[1])}
+    queue = deque(dist)
+    while queue:
+        state = queue.popleft()
+        for prev in rev.get(state, ()):
+            if prev not in dist:
+                dist[prev] = dist[state] + 1
+                queue.append(prev)
+
+    # 진입점이 곧 표적이어도 경로는 한 홉 이상이다 — 출발 상태의 값은 '첫 홉 + 그다음 상태의 값' 으로 센다
+    reach = []
+    for entry in entry_ids:
+        best = None
+        for edge, caps in _moves(topo, entry, _START_CAPS, observed_only, skip_key):
+            left = dist.get((edge.dst, caps))
+            if left is not None and (best is None or left + 1 < best):
+                best = left + 1
+        if best is not None:
+            reach.append((entry, best))
+    return dist, tuple(reach), complete
+
+
+def _search(
+    topo: Topology,
+    target_id: str,
+    as_of_date,
+    max_hops: int,
+    entry_ids: Sequence[str],
+    max_paths: int,
+    stop_on_confirmed: bool = False,
+    observed_only: bool = False,
+    require_capability: Optional[str] = None,
+    stop_on_first: bool = False,
+    closure=None,
+) -> PathList:
+    """홉 수 안의 경로를 **빠짐없이** 열거한다 — 같은 엣지를 두 번 지나지 않는 모든 길 (ADR-052 F18).
+
+    전에는 한 번 지난 `(노드, 능력)` 상태를 다시 들어가지 않았다. 그 상태에 먼 갈래로 먼저 닿으면
+    홉이 모자라 거기서 끊기고, 가까운 갈래는 '이미 본 상태' 라 버려졌다 — 4홉 경로가 있는데 0개.
+    지금은 상태를 다시 들어가되, 남은 홉으로 표적에 닿을 수 없는 가지만 `_closure` 의 값으로 친다.
+    """
+    # `closure` 는 같은 (토폴로지 · 표적 · 진입점 · 조건) 으로 이미 계산한 값을 다시 쓸 때만 넘긴다
+    dist, reach, complete = closure or _closure(topo, target_id, entry_ids, observed_only,
+                                                require_capability)
+    results: List[AttackPath] = []
+    truncated = False
+    steps = 0
+    keys: Dict[int, str] = {}       # id(edge) → key. key 는 부를 때마다 문자열을 만든다 — 한 번만 만든다
+
+    for entry_id in entry_ids:
+        if truncated:
+            break
+        stack: List[Tuple[str, FrozenSet[str], Tuple[Hop, ...]]] = [(entry_id, _START_CAPS, ())]
+        while stack and not truncated:
+            node_id, caps, hops = stack.pop()
+            if len(hops) >= max_hops:
+                continue
+            used = {keys[id(h.edge)] for h in hops}
+            for edge, new_caps in _moves(topo, node_id, caps, observed_only, None):
+                steps += 1
+                if steps > MAX_STEPS:
+                    truncated = True
+                    break
+                key = keys.get(id(edge))
+                if key is None:
+                    key = keys[id(edge)] = edge.key
+                if key in used:
+                    continue  # 같은 엣지 재사용 금지 (순환 방지)
+                if complete:
+                    # 남은 홉으로 표적에 닿을 수 없으면 들어가지 않는다. 이 값은 엣지 재사용까지
+                    # 허용하고 센 것이라 실제보다 작거나 같다 — 있는 경로를 치지 않는다.
+                    left = dist.get((edge.dst, new_caps))
+                    if left is None or len(hops) + 1 + left > max_hops:
+                        continue
+                if edge.dst == target_id:
+                    if require_capability is not None and require_capability not in new_caps:
+                        continue
+                    if len(results) >= max_paths:
+                        truncated = True    # 하나 더 있다는 것을 **본 뒤에** 잘렸다고 한다
+                        break
+                    new_hops = hops + (Hop(edge, new_caps),)
+                    edges = [h.edge for h in new_hops]
+                    conf, weakest = _score(edges, as_of_date)
+                    status = _path_status(edges)
+                    results.append(
+                        AttackPath(
+                            entry=entry_id,
+                            target=target_id,
+                            hops=new_hops,
+                            status=status,
+                            confidence=conf,
+                            weakest=weakest,
+                        )
+                    )
+                    if stop_on_first or (stop_on_confirmed and status == PATH_CONFIRMED):
+                        truncated = True    # 일부러 멈췄다 — 목록은 전부가 아니다
+                        break
+                    continue
+                stack.append((edge.dst, new_caps, hops + (Hop(edge, new_caps),)))
+
+    # 결정적 정렬: 확인된 경로 우선, 짧은 것 우선, 확신도 높은 것 우선
+    order = {PATH_CONFIRMED: 0, PATH_INFERRED: 1, PATH_UNKNOWN: 2}
+    results.sort(key=lambda p: (order[p.status], len(p.hops), -p.confidence, p.edge_keys))
+    out = _path_list(results, truncated, complete, max_hops, reach)
+    out._closure = (dist, reach, complete)
+    return out
+
+
+def _entry_ids(topo: Topology, entry_ids: Optional[Sequence[str]]) -> List[str]:
+    return sorted(entry_ids) if entry_ids else [n.node_id for n in topo.entry_points]
+
+
 def find_paths(
     topo: Topology,
     target_id: str,
     as_of: Optional[str] = None,
     max_hops: int = MAX_HOPS,
     entry_ids: Optional[Sequence[str]] = None,
-    max_paths: int = MAX_PATHS,
+    max_paths: Optional[int] = None,
     stop_on_confirmed: bool = False,
-) -> Tuple[AttackPath, ...]:
+    observed_only: bool = False,
+) -> PathList:
     """진입점에서 target 까지의 공격 경로를 능력 상태 전이로 탐색한다.
+
+    돌려주는 것은 `max_hops` 안의, 같은 엣지를 두 번 지나지 않는 경로 **전부**다(`max_paths` 까지).
+    목록이 어디서 잘렸는지는 결과에 실려 있다 (`PathList.truncated` · `.unlisted` · `.exhaustive`) —
+    **빈 목록을 '경로 없음' 으로 읽지 않는다.** 그 판정은 `evaluate_reachability` 가 한다.
 
     `stop_on_confirmed=True` 면 확인 경로를 하나 찾는 즉시 멈춘다 — 도달성
     판정에는 존재 여부만 필요하고 전수 열거는 필요 없다.
+    `observed_only=True` 면 관측 엣지만 지난다 — 나오는 경로는 전부 확인된 경로다.
     """
     as_of_date = parse_ts(as_of) if as_of else None
-    entries = [topo.nodes[e] for e in entry_ids] if entry_ids else list(topo.entry_points)
+    for e in entry_ids or ():
+        topo.nodes[e]       # 없는 진입점은 전처럼 KeyError
+    return _search(topo, target_id, as_of_date, max_hops, _entry_ids(topo, entry_ids),
+                   MAX_PATHS if max_paths is None else max_paths,
+                   stop_on_confirmed=stop_on_confirmed, observed_only=observed_only)
 
-    results: List[AttackPath] = []
-    for entry in sorted(entries, key=lambda n: n.node_id):
-        # 상한·조기 종료는 진입점 루프 바깥에서도 지켜져야 한다
-        if len(results) >= max_paths:
-            break
-        if stop_on_confirmed and any(p.is_confirmed for p in results):
-            break
-        # 상태 = (노드, 능력) — 같은 노드도 능력이 다르면 다시 방문한다
-        start = (entry.node_id, frozenset({NETWORK}))
-        stack: List[Tuple[Tuple[str, FrozenSet[str]], List[Hop]]] = [(start, [])]
-        seen = {start}
 
-        while stack:
-            (node_id, caps), hops = stack.pop()
-            if len(hops) >= max_hops:
-                continue
+def search_note(paths: Sequence[AttackPath]) -> Optional[str]:
+    """경로 목록이 **전부가 아닐 때** 그 사실을 한 문장으로. 전부면 None.
 
-            for edge in topo.out_edges(node_id):  # 인덱스가 key 순으로 정렬해 둔다
-                # 전제조건: 요구 능력을 이미 갖고 있어야 지나갈 수 있다
-                if not set(edge.requires) <= caps:
-                    continue
-                if any(h.edge.key == edge.key for h in hops):
-                    continue  # 같은 엣지 재사용 금지 (순환 방지)
-
-                new_caps = caps | set(edge.grants)
-                new_hops = hops + [Hop(edge, frozenset(new_caps))]
-
-                if edge.dst == target_id:
-                    edges = [h.edge for h in new_hops]
-                    conf, weakest = _score(edges, as_of_date)
-                    status = _path_status(edges)
-                    results.append(
-                        AttackPath(
-                            entry=entry.node_id,
-                            target=target_id,
-                            hops=tuple(new_hops),
-                            status=status,
-                            confidence=conf,
-                            weakest=weakest,
-                        )
-                    )
-                    if stop_on_confirmed and status == PATH_CONFIRMED:
-                        stack = []
-                        break
-                    if len(results) >= max_paths:
-                        stack = []
-                        break
-                    continue
-
-                state = (edge.dst, frozenset(new_caps))
-                if state not in seen:
-                    seen.add(state)
-                    stack.append((state, new_hops))
-
-    # 결정적 정렬: 확인된 경로 우선, 짧은 것 우선, 확신도 높은 것 우선
-    order = {PATH_CONFIRMED: 0, PATH_INFERRED: 1, PATH_UNKNOWN: 2}
-    return tuple(sorted(
-        results,
-        key=lambda p: (order[p.status], len(p.hops), -p.confidence, p.edge_keys),
-    ))
+    `paths` · `render` · 웹의 공격 경로가 목록 옆에 이 문장을 싣는다. 안 실으면 '경로 0개' 가
+    '경로 없음' 으로, '500개' 가 '500개뿐' 으로 읽힌다 (ADR-052 F18).
+    """
+    if not isinstance(paths, PathList):
+        return None
+    notes = []
+    if paths.truncated:
+        notes.append("경로가 %d개 **이상**입니다 — 열거를 여기서 멈췄습니다 (전부가 아닙니다)" % len(paths))
+    if not paths.closure_complete:
+        notes.append("탐색을 끝까지 하지 못했습니다 — 여기 없는 경로가 있을 수 있습니다")
+    elif not paths.truncated and paths.unlisted:
+        far = [(e, h) for e, h in paths.unlisted if h > paths.max_hops]
+        near = [e for e, h in paths.unlisted if h <= paths.max_hops]
+        if far:
+            notes.append("진입점 %s 에서는 %d홉 안에 경로가 없지만 **더 긴 길이 있습니다** (가장 짧은 것 %d홉) — "
+                         "경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 올리면 더 긴 경로까지 찾습니다"
+                         % (", ".join(e for e, _ in far), paths.max_hops, min(h for _, h in far)))
+        if near:
+            notes.append("진입점 %s 에서는 같은 연결을 두 번 지나야 닿습니다 — 그런 길은 경로 목록에 싣지 않습니다"
+                         % ", ".join(near))
+    return " · ".join(notes) if notes else None
 
 
 # --------------------------------------------------------------------------
@@ -193,6 +381,31 @@ class Reachability:
     unconfirmed_paths: Tuple[AttackPath, ...]
     blocking_edges: Tuple[Edge, ...]
     reason: str
+    #: 판정의 까닭 — 기계가 읽는 값(`CAUSE_*`). 받는 쪽이 `reason` 문장을 뜯어 보지 않게 한다.
+    cause: str = ""
+    #: 경로 열거가 잘렸다 — `confirmed_paths` · `unconfirmed_paths` 는 전부가 아니다 (ADR-052 F18)
+    truncated: bool = False
+    #: 닿는 진입점을 다 찾았다. False 면 `reach` 도 전부가 아니다
+    closure_complete: bool = True
+    #: 홉 수 상한 **없이** 이 자산에 닿는 진입점 (진입점, 최소 홉 수)
+    reach: Tuple[Tuple[str, int], ...] = ()
+    max_hops: int = MAX_HOPS
+
+
+CAUSE_NO_TOPOLOGY = "no_topology"
+CAUSE_NOT_IN_TOPOLOGY = "not_in_topology"
+CAUSE_NO_ENTRY_POINT = "no_entry_point"
+CAUSE_CONFIRMED = "confirmed_path"
+CAUSE_UNCONFIRMED = "unconfirmed_path"
+CAUSE_NO_CAPABILITY = "no_capability_evidence"
+CAUSE_BEYOND_HOPS = "beyond_max_hops"      # 홉 수 안에는 없고 더 긴 길이 있다
+CAUSE_UNLISTED = "unlisted_path"           # 같은 연결을 두 번 지나야 닿는다 — 목록에 싣지 않는 길
+CAUSE_SEARCH_CUT = "search_cut"            # 탐색 한도에 걸려 끝까지 보지 못했다
+CAUSE_EDGES_INCOMPLETE = "edges_incomplete"
+CAUSE_NO_PATH = "no_path"
+
+#: 탐색이 끊겨서 '모름' 인 까닭들 — 받는 쪽은 이것을 '일부 구간이 추론' 으로 읽으면 안 된다
+CAUSES_NOT_SEARCHED = (CAUSE_BEYOND_HOPS, CAUSE_UNLISTED, CAUSE_SEARCH_CUT)
 
 
 def evaluate_reachability(
@@ -211,19 +424,27 @@ def evaluate_reachability(
       그래프에 자산이 아예 없음                     → UNKNOWN  ← false safe 방지
       **진입점이 선언되지 않음**                    → UNKNOWN  ← false safe 방지
       **경로는 있으나 요구 능력의 근거가 없음**       → UNKNOWN  ← false safe 방지
+      **홉 수 안에는 없으나 더 긴 길이 있음**         → UNKNOWN  ← false safe 방지 (ADR-052 F18)
+      **탐색이 한도에 걸려 끝까지 보지 못함**         → UNKNOWN  ← false safe 방지 (ADR-052 F18)
+
+    `FALSE` 는 **아무것도 끊지 않은 탐색**에서만 나온다: 홉 수 상한 없이 끝까지 따라가도
+    (`_closure`) 어느 진입점에서도 닿지 않을 때다. 홉 수는 '어디까지 열거하나' 이지 '어디부터
+    없다고 하나' 가 아니다 — 그래서 정책의 `max_hops` 를 올리면 '모름' 이 '확인' 으로 바뀐다.
 
     뒤의 두 줄이 ADR-045 에서 더해졌다. 셋째 줄(FALSE)이 그 둘을 함께 삼키고 있었다 —
     캡처에서 만든 토폴로지는 **진입점이 0개**이고(`capture.py` 는 그 값을 모른다),
     `grants` 는 선택 필드다. 둘 다 '모른다' 인데 '닿지 않는다' 로 접혔다.
     """
     if topo is None:
-        return Reachability(Tri.UNKNOWN, (), (), (), "토폴로지가 로드되지 않음")
+        return Reachability(Tri.UNKNOWN, (), (), (), "토폴로지가 로드되지 않음",
+                            cause=CAUSE_NO_TOPOLOGY)
 
     node = topo.node_for_asset(asset_id)
     if node is None:
         return Reachability(
             Tri.UNKNOWN, (), (), (),
             "이 자산이 토폴로지에 없습니다 — 도달 불가로 단정하지 않습니다",
+            cause=CAUSE_NOT_IN_TOPOLOGY,
         )
 
     # 진입점을 모르면 '닿지 않는다' 가 아니라 '모른다' 다. 캡처에서 만든 토폴로지는
@@ -232,10 +453,12 @@ def evaluate_reachability(
         return Reachability(
             Tri.UNKNOWN, (), (), (),
             "토폴로지에 진입점이 선언되지 않았습니다 — 도달 불가로 단정하지 않습니다",
+            cause=CAUSE_NO_ENTRY_POINT,
         )
 
-    paths = find_paths(topo, node.node_id, as_of=as_of, max_hops=max_hops)
-    unfiltered = len(paths)
+    found = find_paths(topo, node.node_id, as_of=as_of, max_hops=max_hops)
+    unfiltered = len(found)
+    paths = tuple(found)
     if require_capability:
         paths = tuple(
             p for p in paths
@@ -244,32 +467,97 @@ def evaluate_reachability(
 
     confirmed = tuple(p for p in paths if p.is_confirmed)
     others = tuple(p for p in paths if not p.is_confirmed)
+    as_of_date = parse_ts(as_of) if as_of else None
+    entries = _entry_ids(topo, None)
+    #: 받는 쪽이 '다 본 것인가' 를 알 수 있게 모든 답에 싣는다
+    cut = dict(truncated=found.truncated, closure_complete=found.closure_complete,
+               reach=found.reach, max_hops=max_hops)
+
+    # 열거가 잘렸으면 목록에 확인 경로가 없다고 해서 확인 경로가 없는 것이 아니다. 관측 엣지만으로
+    # (요구 능력이 있으면 그 능력으로) 닿는 경로가 하나라도 있는지 따로 찾는다 — 있으면 TRUE 다.
+    confirmed_searched = True
+    if not confirmed and found.truncated:
+        probe = _search(topo, node.node_id, as_of_date, max_hops, entries, 1,
+                        observed_only=True, require_capability=require_capability,
+                        stop_on_first=True)
+        confirmed = tuple(probe)
+        confirmed_searched = bool(probe) or (probe.closure_complete and not probe.truncated)
 
     if confirmed:
+        if found.truncated:
+            return Reachability(
+                Tri.TRUE, confirmed, others, (),
+                "관측 엣지만으로 이루어진 경로 %d개 이상 — 경로가 많아 %d개에서 열거를 멈췄습니다"
+                % (len(confirmed), unfiltered),
+                cause=CAUSE_CONFIRMED, **cut)
         return Reachability(
             Tri.TRUE, confirmed, others, (),
             "관측 엣지만으로 이루어진 경로 %d개" % len(confirmed),
-        )
+            cause=CAUSE_CONFIRMED, **cut)
     if others:
         blocking = []
         for p in others:
             for h in p.hops:
                 if h.edge.status != OBSERVED and h.edge not in blocking:
                     blocking.append(h.edge)
+        if not found.truncated:
+            return Reachability(
+                Tri.UNKNOWN, (), others, tuple(blocking),
+                "경로 %d개가 있으나 모두 추론·미상 엣지를 포함합니다 (추론은 확정으로 승격하지 않습니다)"
+                % len(others),
+                cause=CAUSE_UNCONFIRMED, **cut)
+        if confirmed_searched:
+            return Reachability(
+                Tri.UNKNOWN, (), others, tuple(blocking),
+                "경로가 %d개 이상 있으나(많아서 열거를 멈췄습니다) 관측 엣지만으로 이루어진 경로는 "
+                "없습니다 (추론은 확정으로 승격하지 않습니다)" % len(others),
+                cause=CAUSE_UNCONFIRMED, **cut)
         return Reachability(
             Tri.UNKNOWN, (), others, tuple(blocking),
-            "경로 %d개가 있으나 모두 추론·미상 엣지를 포함합니다 (추론은 확정으로 승격하지 않습니다)"
-            % len(others),
-        )
+            "경로가 %d개 이상 있으나(많아서 열거를 멈췄습니다) 관측 엣지만으로 이루어진 경로가 "
+            "있는지는 끝까지 보지 못했습니다" % len(others),
+            cause=CAUSE_SEARCH_CUT, **cut)
     # 능력 필터가 비어 있지 않던 목록을 비웠다면, 경로는 **있다**. 없는 것은
     # 그 경로가 요구 능력을 준다는 근거다. 둘을 같은 문장으로 말하면 거짓이 된다.
     if require_capability and unfiltered:
         return Reachability(
             Tri.UNKNOWN, (), (), (),
-            "경로 %d개가 있으나 %s 능력을 얻는다는 근거가 없습니다 — 능력은 CVSS "
+            "경로 %d개%s 있으나 %s 능력을 얻는다는 근거가 없습니다 — 능력은 CVSS "
             "벡터에서만 도출하고, 없는 능력을 지어내지 않습니다 (R06)"
-            % (unfiltered, require_capability),
-        )
+            % (unfiltered, " 이상이" if found.truncated else "가", require_capability),
+            cause=CAUSE_NO_CAPABILITY, **cut)
+
+    # ── 여기부터는 홉 수 안에서 찾은 경로가 **0개**다. 0개가 '없음' 인지는 탐색이 끊겼는지에 달렸다 (F18).
+    if found.truncated or not found.closure_complete:
+        return Reachability(
+            Tri.UNKNOWN, (), (), (),
+            "경로 탐색이 한도에 걸려 끝까지 보지 못했습니다 — 경로가 없다고 단정하지 않습니다",
+            cause=CAUSE_SEARCH_CUT, **cut)
+    if found.reach:
+        shortest = found.shortest
+        if shortest > max_hops:
+            # '올리면 따라간다' 는 말은 확인하고 한다: 그 홉 수로 실제 열거되는 경로가 있는가.
+            follows = _search(topo, node.node_id, as_of_date, shortest, entries, 1,
+                              stop_on_first=True, closure=found._closure)
+            if follows:
+                return Reachability(
+                    Tri.UNKNOWN, (), (), (),
+                    "%d홉 안에는 경로가 없지만 **더 긴 경로가 있습니다** (가장 짧은 것 %d홉) — "
+                    "경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 %d 이상으로 올리면 그 경로를 "
+                    "따라가 확인합니다" % (max_hops, shortest, shortest),
+                    cause=CAUSE_BEYOND_HOPS, **cut)
+            return Reachability(
+                Tri.UNKNOWN, (), (), (),
+                "%d홉 안에는 경로가 없지만 **더 긴 길이 있습니다** (가장 짧은 것 %d홉 · 같은 연결을 "
+                "두 번 지나는 길) — 경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 올리면 더 긴 "
+                "경로까지 찾지만, 같은 연결을 두 번 지나는 길은 경로 목록에 싣지 않습니다"
+                % (max_hops, shortest),
+                cause=CAUSE_BEYOND_HOPS, **cut)
+        return Reachability(
+            Tri.UNKNOWN, (), (), (),
+            "같은 연결을 두 번 지나야 닿는 길이 있습니다 (%d홉) — 그런 길은 경로 목록에 싣지 "
+            "않지만, 닿지 않는다는 뜻이 아닙니다" % shortest,
+            cause=CAUSE_UNLISTED, **cut)
     # **캡처에서 나온 토폴로지에 없는 엣지는 '없는 엣지' 가 아니다** (ADR-039).
     # 캡처는 시간 창이고, 그 창에 안 쓰인 경로는 그냥 안 보였을 뿐이다. 여기서
     # FALSE 를 말하면 공장에 대해 '닿지 않는다' 고 단정하는 것이다 — 실제 공개
@@ -280,11 +568,12 @@ def evaluate_reachability(
             Tri.UNKNOWN, (), (), (),
             "%s — 닿는 길을 보지 못했을 뿐이고 **경로가 없다는 뜻이 아닙니다.**"
             % incomplete,
-        )
+            cause=CAUSE_EDGES_INCOMPLETE, **cut)
+    # 홉 수 상한 없이 끝까지 따라가도 어느 진입점에서도 닿지 않는다 — 이때만 '없음' 이다.
     return Reachability(
         Tri.FALSE, (), (), (),
         "토폴로지상 진입점에서 도달하는 경로가 없습니다",
-    )
+        cause=CAUSE_NO_PATH, **cut)
 
 
 #: 엣지 부재를 '없음' 으로 읽을 수 **없는** 출처. 관측 창에서 나온 것들이다.
@@ -335,10 +624,28 @@ class BlockingCandidate:
     paths_cut: int
     paths_remaining: int
     legitimate_flows_broken: int
+    #: 경로 열거가 잘려서 두 수가 **'이상'** 이다 (ADR-052 F18)
+    at_least: bool = False
+    #: 홉 수 안의 경로는 0개가 되지만 **더 긴 길이 남는다** — '남는 경로 0' 이 '막혔다' 가 아니다
+    longer_remains: bool = False
+
+    @property
+    def remaining_text(self) -> str:
+        """'남는 경로' 칸에 쓸 말. 수만 쓰면 잘린 탐색의 0 이 '다 막혔다' 로 읽힌다."""
+        if self.longer_remains:
+            return "%d (더 긴 길이 남습니다)" % self.paths_remaining
+        # 잘린 열거에서 0 이 나왔다면 그 엣지 없이 다시 찾아 본 뒤의 0 이다 — '이상' 을 붙이지 않는다
+        if self.at_least and self.paths_remaining:
+            return "%d개 이상" % self.paths_remaining
+        return "%d" % self.paths_remaining
 
     def describe(self) -> str:
-        return "%s : 공격 경로 %d개 차단, 정상 통신 %d개 영향" % (
-            self.edge.key, self.paths_cut, self.legitimate_flows_broken)
+        text = "%s : 공격 경로 %d개%s 차단, 정상 통신 %d개 영향" % (
+            self.edge.key, self.paths_cut, " 이상" if self.at_least else "",
+            self.legitimate_flows_broken)
+        if self.longer_remains:
+            text += " — 이 홉 수 안의 경로는 모두 끊기지만 더 긴 길이 남습니다"
+        return text
 
 
 def blocking_candidates(
@@ -352,34 +659,60 @@ def blocking_candidates(
 
     **점수를 만들지 않는다** (설계 원칙 P6). 정수 두 개가 "왜 이 차단점인가"에
     직접 답한다 — 가중 합산 점수는 답하지 못한다.
+
+    두 수는 `max_hops` 안의 경로를 센 것이다. 그래서 '남는 경로 0' 은 두 가지를 따로 말한다
+    (ADR-052 F18): 열거가 잘렸으면 `at_least`(두 수 모두 '이상'), 홉 수 안에서는 0개지만 그 엣지
+    없이도 더 긴 길로 닿으면 `longer_remains`. 둘 다 아닐 때만 '끊으면 닿지 않는다' 다.
     """
-    baseline: Dict[str, Tuple[AttackPath, ...]] = {
+    baseline: Dict[str, PathList] = {
         t: find_paths(topo, t, as_of=as_of, max_hops=max_hops) for t in target_ids
     }
     total_before = sum(len(v) for v in baseline.values())
     if total_before == 0:
         return ()
+    exact = not any(v.truncated for v in baseline.values())
+    entries = _entry_ids(topo, None)
 
-    # 후보는 실제로 어떤 공격 경로에 등장하는 엣지뿐이다
-    used = []
+    # 후보는 실제로 어떤 공격 경로에 등장하는 엣지뿐이다. 엣지마다 그 엣지를 지나는 경로 수를 센다.
+    used: Dict[str, Edge] = {}
+    through: Dict[str, int] = {}
     for paths in baseline.values():
         for p in paths:
+            for key in set(p.edge_keys):
+                through[key] = through.get(key, 0) + 1
             for h in p.hops:
-                if h.edge.key not in [e.key for e in used]:
-                    used.append(h.edge)
+                used.setdefault(h.edge.key, h.edge)
 
     out: List[BlockingCandidate] = []
-    for edge in used:
-        pruned = topo.without(edge.key)
-        after = sum(len(find_paths(pruned, t, as_of=as_of, max_hops=max_hops))
-                    for t in target_ids)
+    for key, edge in used.items():
+        # 엣지를 끊으면 사라지는 것은 **그 엣지를 지나는 경로**이고 새로 생기는 경로는 없다. 열거가
+        # 빠짐없으면 다시 찾지 않아도 두 수가 정확하다. 잘렸으면 둘 다 '이상' 이다.
+        cut = through[key]
+        after = total_before - cut
+        longer = False
+        if after == 0:
+            # '0개 남음' 은 끊긴 탐색에서 나오면 안 된다 (F18). 그 엣지 없이 다시 본다.
+            for t in target_ids:
+                if not exact:
+                    again = _search(topo.without(key), t, None, max_hops, entries, 1,
+                                    stop_on_first=True)
+                    after += len(again)
+                    if again:
+                        continue
+                    reach, complete = again.reach, again.closure_complete and not again.truncated
+                else:
+                    _, reach, complete = _closure(topo, t, entries, skip_key=key)
+                if reach or not complete:
+                    longer = True       # 홉 수 밖의 길(또는 다 보지 못한 길)이 남는다
         broken = 1 if edge.legitimate else 0
         out.append(
             BlockingCandidate(
                 edge=edge,
-                paths_cut=total_before - after,
+                paths_cut=cut,
                 paths_remaining=after,
                 legitimate_flows_broken=broken,
+                at_least=not exact,
+                longer_remains=longer and after == 0,
             )
         )
 
