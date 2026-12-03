@@ -4517,3 +4517,222 @@ def test_f24_help_and_readme_say_where_ask_saves():
 def test_f24_control_ask_out_still_saves_where_it_is_told(sandbox, monkeypatch):
     """대조군: --out 을 주면 그 폴더에 쓴다 — 고치기 전에도 그랬다."""
     assert _f24_ask(sandbox, monkeypatch, "--out", "mine/devices") == "mine/devices/my-plc-01.json"
+
+
+# ── O9b · 읽는 곳이 틀린 입력을 그냥 ValueError 로 거부한다 — O9 가 닿지 않아 추적 출력으로 나온다
+def _o9b_write(sandbox: Path, name: str, doc) -> str:
+    (sandbox / name).write_text(doc if isinstance(doc, str) else json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return name
+
+
+def _o9b_topology(sandbox: Path, name: str, change) -> str:
+    doc = support.load_body(TOPOLOGY)
+    change(doc)
+    return _o9b_write(sandbox, name, doc)
+
+
+def _o9b_site(sandbox: Path, name: str, change) -> str:
+    doc = support.load_body(support.SITE)
+    change(doc)
+    return _o9b_write(sandbox, name, doc)
+
+
+def _o9b_paths(topology: str):
+    return ["paths", "--topology", topology, "--target", "cell-press", "--as-of", AS_OF, "--data", "empty"]
+
+
+def _o9b_edge_status(sandbox: Path):
+    return _o9b_paths(_o9b_topology(sandbox, "o9b-status.json", lambda d: d["edges"][0].__setitem__("status", "seen")))
+
+
+def _o9b_edge_to_a_missing_node(sandbox: Path):
+    return _o9b_paths(_o9b_topology(sandbox, "o9b-missing.json", lambda d: d["edges"][0].__setitem__("dst", "nowhere")))
+
+
+def _o9b_topology_level_is_text(sandbox: Path):
+    return _o9b_paths(_o9b_topology(sandbox, "o9b-level.json", lambda d: d["nodes"][0].__setitem__("purdue_level", "abc")))
+
+
+def _o9b_site_level_is_text(sandbox: Path):
+    site = _o9b_site(sandbox, "o9b-site-level.json", lambda d: d["zones"][0].__setitem__("purdue_level", "abc"))
+    return ["topology", "--assets", "fixtures/assets", "--site", site, "--as-of", AS_OF, "--out", "out/o9b.json"]
+
+
+def _o9b_as_of_is_not_a_date(sandbox: Path):
+    return ["decide", "--asset", asset_path(FW48), "--advisory", A1, "--as-of", "banana", "--data", "empty"]
+
+
+def _o9b_merge_without_an_approver(sandbox: Path):
+    return ["merge", "--store", "o9b.db", "--source", "a", "--into", "b", "--approver", "", "--as-of", AS_OF,
+            "--reason", "test"]
+
+
+O9B_FAMILIES = {
+    # 갈래 → (입력을 만들고 명령을 돌려주는 함수, 한 줄에 있어야 하는 말들)
+    "topology-edge-status": (_o9b_edge_status, ("알 수 없는 엣지 상태: 'seen'", "o9b-status.json")),
+    "topology-edge-to-a-missing-node": (_o9b_edge_to_a_missing_node,
+                                        ("엣지가 참조하는 노드가 없습니다", "nowhere", "o9b-missing.json")),
+    "topology-level-is-text": (_o9b_topology_level_is_text, ("purdue_level", "숫자여야 합니다", "'abc'", "o9b-level.json")),
+    "site-level-is-text": (_o9b_site_level_is_text, ("purdue_level", "숫자여야 합니다", "'abc'", "o9b-site-level.json")),
+    "as-of-is-not-a-date": (_o9b_as_of_is_not_a_date, ("as_of 를 날짜로 읽을 수 없습니다", "'banana'")),
+    "merge-without-an-approver": (_o9b_merge_without_an_approver, ("병합에는 승인자가 필요합니다",)),
+}
+
+
+@pytest.mark.parametrize("family", sorted(O9B_FAMILIES))
+def test_o9b_a_value_a_reader_refuses_is_one_line_and_exit_code_1(sandbox, family):
+    """읽는 곳이 '이 값은 받을 수 없다' 고 멈추면 O9 와 같은 모양이다 — 표준 오류 한 줄 · 종료 코드 1 · 파일을 말한다."""
+    make, wants = O9B_FAMILIES[family]
+    rc, out, lines = _o9_one_line(sandbox, make)
+    assert rc == 1 and out == "" and len(lines) == 1, (rc, lines[-3:])
+    assert [w for w in wants if w not in lines[0]] == [], lines[0]
+    assert "Traceback" not in lines[0]
+
+
+def _o9b_rejection(fn, *args, **kw):
+    """`fn` 이 던진 예외를 돌려준다. 던지지 않으면 None."""
+    try:
+        fn(*args, **kw)
+    except Exception as exc:                                    # noqa: BLE001
+        return exc
+    return None
+
+
+def _o9b_reader_cases(sandbox: Path):
+    """(이름, 부를 것, 문장에 있어야 하는 파일 이름 또는 None) — 읽는 곳마다 틀린 값 하나."""
+    from otai import applicability, site, store, topology, zonemap
+    from otai.csaf import load_advisory
+    from otai.model import load_asset
+    st = store.Store(sandbox / "o9b-cases.db")
+    zones = support.load_body("fixtures/topology/4sics-zones.json")
+    rules = zones["zones"] if isinstance(zones, dict) else zones
+    rules[0]["purdue_level"] = "abc"
+    return [
+        ("topology · 모르는 엣지 상태", lambda: topology.load_topology(sandbox / _o9b_edge_status(sandbox)[2]), "o9b-status.json"),
+        ("topology · 없는 노드를 가리키는 엣지", lambda: topology.load_topology(sandbox / _o9b_edge_to_a_missing_node(sandbox)[2]),
+         "o9b-missing.json"),
+        ("topology · 숫자가 아닌 purdue_level", lambda: topology.load_topology(sandbox / _o9b_topology_level_is_text(sandbox)[2]),
+         "o9b-level.json"),
+        ("site · 숫자가 아닌 purdue_level", lambda: site.load_site(sandbox / _o9b_site_level_is_text(sandbox)[4]),
+         "o9b-site-level.json"),
+        ("site · 숫자가 아닌 port", lambda: site.load_site(sandbox / _o9b_site(
+            sandbox, "o9b-site-port.json", lambda d: d["conduits"][0].__setitem__("port", "https"))), "o9b-site-port.json"),
+        ("zonemap · 숫자가 아닌 purdue_level", lambda: zonemap.load_zonemap(sandbox / _o9b_write(sandbox, "o9b-zones.json", zones)),
+         "o9b-zones.json"),
+        ("decide · 날짜가 아닌 as_of", lambda: applicability.decide_applicability(
+            load_asset(sandbox / asset_path(FW48)), load_advisory(sandbox / A1), as_of="banana"), None),
+        ("store · 승인자 없는 병합", lambda: st.merge_identity("a", "b", approver="", as_of=AS_OF, reason="t"), None),
+        ("store · 승인자 없는 분리", lambda: st.split_identity("a", "b", approver="", as_of=AS_OF, reason="t"), None),
+    ]
+
+
+def test_o9b_readers_refuse_with_the_input_error_type_and_name_the_file(sandbox):
+    """읽는 곳의 '입력이 틀렸다' 는 전부 `safeio.InputError` 다 — 파일에서 읽은 값이면 문장에 파일 이름이 있다."""
+    from otai.safeio import InputError
+    wrong = []
+    for name, call, file_name in _o9b_reader_cases(sandbox):
+        exc = _o9b_rejection(call)
+        if not isinstance(exc, ValueError):
+            pytest.fail("전제 깨짐: %s 가 ValueError 로 거부되지 않습니다 (%r)" % (name, exc))
+        if not isinstance(exc, InputError) or (file_name and file_name not in str(exc)):
+            wrong.append((name, type(exc).__name__, str(exc)))
+    assert wrong == []
+
+
+def test_o9b_the_depth_refusal_names_the_file(sandbox):
+    """JSON 깊이 거부도 크기 · 파싱 거부처럼 **어느 파일인지** 말한다 — 이유(`reason`)는 그대로, 이름은 `member` 에."""
+    from otai.safeio import UnsafeInput, bounded_json_loads
+    rc, out, lines = _o9_one_line(sandbox, _o9_json_nested_too_deep)
+    if rc != 1 or len(lines) != 1 or "JSON 중첩 깊이" not in lines[0]:
+        pytest.fail("전제 깨짐: 깊이 거부가 한 줄이 아닙니다 (%r)" % (lines[-3:],))
+    assert "o9-deep.json" in lines[0], lines[0]
+    exc = _o9b_rejection(bounded_json_loads, "[" * 65 + "]" * 65, name="x.json")
+    assert isinstance(exc, UnsafeInput) and exc.reason == "JSON 중첩 깊이 > 상한 64" and exc.member == "x.json"
+
+
+def _o9b_control_asset_is_not_json(sandbox: Path):
+    return ["decide", "--asset", _o9b_write(sandbox, "o9b-asset.json", "{nope"), "--advisory", A1, "--as-of", AS_OF,
+            "--data", "empty"]
+
+
+def _o9b_control_advisory_is_not_json(sandbox: Path):
+    return ["decide", "--asset", asset_path(FW48), "--advisory", _o9b_write(sandbox, "o9b-advisory.json", "{nope"),
+            "--as-of", AS_OF, "--data", "empty"]
+
+
+def _o9b_control_site_zones_is_not_a_list(sandbox: Path):
+    site = _o9b_site(sandbox, "o9b-site-zones.json", lambda d: d.__setitem__("zones", "x"))
+    return ["topology", "--assets", "fixtures/assets", "--site", site, "--as-of", AS_OF, "--out", "out/o9b.json"]
+
+
+def _o9b_control_kev_is_not_json(sandbox: Path):
+    return ["queue", "--assets", "fixtures/assets", "--advisory", A1, "--kev", _o9b_write(sandbox, "o9b-kev.json", "{nope"),
+            "--as-of", AS_OF, "--data", "empty"]
+
+
+O9B_CONTROLS = {
+    # 읽는 곳의 갈래마다 하나 — 이 거부들은 O9 뒤로 이미 한 줄이다 (`UnsafeInput` 이 파일 이름을 들고 다닌다)
+    "asset": (_o9b_control_asset_is_not_json, ("JSON 파싱 실패", "o9b-asset.json")),
+    "advisory": (_o9b_control_advisory_is_not_json, ("JSON 파싱 실패", "o9b-advisory.json")),
+    "site": (_o9b_control_site_zones_is_not_a_list, ("zones 와 conduits 는 목록이어야 합니다", "o9b-site-zones.json")),
+    "kev": (_o9b_control_kev_is_not_json, ("JSON 파싱 실패", "o9b-kev.json")),
+}
+
+
+@pytest.mark.parametrize("family", sorted(O9B_CONTROLS))
+def test_o9b_control_refusals_that_were_already_one_line(sandbox, family):
+    """대조군: 자산 · 권고문 · 사이트 프로파일 · KEV 를 읽다 나는 위험 입력 거부는 이미 한 줄 · 종료 코드 1 · 파일 이름이다."""
+    make, wants = O9B_CONTROLS[family]
+    rc, out, lines = _o9_one_line(sandbox, make)
+    assert rc == 1 and out == "" and len(lines) == 1, (rc, lines[-3:])
+    assert [w for w in wants if w not in lines[0]] == [], lines[0]
+
+
+def test_o9b_control_the_zone_declaration_reader_already_names_the_file(sandbox):
+    """대조군: 구역 선언(zonemap)의 모양 거부는 이미 파일 이름을 든 `UnsafeInput` 이다."""
+    from otai.safeio import UnsafeInput
+    from otai.zonemap import load_zonemap
+    exc = _o9b_rejection(load_zonemap, sandbox / _o9b_write(sandbox, "o9b-zones-shape.json", {"zones": "x"}))
+    assert isinstance(exc, UnsafeInput) and exc.member == "o9b-zones-shape.json" and "목록이어야 합니다" in str(exc)
+
+
+def test_o9b_control_a_planted_engine_bug_still_prints_its_traceback(sandbox):
+    """대조군: 엔진 안의 그냥 ValueError 는 한 줄로 둔갑하지 않는다 — 실제 프로세스에서 추적 출력이 그대로 나온다."""
+    import os
+    import subprocess
+    import sys
+    code = ("import sys\n"
+            "from otai import cli\n"
+            "def planted(*a, **k):\n"
+            "    raise ValueError('planted-bug')\n"
+            "cli.find_paths = planted\n"
+            "sys.exit(cli.main(sys.argv[1:]))\n")
+    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
+    p = subprocess.run([sys.executable, "-X", "utf8", "-c", code, *_o9b_paths(TOPOLOGY)],
+                       cwd=sandbox, env=env, capture_output=True, timeout=120)
+    lines = [ln for ln in p.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+    assert p.returncode == 1 and p.stdout == b"" and len(lines) > 3, (p.returncode, lines[-3:])
+    assert lines[0].startswith("Traceback (most recent call last)") and lines[-1] == "ValueError: planted-bug"
+
+
+def test_o9b_control_program_errors_are_not_input_errors(sandbox):
+    """대조군: 프로그램의 결함을 알리는 ValueError 는 입력 오류 갈래가 아니다 — 전제조건 없는 강제규칙 · 등록되지 않은 감사 행위."""
+    from otai import priority, store
+    from otai.safeio import InputError
+    for call in (lambda: priority.HardRule("HXX", "조건", "P1", ()),
+                 lambda: store.Store(sandbox / "o9b-control.db").log("no_such_action", as_of=AS_OF)):
+        exc = _o9b_rejection(call)
+        assert isinstance(exc, ValueError) and not isinstance(exc, InputError), repr(exc)
+
+
+def test_o9b_control_values_that_were_read_are_still_read(sandbox):
+    """대조군: 받는 값은 그대로다 — 숫자로 읽히는 글자("3.5")는 전처럼 숫자로 읽고, 빈칸은 미상(None)이다."""
+    from otai.topology import load_topology
+
+    def change(doc):
+        doc["nodes"][0]["purdue_level"] = "3.5"
+        doc["nodes"][1]["purdue_level"] = None
+
+    topo = load_topology(sandbox / _o9b_topology(sandbox, "o9b-ok.json", change))
+    ids = [n["node_id"] for n in support.load_body(TOPOLOGY)["nodes"][:2]]
+    assert topo.nodes[ids[0]].purdue_level == 3.5 and topo.nodes[ids[1]].purdue_level is None

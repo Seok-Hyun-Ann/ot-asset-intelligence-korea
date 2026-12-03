@@ -29,6 +29,7 @@ from .identity import IdentityResult, resolve_product
 from .logic import Tri
 from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, parse_ts, CLAIMED_METHODS, OBSERVED_METHODS
 from .capability import grants_from_cvss, requires_from_cvss
+from .safeio import InputError
 from .versions import above_upper_end, in_range, parse_range
 
 # 1.1.0: vers:all/* 를 와일드카드로 인식 (ADR-023). 판정이 바뀌므로 버전을 올린다.
@@ -278,7 +279,8 @@ def decide_applicability(
 ) -> Decision:
     as_of_date = parse_ts(as_of)
     if as_of_date is None:
-        raise ValueError("as_of 를 날짜로 읽을 수 없습니다: %r" % as_of)
+        # 기준 시점은 사람이 준 값이다 — 입력 오류로 말한다 (ADR-052 O9b)
+        raise InputError("as_of 를 날짜로 읽을 수 없습니다: %r — 2026-09-11 처럼 적어 주세요" % as_of)
 
     projected = asset.as_of(as_of_date)
     input_hash = _compute_input_hash(projected, advisory, as_of, freshness_days)

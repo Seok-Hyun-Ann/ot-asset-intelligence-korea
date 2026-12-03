@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .safeio import bounded_json_load, json_bool
+from .safeio import InputError, bounded_json_load, json_bool, json_number
 
 OBSERVED = "observed"
 INFERRED = "inferred"
@@ -177,8 +177,7 @@ def load_topology(path) -> Topology:
         nodes[n["node_id"]] = Node(
             node_id=n["node_id"],
             node_type=n.get("node_type", ""),
-            purdue_level=(None if n.get("purdue_level") is None
-                          else float(n["purdue_level"])),
+            purdue_level=json_number(n, "purdue_level", "노드 '%s'" % n["node_id"], path.name),
             zone=n.get("zone") or None,
             label=n.get("label", n["node_id"]),
             asset_id=n.get("asset_id"),
@@ -193,7 +192,12 @@ def load_topology(path) -> Topology:
     for e in data.get("edges", ()):
         status = e.get("status", UNKNOWN)
         if status not in (OBSERVED, INFERRED, UNKNOWN):
-            raise ValueError("알 수 없는 엣지 상태: %r" % status)
+            # 입력이 틀린 것이다 — 프로그램의 결함이 아니다. 한 줄로 파일과 값을 말한다 (ADR-052 O9b)
+            raise InputError(
+                "알 수 없는 엣지 상태: %r (엣지 %s → %s) — 쓸 수 있는 값: %s. 모르면 status 를 "
+                "지워 주세요 (%s 으로 다룹니다) (%s)"
+                % (status, e.get("src"), e.get("dst"), " · ".join((OBSERVED, INFERRED, UNKNOWN)),
+                   UNKNOWN, path.name))
         edges.append(
             Edge(
                 src=e["src"],
@@ -214,7 +218,8 @@ def load_topology(path) -> Topology:
     missing = {e.src for e in edges} | {e.dst for e in edges}
     missing -= set(nodes)
     if missing:
-        raise ValueError("엣지가 참조하는 노드가 없습니다: %s" % sorted(missing))
+        raise InputError("엣지가 참조하는 노드가 없습니다: %s — nodes 에 그 노드를 적거나 엣지를 "
+                         "고쳐 주세요 (%s)" % (", ".join(sorted(missing)), path.name))
 
     return Topology(
         nodes=nodes,

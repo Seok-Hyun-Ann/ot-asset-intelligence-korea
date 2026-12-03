@@ -214,22 +214,41 @@ def json_bool(obj: dict, key: str, where: str, source: str) -> bool:
         "키를 지워 주세요 (%s)" % (where, key, value, source))
 
 
-def _depth(obj, limit: int, level: int = 0) -> None:
+def json_number(obj: dict, key: str, where: str, source: str, cast=float):
+    """숫자 칸을 읽는다. 키가 없거나 `null` 이면 None(미상)이다 (ADR-052 O9b).
+
+    받는 값은 전과 같다 — `cast`(`float` · `int`)가 읽는 것은 그대로 읽는다(숫자로 읽히는
+    글자 `"3.5"` 포함). 바뀐 것은 읽지 못할 때다: 파이썬의 `could not convert string to float`
+    가 추적 출력으로 나오는 대신, 어느 파일의 어느 칸인지 말하는 `InputError` 다.
+    """
+    value = obj.get(key)
+    if value is None:
+        return None
+    try:
+        return cast(value)
+    except (TypeError, ValueError, OverflowError):
+        raise InputError("%s 의 %s 는 숫자여야 합니다 (받은 것: %r) — 모르면 키를 지워 주세요 "
+                         "(미상으로 다룹니다) (%s)" % (where, key, value, source)) from None
+
+
+def _depth(obj, limit: int, level: int = 0, name: Optional[str] = None) -> None:
     if level > limit:
-        raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit)
+        raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit, name)
     if isinstance(obj, dict):
         for v in obj.values():
-            _depth(v, limit, level + 1)
+            _depth(v, limit, level + 1, name)
     elif isinstance(obj, list):
         for v in obj:
-            _depth(v, limit, level + 1)
+            _depth(v, limit, level + 1, name)
 
 
-def _textual_depth(text: str, limit: int) -> None:
+def _textual_depth(text: str, limit: int, name: Optional[str] = None) -> None:
     """파싱 **전에** 괄호 깊이를 센다.
 
     `json.loads` 는 깊이 제한이 없어 과중첩 입력에서 RecursionError 로 죽는다 —
     파싱한 뒤에 깊이를 재는 것은 이미 늦다. 문자열 안의 괄호는 세지 않는다.
+    `name` 은 거부할 때 말할 파일 이름이다 — 크기 · 파싱 거부와 같이 `UnsafeInput.member` 에
+    싣는다(이유 문장 `reason` 은 그대로다 · ADR-052 O9b).
     """
     depth = 0
     in_str = False
@@ -248,7 +267,7 @@ def _textual_depth(text: str, limit: int) -> None:
         elif ch in "[{":
             depth += 1
             if depth > limit:
-                raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit)
+                raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit, name)
         elif ch in "]}":
             depth -= 1
 
@@ -272,14 +291,14 @@ def bounded_json_loads(raw, *, max_bytes=MAX_JSON_BYTES, max_depth=MAX_JSON_DEPT
         if len(text.encode("utf-8")) > max_bytes:
             raise UnsafeInput("JSON 크기 > 상한 %d" % max_bytes, name)
 
-    _textual_depth(text, max_depth)          # 파싱 전 방어
+    _textual_depth(text, max_depth, name)    # 파싱 전 방어
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise UnsafeInput("JSON 파싱 실패: %s" % exc, name)
     except RecursionError:                    # 최후 방어선
         raise UnsafeInput("JSON 중첩이 파서 한계를 초과했습니다", name)
-    _depth(data, max_depth)
+    _depth(data, max_depth, name=name)
     return data
 
 
@@ -297,7 +316,7 @@ def check_json_bounds(raw, *, max_bytes=MAX_JSON_BYTES, max_depth=MAX_JSON_DEPTH
         text = bytes(raw).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise UnsafeInput("UTF-8 디코딩 실패: %s" % exc, name)
-    _textual_depth(text, max_depth)
+    _textual_depth(text, max_depth, name)
 
 
 def bounded_json_load(path, *, max_bytes=MAX_JSON_BYTES, max_depth=MAX_JSON_DEPTH):

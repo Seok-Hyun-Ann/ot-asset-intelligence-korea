@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .safeio import UnsafeInput, bounded_json_load, json_bool
+from .safeio import UnsafeInput, bounded_json_load, json_bool, json_number
 from .topology import INFERRED, OBSERVED, UNKNOWN
 
 #: 구역 노드 이름의 접두. 자산 id 와 섞이지 않게 둔다.
@@ -142,7 +142,6 @@ def load_site(path) -> Site:
         if name in seen:
             raise UnsafeInput("구역 이름이 겹칩니다: %s" % name, p.name)
         seen.add(name)
-        lvl = z.get("purdue_level")
         internal = (z.get("internal_reachability") or INTERNAL_UNKNOWN).strip()
         if internal not in INTERNAL_REACHABILITY:
             raise UnsafeInput(
@@ -150,7 +149,7 @@ def load_site(path) -> Site:
                 % (" · ".join(INTERNAL_REACHABILITY), internal), p.name)
         zones.append(Zone(
             name=name,
-            purdue_level=None if lvl is None else float(lvl),
+            purdue_level=json_number(z, "purdue_level", "구역 '%s'" % name, p.name),
             is_critical=json_bool(z, "is_critical", "구역 '%s'" % name, p.name),
             is_entry_point=json_bool(z, "is_entry_point", "구역 '%s'" % name, p.name),
             factory=z.get("factory"), note=z.get("note"),
@@ -173,10 +172,9 @@ def load_site(path) -> Site:
             raise UnsafeInput(
                 "연결 상태는 %s 중 하나여야 합니다 (받은 것: %s)"
                 % (" · ".join(CONDUIT_STATUS), status), p.name)
-        port = c.get("port")
         conduits.append(Conduit(
             src=src, dst=dst, status=status, protocol=c.get("protocol"),
-            port=None if port is None else int(port),
+            port=json_number(c, "port", "%d번째 연결 (%s → %s)" % (i, src, dst), p.name, int),
             grants=tuple(c.get("grants") or ()),
             legitimate=json_bool(c, "legitimate", "%d번째 연결" % i, p.name),
             note=c.get("note")))

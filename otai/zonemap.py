@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .safeio import UnsafeInput, bounded_json_load, json_bool
+from .safeio import UnsafeInput, bounded_json_load, json_bool, json_number
 
 #: 선언으로 채울 수 있는 것. 이 밖의 필드는 건드리지 않는다.
 DECLARABLE = ("zone", "purdue_level", "is_entry_point", "is_critical", "node_type")
@@ -107,10 +107,9 @@ def load_zonemap(path) -> ZoneMap:
         if not r.get("cidr") and not r.get("node_id"):
             raise UnsafeInput("%d번째 구역 규칙에 cidr 도 node_id 도 없습니다"
                               % (i + 1), p.name)
-        lvl = r.get("purdue_level")
         rule = ZoneRule(
             zone=r.get("zone"),
-            purdue_level=None if lvl is None else float(lvl),
+            purdue_level=json_number(r, "purdue_level", "%d번째 구역 규칙" % (i + 1), p.name),
             is_entry_point=json_bool(r, "is_entry_point", "%d번째 구역 규칙" % (i + 1), p.name),
             is_critical=json_bool(r, "is_critical", "%d번째 구역 규칙" % (i + 1), p.name),
             node_type=r.get("node_type"),
