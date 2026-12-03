@@ -1941,3 +1941,400 @@ def test_f14b_data_flag_has_the_same_default_and_type_as_queue(command):
     absent = _parse(command, *base, "--as-of", AS_OF)
     assert given != 2, "--data 를 받지 않습니다"
     assert (given.data, absent.data) == (queue.data, None) == (Path("pol"), None)
+
+
+# ── F15 · 웹은 끝난 · 지금 저장소와 정책에 맞는 전수 계산으로만 답한다 — 아니면 상태를 말하는 503, 바뀌면 다시 계산 (ADR-052)
+READERS = ["actions", "actions.csv", "exposures", "preview"]       # 전수 계산을 읽는 곳 전부
+EOL = "melsec-iqr-eol-remote"       # 행동 큐 · 노출 목록 · 렌즈 비교에 모두 나오는 예시 자산
+
+
+def _read(c, reader: str):
+    return c.post("/api/decisions/preview", json={}) if reader == "preview" else c.get("/api/" + reader)
+
+
+def _lines(resp, reader: str) -> dict:
+    """그 응답이 자산마다 말하는 것 — {asset_id: 그 자산의 줄}. 200 이 아니면 빈 사전."""
+    if resp.status_code != 200:
+        return {}
+    out: dict = {}
+    if reader == "actions.csv":
+        for row in list(csv.reader(io.StringIO(resp.content.decode("utf-8-sig"))))[1:]:
+            out.setdefault(row[1], []).append((row[0], row[6]))
+    elif reader == "preview":
+        for r in resp.json()["a"]:
+            out.setdefault(r["asset_id"], []).append(r["bucket"])
+    elif reader == "exposures":
+        for i in resp.json()["items"]:
+            out.setdefault(i["asset_id"], []).append(i["code"])
+    else:
+        for i in resp.json()["items"]:
+            out.setdefault(i["asset_id"], []).append((i["bucket"], i["status"]))
+    return out
+
+
+def _sweep_threads() -> list:
+    import threading
+    return [t for t in threading.enumerate() if t.name == "otai-sweep"]
+
+
+@pytest.fixture
+def web(sandbox, tmp_path, monkeypatch):
+    """웹앱을 직접 만든다 — make_client 와 달리 시작할 때의 전수 계산을 기다리지 않는다.
+    web(asset_ids, prepare=저장소에 더 할 일) → TestClient. 끝나면 막아 둔 계산을 풀고 스레드를 기다린 뒤 닫는다."""
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from otai import api
+    from otai.repo import Repo
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    monkeypatch.setattr(api, "ROOT", sandbox)
+    gates = []
+
+    def make(asset_ids=ASSET_IDS, prepare=None):
+        db = str(tmp_path / "otai.db")
+        r = Repo(db)
+        for a in asset_ids:
+            r.put(support.load_body(asset_path(a)), AS_OF)
+        if prepare:
+            prepare(r)
+        r.close()
+        app = api.build_app(db=db, advisory_paths=[sandbox / A1, sandbox / support.A2], as_of=AS_OF,
+                            topology=sandbox / TOPOLOGY, kev_path=sandbox / KEV)
+        return TestClient(app, raise_server_exceptions=False)
+
+    make.gates = gates
+    yield make
+    for g in gates:
+        g.set()
+    for t in _sweep_threads():      # 계산 중인 연결을 닫으면 SQLite 가 죽는다 — 끝나기를 기다린다
+        t.join(20)
+    for key in ("repo", "store"):
+        if api.CTX.get(key) is not None:
+            api.CTX[key].close()
+
+
+def _give_up_waiting(monkeypatch, seconds=0.05, *, no_thread=False):
+    """읽는 쪽의 기다림을 짧게 만든다 (실제로는 600초). no_thread=True 면 계산 스레드를 아예 띄우지 않는다 —
+    '기다림보다 오래 걸리는 계산' 이다. 고치기 전 코드(threading.Event.wait(600))와 고친 뒤(api.SWEEP_WAIT_SECONDS)
+    어느 쪽에서도 600초를 기다리지 않게 둘 다 바꾼다."""
+    import threading as real
+    import types
+    from otai import api
+
+    class GivesUp:
+        def wait(self, timeout=None): return False
+        def set(self): pass
+
+    class NoThread:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def is_alive(self): return False
+        def join(self, timeout=None): pass
+
+    fake = types.SimpleNamespace(**{k: getattr(real, k) for k in dir(real) if not k.startswith("_")})
+    fake.Event = GivesUp
+    if no_thread:
+        fake.Thread = NoThread
+    monkeypatch.setattr(api, "threading", fake)       # api 가 보는 이름만 — 진짜 모듈은 그대로다
+    monkeypatch.setattr(api, "SWEEP_WAIT_SECONDS", seconds, raising=False)
+
+
+def _hold_sweep_at(monkeypatch, web, nth: int):
+    """전수 계산을 nth 번째 자산에서 붙잡아 둔다. (들어왔다 신호, 풀어 주는 신호, 계산이 본 자산 목록)을 돌려준다."""
+    import threading
+    from otai import api
+    entered, release, calls = threading.Event(), threading.Event(), []
+    real_find = api.find_exposure
+
+    def held(asset, **kw):
+        calls.append(asset.asset_id)
+        if len(calls) == nth:
+            entered.set()
+            release.wait(20)
+        return real_find(asset, **kw)
+
+    monkeypatch.setattr(api, "find_exposure", held)
+    web.gates.append(release)
+    return entered, release, calls
+
+
+# 상태 1 — 계산이 기다림보다 오래 걸린다
+@pytest.mark.parametrize("reader", READERS)
+def test_f15_a_sweep_that_outlasts_the_wait_is_not_answered_as_an_empty_list(web, monkeypatch, reader):
+    """고치기 전: 행동 큐 0건 · CSV 머리줄만 · 노출 0건을 200 으로 냈다 — '할 일 없음' 으로 읽힌다."""
+    _give_up_waiting(monkeypatch, no_thread=True)
+    resp = _read(web(), reader)
+    assert resp.status_code == 503, f"{reader}: {resp.status_code} {resp.text[:120]!r}"
+    assert "계산 중" in resp.json()["detail"] and "다시 요청" in resp.json()["detail"], resp.text
+
+
+def test_f15_a_running_sweep_says_how_far_it_is_and_answers_once_it_is_done(web, monkeypatch):
+    _give_up_waiting(monkeypatch)
+    entered, release, _calls = _hold_sweep_at(monkeypatch, web, 3)
+    c = web()
+    if not entered.wait(20):
+        pytest.fail("전제 깨짐: 전수 계산이 세 번째 자산까지 오지 않았습니다")
+    during = c.get("/api/actions")
+    ops = c.get("/api/ops")
+    assert during.status_code == 503, f"{during.status_code} {during.text[:120]!r}"
+    assert "자산 3/12" in during.json()["detail"], during.text
+    assert ops.status_code == 200 and ops.json()["sweep"]["state"] != "완료"
+    release.set()
+    monkeypatch.setattr("otai.api.SWEEP_WAIT_SECONDS", 60, raising=False)
+    after = c.get("/api/actions")
+    assert (after.status_code, len(_lines(after, "actions"))) == (200, 11)
+
+
+def test_f15_control_the_status_page_answers_while_the_sweep_runs(web, monkeypatch):
+    """대조군: 운영 콘솔(/api/ops)은 기다리지 않고 상태를 말한다 — 계산 중에도 200 이고 '완료' 라고 하지 않는다."""
+    _give_up_waiting(monkeypatch, no_thread=True)
+    r = web().get("/api/ops")
+    assert r.status_code == 200 and r.json()["sweep"]["state"] != "완료", r.text[:200]
+
+
+def test_f15_control_a_finished_sweep_answers_and_is_not_recomputed_by_reading(web, monkeypatch):
+    """대조군: 끝난 계산은 그대로 답한다. 읽기만 해서는 다시 계산하지 않는다(요청마다 다시 돌면 규모에서 못 쓴다)."""
+    from otai import api
+    calls, real_find = [], api.find_exposure
+    monkeypatch.setattr(api, "find_exposure", lambda asset, **kw: calls.append(asset.asset_id) or real_find(asset, **kw))
+    c = web()
+    seen = {reader: _read(c, reader) for reader in READERS for _ in range(2)}
+    assert {reader: resp.status_code for reader, resp in seen.items()} == dict.fromkeys(READERS, 200)
+    assert len(_lines(seen["actions"], "actions")) == 11 and len(_lines(seen["exposures"], "exposures")) == 3
+    assert len(calls) == len(ASSET_IDS), f"전수 계산이 {len(calls) / len(ASSET_IDS):.1f}번 돌았습니다"
+
+
+# 상태 2 — 계산이 끝난 뒤 저장소가 바뀌었다 (쓰는 길 다섯 × 읽는 곳)
+def _real_copy(asset_id="t-real") -> dict:
+    body = support.load_body(asset_path(EOL))
+    body["asset_id"], body["synthetic"] = asset_id, False
+    return body
+
+
+def _write(c, sandbox: Path, kind: str):
+    """쓰기 한 번. (응답, 그 뒤 읽는 곳에 있어야 하는 자산, 없어야 하는 자산)."""
+    if kind == "post":
+        return c.post("/api/assets", json=_real_copy("t-new")), {"t-new"}, set()
+    if kind == "delete":
+        return c.delete(f"/api/assets/{EOL}"), {FW48}, {EOL}
+    if kind == "purge":
+        return c.post("/api/assets/purge-demo"), {"t-real"}, set(ASSET_IDS)
+    if kind == "import":
+        text = (sandbox / support.CSV_SAMPLE).read_text(encoding="utf-8")
+        return c.post("/api/assets/import", json={"csv": text, "apply": True}), {"plc-line1-01", "plc-line1-02"}, set()
+    raise ValueError(kind)
+
+
+WRITES = [(k, r) for k in ("post", "delete", "purge") for r in READERS] + [("import", r) for r in READERS[:2] + READERS[3:]]
+
+
+@pytest.mark.parametrize("kind,reader", WRITES, ids=[f"{k}-{r}" for k, r in WRITES])
+def test_f15_readers_follow_the_store_after_a_write(web, sandbox, kind, reader):
+    """자산을 넣거나 지운 뒤 읽는 곳이 **지금 저장소**로 답한다 — 다시 시작하지 않아도.
+    고치기 전: 새 자산이 행동 큐에 없고 · 지운 자산의 노출이 남고 · 예시를 지우면 실제 자산까지 큐에서 사라졌다."""
+    c = web(prepare=(lambda r: r.put(_real_copy(), AS_OF)) if kind == "purge" else None)
+    before = _lines(_read(c, reader), reader)
+    w, present, absent = _write(c, sandbox, kind)
+    if w.status_code != 200 or not before:
+        pytest.fail(f"전제 깨짐: 쓰기 {w.status_code} {w.text[:120]} · 쓰기 전 읽기 {len(before)}줄")
+    resp = _read(c, reader)
+    got = set(_lines(resp, reader))
+    assert resp.status_code == 200, f"{resp.status_code} {resp.text[:120]!r}"
+    assert (sorted(present - got), sorted(absent & got)) == ([], []), "(빠진 자산, 남아 있는 지운 자산)"
+
+
+@pytest.mark.parametrize("reader", ["actions", "actions.csv", "preview"])
+def test_f15_readers_follow_an_answered_question(web, reader):
+    """'펌웨어가 무엇입니까' 에 답하면(관측 추가) 그 자산의 줄이 바뀐다 — 답을 넣었는데 큐가 그대로면 답한 사람은 반영됐다고 믿는다."""
+    c = web()
+    before = _lines(_read(c, reader), reader).get("melsec-iqr-fwunknown")
+    w = c.post("/api/assets/melsec-iqr-fwunknown/observations", json={"field": "firmware", "value": "48"})
+    if w.status_code != 200 or not before:
+        pytest.fail(f"전제 깨짐: 관측 추가 {w.status_code} {w.text[:120]} · 쓰기 전 {before}")
+    after = _lines(_read(c, reader), reader).get("melsec-iqr-fwunknown")
+    assert after and after != before, (before, after)
+    if reader != "preview":
+        assert after[0][1] == "affected_confirmed", after
+
+
+def test_f15_purge_demo_no_longer_tells_the_user_to_restart(web):
+    r = web(prepare=lambda r: r.put(_real_copy(), AS_OF)).post("/api/assets/purge-demo")
+    assert r.status_code == 200 and "다시 시작" not in r.json()["note"], r.text
+
+
+def test_f15_every_asset_write_is_counted_at_the_store_door(tmp_path):
+    """웹은 '계산이 본 저장소가 지금 저장소인가' 를 저장소의 변경 횟수로 가린다. 넣기 · 지우기가 전부 세어져야
+    쓰는 길(지금 여섯 · 프로젝트 파일 적용처럼 견본이 없어 돌려 보지 못하는 길 포함)을 하나도 빠뜨리지 않는다."""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        seen = [getattr(r, "changes", None)]
+        r.put(support.load_body(asset_path(FW48)), AS_OF)
+        seen.append(getattr(r, "changes", None))
+        r.put(support.load_body(asset_path(FW48)), AS_OF)       # 같은 자산을 다시 넣는 것도 바뀐 것이다
+        seen.append(getattr(r, "changes", None))
+        r.delete(FW48)
+        seen.append(getattr(r, "changes", None))
+        assert seen == [0, 1, 2, 3]
+    finally:
+        r.close()
+
+
+def test_f15_control_the_web_writes_assets_only_through_the_repo():
+    """대조군(소스 검사): api.py 는 저장소의 연결(repo.conn)을 직접 만지지 않는다 — 자산을 바꾸는 길은 Repo.put · delete 뿐이다."""
+    tree = ast.parse((REPO / "otai" / "api.py").read_text(encoding="utf-8"))
+    direct = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "conn"]
+    writes = sorted({n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call)
+                     and isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", None) == "repo"
+                     and n.func.attr not in ("list", "asset", "body", "count", "facets")})
+    assert (direct, [w for w in writes if w not in ("put", "delete", "before_close")]) == ([], []), (direct, writes)
+
+
+def test_f15_a_write_that_lands_while_a_sweep_runs_is_in_the_answer(web, monkeypatch):
+    """계산이 도는 중에 자산이 들어온다. 그 자산을 보지 못한 계산은 답이 되지 못한다 — 읽는 쪽은 새 계산을 기다리고,
+    하던 계산은 끝까지 가지 않고 그만둔 뒤 새로 돈다(계산 스레드는 하나다)."""
+    _give_up_waiting(monkeypatch)
+    entered, release, calls = _hold_sweep_at(monkeypatch, web, 2)
+    c = web()
+    if not entered.wait(20):
+        pytest.fail("전제 깨짐: 전수 계산이 두 번째 자산까지 오지 않았습니다")
+    w = c.post("/api/assets", json=_real_copy("t-new"))
+    if w.status_code != 200:
+        pytest.fail(f"전제 깨짐: 쓰기 {w.status_code} {w.text[:120]}")
+    during = c.get("/api/actions")
+    assert during.status_code == 503 and "계산 중" in during.json()["detail"], f"{during.status_code} {during.text[:120]!r}"
+    release.set()
+    monkeypatch.setattr("otai.api.SWEEP_WAIT_SECONDS", 60, raising=False)
+    after = c.get("/api/actions")
+    assert after.status_code == 200 and "t-new" in _lines(after, "actions"), f"{after.status_code} {after.text[:120]!r}"
+    assert c.get("/api/ops").json()["sweep"]["total"] == 13
+    assert len(calls) == 2 + 13, f"붙잡혀 있던 계산이 그만두지 않았습니다 — 자산 {len(calls)}번을 봤습니다"
+
+
+def test_f15_the_time_comparison_follows_the_store_after_a_write(web):
+    """시점 비교(/api/timeline/diff)는 전수 계산을 읽지 않고 그때 다시 판정하지만, 한 번 낸 답을 기억해 둔다 —
+    자산을 넣은 뒤에도 옛 답을 그대로 냈다."""
+    c = web()
+    url = "/api/timeline/diff?before=2026-02-01"
+    before = c.get(url).json()
+    if c.post("/api/assets", json=_real_copy("t-new")).status_code != 200:
+        pytest.fail("전제 깨짐: 쓰기 실패")
+    after = c.get(url).json()
+    assert after["rows"]["after"] == before["rows"]["after"] + 1
+    assert "t-new" in {x["asset_id"] for x in after["changes"]}
+
+
+# 상태 3 — 서버를 띄워 둔 채 정책을 승인했다 (전수 계산을 읽는 곳 + 요청 때 판정하는 곳)
+def _fw49_says(c, reader: str):
+    if reader in READERS:
+        return _lines(_read(c, reader), reader).get(FW49)
+    if reader == "findings":
+        return [f["status"] for f in c.get(f"/api/assets/{FW49}/findings").json()["findings"] if f["advisory_id"] == ADV1]
+    if reader == "timeline":
+        return [x["after_status"] for x in c.get("/api/timeline/diff?before=2026-02-01").json()["changes"]
+                if x["asset_id"] == FW49]
+    return c.get("/api/context").json()["policy"]
+
+
+@pytest.mark.parametrize("reader,expected", [
+    ("actions", [("P3", "stale")]), ("actions.csv", [("P3", "stale")]), ("preview", ["P3"]),
+    ("findings", ["stale"]), ("timeline", ["stale"]), ("context", None)])
+def test_f15_a_policy_approved_while_the_web_runs_reaches_the_readers(web, sandbox, reader, expected):
+    """신선도 10일 정책을 명령줄로 승인한다(웹이 읽는 자리 = api.ROOT/data). 다음 요청부터 그 정책으로 답한다 —
+    고치기 전에는 다시 시작할 때까지 시작할 때의 정책이었다."""
+    c = web()
+    before = _fw49_says(c, reader)
+    _approve(sandbox, "data", freshness_days=SHORT)
+    after = _fw49_says(c, reader)
+    assert after != before and (expected is None or after == expected), (before, after)
+
+
+def test_f15_a_policy_that_breaks_the_floors_while_the_web_runs_stops_the_answers(web, sandbox):
+    """띄워 둔 채 current 가 안전 하한을 어기는 정책이 된다. 옛 정책으로 조용히 답하지 않고 어떻게 빠져나오는지 말하며
+    멈춘다(503). 화면 파일은 그대로 뜬다. 멀쩡한 정책을 다시 승인하면 다시 답한다."""
+    c = web()
+    if c.get("/api/actions").status_code != 200:
+        pytest.fail("전제 깨짐: 시작 계산이 끝나지 않았습니다")
+    root = sandbox / "data" / "policy"
+    (root / BAD_ID).mkdir(parents=True)
+    (root / BAD_ID / "policy.json").write_text('{"vendor_critical_cvss": 9.5}', encoding="utf-8")
+    (root / "current").write_text(BAD_ID, encoding="utf-8")
+    stopped = {path: c.get(path) for path in ("/api/actions", "/api/exposures", f"/api/assets/{FW48}/findings",
+                                               "/api/context")}
+    assert {p: r.status_code for p, r in stopped.items()} == dict.fromkeys(stopped, 503)
+    assert all("rollback" in r.json()["detail"] and BAD_ID in r.json()["detail"] for r in stopped.values())
+    assert c.get("/app.js").status_code == 200
+    _approve(sandbox, "data", freshness_days=SHORT)
+    back = c.get("/api/actions")
+    assert (back.status_code, _lines(back, "actions").get(FW49)) == (200, [("P3", "stale")])
+
+
+def test_f15_a_policy_file_that_cannot_be_read_while_the_web_runs_is_a_503_not_a_500(web, sandbox):
+    """띄워 둔 채 정책 파일이 깨진다(JSON 이 아니다). 이유 없는 500 도, 옛 정책으로 내는 200 도 아니다."""
+    c = web()
+    if c.get("/api/actions").status_code != 200:
+        pytest.fail("전제 깨짐: 시작 계산이 끝나지 않았습니다")
+    root = sandbox / "data" / "policy"
+    (root / BAD_ID).mkdir(parents=True)
+    (root / BAD_ID / "policy.json").write_text("{", encoding="utf-8")
+    (root / "current").write_text(BAD_ID, encoding="utf-8")
+    seen = {path: c.get(path) for path in ("/api/actions", f"/api/assets/{FW48}/findings")}
+    assert {p: r.status_code for p, r in seen.items()} == dict.fromkeys(seen, 503)
+    assert all("정책" in r.json()["detail"] and "rollback" in r.json()["detail"] for r in seen.values())
+    (root / "current").unlink()
+    assert c.get("/api/actions").status_code == 200
+
+
+# 상태 4 — 전수 계산이 실패했다 (F12: 저장된 모르는 method). 고치거나 지우면 다시 답한다
+def _stored_bad_row(r) -> None:
+    body = support.load_body(asset_path(FW49))
+    body["components"][0]["method"] = "Manual"
+    r.conn.execute("UPDATE asset_row SET body_json = ? WHERE asset_id = ?",      # 검사를 거치지 않고 들어온 행
+                   (json.dumps(body, ensure_ascii=False), FW49))
+    r.conn.commit()
+
+
+def test_f15_control_a_failed_sweep_is_refused_by_every_reader(web):
+    """대조군(F12): 실패한 계산은 읽는 곳 넷 모두 이유를 말하는 503 이다."""
+    c = web([FW49, FW48], prepare=_stored_bad_row)
+    seen = {reader: _read(c, reader) for reader in READERS}
+    assert {k: (r.status_code, "'Manual'" in r.text) for k, r in seen.items()} == dict.fromkeys(READERS, (503, True))
+
+
+def test_f15_a_failed_sweep_says_how_to_recover(web):
+    r = web([FW49, FW48], prepare=_stored_bad_row).get("/api/actions")
+    assert r.status_code == 503 and "고쳐 넣거나 지우면" in r.json()["detail"], r.text
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("fix", ["post", "delete"])
+def test_f15_fixing_or_deleting_the_bad_row_brings_the_readers_back(web, fix, reader):
+    """F12 의 복구 길: 그 행을 고쳐 넣거나(POST) 지우면(DELETE) 읽는 곳이 다시 답한다.
+    고치기 전: 둘 다 200 인데도 다시 시작할 때까지 503 이었고, 이유 문장은 이미 고친 값을 말했다."""
+    c = web([FW49, FW48], prepare=_stored_bad_row)
+    if _read(c, reader).status_code != 503:
+        pytest.fail("전제 깨짐: 모르는 method 가 든 행이 있는데 503 이 아닙니다")
+    w = (c.post("/api/assets", json=support.load_body(asset_path(FW49))) if fix == "post"
+         else c.delete(f"/api/assets/{FW49}"))
+    if w.status_code != 200:
+        pytest.fail(f"전제 깨짐: 고치기 {w.status_code} {w.text[:120]}")
+    resp = _read(c, reader)
+    assert resp.status_code == 200, f"{resp.status_code} {resp.text[:160]!r}"
+    assert sorted(_lines(resp, reader)) == ([FW48, FW49] if fix == "post" else [FW48])
+
+
+def _stored_unreadable_row(r) -> None:
+    body = support.load_body(asset_path(FW49))
+    body["network"] = 3                             # 엔진이 읽지 못하는 모양 — method 검사에는 걸리지 않는다
+    r.conn.execute("UPDATE asset_row SET body_json = ? WHERE asset_id = ?",
+                   (json.dumps(body, ensure_ascii=False), FW49))
+    r.conn.commit()
+
+
+def test_f15_a_failed_sweep_names_the_asset_it_could_not_read(web):
+    """'고쳐 넣거나 지우면' 이라고 말하려면 어느 자산인지 말해야 한다 — 파이썬 오류 문장만으로는 찾을 수 없다."""
+    c = web([FW49, FW48], prepare=_stored_unreadable_row)
+    r = c.get("/api/actions")
+    assert r.status_code == 503 and FW49 in r.json()["detail"], r.text
+    if c.delete(f"/api/assets/{FW49}").status_code != 200:
+        pytest.fail("전제 깨짐: 지우기 실패")
+    assert sorted(_lines(c.get("/api/actions"), "actions")) == [FW48]

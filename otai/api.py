@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
                                Response)
 from fastapi.staticfiles import StaticFiles
@@ -64,6 +64,10 @@ def ui_built() -> bool:
     return (DIST / "index.html").is_file()
 
 CTX: Dict[str, Any] = {}
+
+#: 행동 큐 · 노출 목록 · 렌즈 비교가 **지금 저장소와 정책에 맞는** 전수 계산을 기다리는 최대 시간(초).
+#: 그 안에 끝나지 않으면 빈 목록(200)이 아니라 상태를 말하는 503 으로 답한다 (ADR-052 F15).
+SWEEP_WAIT_SECONDS = 600.0
 
 
 def audit_dsn(db: str) -> str:
@@ -190,8 +194,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     bundle = find_bundle()
     attack = load_attack(bundle) if bundle else None
 
+    policy_dir = ROOT / "data"
     CTX.update(repo=repo, store=store, advisories=advisories, kev=kev, topo=topo,
-               attack=attack, as_of=as_of, policy=active_policy(ROOT / "data"))
+               attack=attack, as_of=as_of, policy=active_policy(policy_dir))
 
     # 기준 시점에 **알려져 있던 것만** (ADR-037). 스윕 스레드가 `_at` 보다 먼저
     # 뜨므로 빌드 때 한 번 만들어 둔다. 배제는 `false` 일 때만 한다.
@@ -210,33 +215,55 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                                if publisher_role(a)[0] == UNVERIFIED})
     _unverified_advs = sum(1 for a in advisories if publisher_role(a)[0] == UNVERIFIED)
 
-    # 행동 큐는 전수 계산이 필요하다. 요청 때 돌리면 수십 초 걸리므로 시작할 때
-    # 배경에서 한 번 돌리고 결과를 들고 있는다. 큐 요청은 그것을 기다린다.
-    sweep: Dict[str, Any] = {
-        "state": "준비 중", "done": 0, "total": 0, "pairs": 0, "skipped": 0,
-        "evaluated": 0, "no_match": 0, "rows": [], "error": None, "seconds": 0.0,
-        # 표 4: 노출·구성 위험은 자산 단위이고 권고문과 무관하다
-        "exposures": [], "questions": [],
-    }
-    sweep_ready = threading.Event()
+    # 행동 큐는 전수 계산이 필요하다. 요청 때 돌리면 수십 초 걸리므로 배경에서 돌리고
+    # 결과를 들고 있는다. 큐 요청은 그것을 기다린다.
+    #
+    # **계산은 '세대' 마다 새 기록에 쓴다** (ADR-052 F15). 자산을 넣거나 지우거나 승인된 정책이
+    # 바뀌면 새 세대가 시작되고, 읽는 쪽은 **지금 세대가 끝난 것**으로만 답한다. 옛 세대의
+    # 스레드는 자기 기록에만 쓰므로 새 결과를 덮어쓸 수 없고, 다음 자산에서 스스로 그만둔다.
+    # 그전에는 시작할 때 한 번 돈 결과를 끝까지 들고 있었다 — 계산이 안 끝났거나 저장소가
+    # 바뀐 뒤에도 그것으로 200 을 냈고, 빈 행동 큐는 '할 일 없음' 으로 읽혔다.
+    cond = threading.Condition()
+    live: Dict[str, Any] = {"gen": 0, "sweep": None, "worker": None, "stopped": False}
+    _diff_cache: Dict[Tuple[str, str, str, int], Dict] = {}
 
-    def run_sweep() -> None:
+    def _blank(gen: int, policy, changes: int) -> Dict[str, Any]:
+        return {
+            "gen": gen, "policy": policy, "changes": changes,
+            "state": "계산 중", "done": 0, "total": 0, "pairs": 0, "skipped": 0,
+            "evaluated": 0, "no_match": 0, "rows": [], "error": None, "seconds": 0.0,
+            # 표 4: 노출·구성 위험은 자산 단위이고 권고문과 무관하다
+            "exposures": [], "questions": [],
+        }
+
+    def run_sweep(rec: Dict[str, Any]) -> None:
         import time as _t
         t0 = _t.perf_counter()
+        pol = rec["policy"]                 # 이 세대가 끝까지 쓰는 정책 — 도중에 바뀐 것과 섞지 않는다
+        at = None                           # 지금 보고 있는 자산 — 실패하면 어느 자산인지 말한다
+
+        def superseded() -> bool:
+            return live["gen"] != rec["gen"]
+
         try:
+            if superseded():
+                return
             listing = repo.list()
-            sweep["total"] = len(listing)
+            rec["total"] = len(listing)
             rows, pairs, skipped, evaluated, no_match = [], 0, 0, 0, 0
             exposures, questions = [], []
-            sweep["not_yet_published"] = len(advisories) - len(BASE_VIS)
+            rec["not_yet_published"] = len(advisories) - len(BASE_VIS)
             for i, row in enumerate(listing):
-                sweep["done"] = i + 1
+                if superseded():            # 더 새로운 세대가 시작됐다 — 이 결과는 아무도 읽지 않는다
+                    return
+                rec["done"] = i + 1
+                at = row["asset_id"]
                 a = repo.asset(row["asset_id"])
                 if a is None:
                     continue
                 # 표 4 의 노출·구성 위험 — 권고문이 없어도 존재한다
                 ex, qs = find_exposure(a, topology=topo, as_of=as_of,
-                                       max_hops=CTX["policy"].max_hops)
+                                       max_hops=pol.max_hops)
                 for f in ex:
                     exposures.append((row, f))
                 questions.extend(qs)
@@ -247,28 +274,134 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                         continue
                     evaluated += 1
                     d = decide_applicability(a, adv, as_of=as_of,
-                                             freshness_days=CTX["policy"].freshness_days)
+                                             freshness_days=pol.freshness_days)
                     if d.status == "no_known_match":
                         no_match += 1
                         continue
                     rows.append((row, a, d, adv))
+            at = None
             # 같은 사실이 CVE 쪽 H02 의 근거로도 쓰였으면 서로를 가리키게 한다
             h02_assets = {r["asset_id"] for r, _a, d, _adv in rows
-                          if "H02" in _priority_rules(_a, d)}
+                          if "H02" in _priority_rules(_a, d, pol)}
             exposures = [(r, replace(f, also_raises_cve=(r["asset_id"] in h02_assets)))
                          for r, f in exposures]
-            sweep.update(rows=rows, pairs=pairs, skipped=skipped, evaluated=evaluated,
-                         no_match=no_match, state="완료",
-                         exposures=exposures, questions=questions,
-                         seconds=round(_t.perf_counter() - t0, 1))
+            with cond:
+                rec.update(rows=rows, pairs=pairs, skipped=skipped, evaluated=evaluated,
+                           no_match=no_match, state="완료",
+                           exposures=exposures, questions=questions,
+                           seconds=round(_t.perf_counter() - t0, 1))
+                cond.notify_all()
         except Exception as exc:                      # 실패해도 서버는 살아 있어야 한다
-            sweep.update(state="실패", error=str(exc)[:300])
+            why = str(exc)
+            if at is not None and str(at) not in why:     # 모르는 method 는 스스로 자산을 말한다 (F12)
+                why = "자산 %s 을(를) 읽거나 판정하지 못했습니다 (%s: %s)" % (at, type(exc).__name__, why)
+            with cond:
+                rec.update(state="실패", error=why[:300])
+                cond.notify_all()
+
+    def _worker() -> None:
+        # 계산 스레드는 한 번에 하나다. 도는 중에 새 세대가 생기면 하던 것을 그만두고 **가장 새 세대**로
+        # 넘어간다 — 연달아 쓴 스무 번이 계산 스무 번이 되지 않는다.
+        try:
+            while True:
+                with cond:
+                    rec = live["sweep"]
+                    if live["stopped"] or rec["state"] != "계산 중":
+                        live["worker"] = None
+                        return
+                run_sweep(rec)
         finally:
-            sweep_ready.set()
+            with cond:
+                if live["worker"] is threading.current_thread():
+                    live["worker"] = None
 
-    threading.Thread(target=run_sweep, name="otai-sweep", daemon=True).start()
+    def _start_generation() -> None:
+        """새 세대의 전수 계산을 시작한다. `cond` 를 쥔 채로 부른다."""
+        live["gen"] += 1
+        live["sweep"] = _blank(live["gen"], CTX["policy"], repo.changes)
+        _diff_cache.clear()                 # 시점 비교도 저장소 · 정책이 바뀌면 다시 계산한다
+        if live["worker"] is None:
+            live["worker"] = threading.Thread(target=_worker, name="otai-sweep", daemon=True)
+            live["worker"].start()
 
-    app = FastAPI(title="OT 자산 취약점 관리", docs_url="/api/docs", redoc_url=None)
+    def _stop_sweep() -> None:
+        """저장소를 닫기 전에: 돌고 있는 계산을 그만두게 하고 끝나기를 기다린다."""
+        with cond:
+            live["stopped"] = True
+            live["gen"] += 1                # 어느 기록의 세대도 아니다 — 계산이 다음 자산에서 그만둔다
+            worker = live["worker"]
+        if worker is not None:
+            worker.join(timeout=60)
+
+    # 계산 스레드가 쓰는 중인 SQLite 연결을 닫으면 프로세스가 죽는다 (실측) — 닫기 전에 멈춘다.
+    repo.before_close.append(_stop_sweep)
+
+    def _sync(*, quiet: bool = False) -> None:
+        """승인된 정책과 저장소가 지금 세대가 본 것과 같은지 보고, 다르면 새 세대를 시작한다.
+
+        `/api/` 요청마다 앞뒤로 한 번씩 부른다 — 앞은 읽는 요청이 낡은 계산을 받지 않게, 뒤는
+        방금 쓴 요청이 곧바로 다시 계산을 시작하게. 정책은 **파일을 다시 읽어** 견준다: 서버를
+        띄워 둔 채 `otai policy approve` · `rollback` 한 것이 다음 요청부터 닿는다.
+        """
+        try:
+            pol = active_policy(policy_dir)
+        except Exception:
+            if quiet:
+                return
+            raise
+        with cond:
+            rec = live["sweep"]
+            if pol.version != CTX["policy"].version:
+                CTX["policy"] = pol
+            if rec["policy"].version != pol.version or rec["changes"] != repo.changes:
+                _start_generation()
+
+    def _in_step(request: Request):
+        # 화면 파일(/ · /app.js)은 정책과 무관하다 — 정책이 깨져도 화면은 떠서 이유를 보여 줘야 한다.
+        if not request.url.path.startswith("/api/"):
+            yield
+            return
+        try:
+            _sync()
+        except ValueError as exc:
+            # 띄워 둔 채 승인된 정책이 안전 하한을 어긴다. 옛 정책으로 조용히 답하지 않는다 —
+            # 시작할 때와 같은 문장으로 멈춘다 (ADR-052 F3 · F15).
+            raise HTTPException(503, str(exc))
+        except Exception as exc:
+            # 정책 파일이 깨졌거나 지금 읽을 수 없다(승인 도중일 수도 있다). 이유 없는 500 도,
+            # 옛 정책으로 내는 답도 아니다.
+            raise HTTPException(
+                503, "승인된 정책을 읽지 못했습니다 (%s: %s) — 정책 파일을 확인하거나 "
+                     "`otai policy rollback` 으로 다른 정책을 골라 주세요. 다시 요청하면 다시 읽습니다"
+                     % (type(exc).__name__, exc))
+        try:
+            yield
+        finally:
+            _sync(quiet=True)
+
+    def _sweep_now() -> Dict[str, Any]:
+        """지금 세대의 **끝난** 전수 계산. 안 끝났거나 실패했으면 503 으로 상태와 할 일을 말한다.
+
+        빈 목록으로 답하면 '할 일 없음' · '노출 없음' 으로 읽힌다 — 이 제품이 가장 피하려는 답이다.
+        """
+        with cond:
+            cond.wait_for(lambda: live["sweep"]["state"] != "계산 중", timeout=SWEEP_WAIT_SECONDS)
+            rec = live["sweep"]
+        if rec["state"] == "실패":
+            raise HTTPException(
+                503, "전수 계산에 실패했습니다: %s — 원인을 고치면(그 자산을 고쳐 넣거나 지우면) "
+                     "다시 계산합니다" % rec["error"])
+        if rec["state"] != "완료":
+            raise HTTPException(
+                503, "전수 계산 중입니다 — 자산 %d/%d. 끝나기 전에는 목록을 내지 않습니다. "
+                     "잠시 뒤 다시 요청해 주세요 (진행 상태: /api/ops)" % (rec["done"], rec["total"]))
+        return rec
+
+    with cond:
+        _start_generation()
+
+    app = FastAPI(title="OT 자산 취약점 관리", docs_url="/api/docs", redoc_url=None,
+                  dependencies=[Depends(_in_step)])
     app.add_middleware(BoundedBody)
 
     @app.exception_handler(UnknownMethod)
@@ -340,9 +473,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             [lifecycle_from_asset(asset.lifecycle_status)]
             + lifecycle_from_advisory(adv, ids, role=role))
 
-    def _priority_rules(asset, d) -> Tuple[str, ...]:
+    def _priority_rules(asset, d, pol) -> Tuple[str, ...]:
         it = evaluate_priority(d, asset, kev=BASE_KEV, topology=topo,
-                               policy=CTX["policy"])
+                               policy=pol)
         return tuple(it.fired_rules)
 
     def _scanned(asset, as_of_v: Optional[str] = None) -> Dict[str, int]:
@@ -460,11 +593,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             repo.delete(aid)
         store.log("demo_assets_purged", as_of=CTX["as_of"], actor="web",
                   detail={"count": len(gone)})
-        # 저장소가 바뀌었으니 전수 계산 결과는 더 이상 맞지 않는다.
-        sweep.update(rows=[], pairs=0, skipped=0, evaluated=0, no_match=0,
-                     total=repo.count(), state="다시 계산 필요", seconds=0.0)
+        # 저장소가 바뀌었다 — 요청이 끝나면 `_sync` 가 남은 자산으로 다시 계산을 시작한다 (ADR-052 F15).
         return {"deleted": len(gone), "remaining": repo.count(),
-                "note": "행동 큐를 다시 채우려면 서버를 다시 시작하세요."}
+                "note": "행동 큐와 노출 목록은 남은 자산으로 다시 계산합니다."}
 
     @app.delete("/api/assets/{asset_id}")
     def del_asset(asset_id: str):
@@ -676,9 +807,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     @app.get("/api/exposures")
     def exposures(asset_id: str = None):
         """표 4 의 노출·구성 위험. 권고문과 무관하게 존재한다."""
-        sweep_ready.wait(timeout=600)
-        if sweep["state"] == "실패":       # 빈 목록으로 답하면 '노출 없음' 으로 읽힌다 (ADR-052 F12)
-            raise HTTPException(503, "전수 계산에 실패했습니다: %s" % sweep["error"])
+        sweep = _sweep_now()                # 끝난 · 지금 저장소와 정책에 맞는 계산만 (ADR-052 F12 · F15)
         rows = [(r, f) for r, f in sweep["exposures"]
                 if not asset_id or r["asset_id"] == asset_id]
         order = {"P0": 0, "P?": 1, "P1": 2, "P2": 3, "P3": 4, "P4": 5}
@@ -698,8 +827,6 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     # ---------------------------------------------------------------- 행동 큐
     # ------------------------------------------------------------ 시간 축
-    _diff_cache: Dict[Tuple[str, str, str], Dict] = {}
-
     def _rows_at(as_of_v: str):
         """그 시점 기준 전수 판정. 비교에 쓸 최소 필드만 만든다.
 
@@ -755,12 +882,14 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         화면이 이 문장을 그대로 말한다.
 
         두 번 전수 계산하므로 느리다. 시작할 때 돌리지 않고 눌렀을 때만 돈다.
-        정책이 바뀌면 결과가 달라지므로 캐시 키에 정책 버전을 넣는다.
+        배경의 전수 계산은 읽지 않는다 — 저장소를 그때 다시 읽어 판정하고 결과를 기억해 둔다.
+        정책이나 저장소가 바뀌면 결과가 달라지므로 기억해 둔 것의 열쇠에 정책 버전과 저장소의
+        변경 횟수를 넣는다 (ADR-052 F15 — 그전에는 자산을 넣은 뒤에도 옛 비교를 그대로 냈다).
         """
         aft = after or CTX["as_of"]
         if before > aft:
             raise HTTPException(400, "앞 시점이 뒤 시점보다 늦습니다")
-        key = (before, aft, CTX["policy"].version)
+        key = (before, aft, CTX["policy"].version, repo.changes)
         hit = _diff_cache.get(key)
         if hit is not None:
             return hit
@@ -801,16 +930,14 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 as_of: str = None, topology: bool = True):
         # 적용성 판정은 스윕이 이미 끝냈다. 여기서는 관점(lens)과 경로 반영만
         # 다시 계산한다 — 그 둘은 값이 싸고 요청마다 달라진다.
-        sweep_ready.wait(timeout=600)
-        if sweep["state"] == "실패":
-            raise HTTPException(503, "전수 계산에 실패했습니다: %s" % sweep["error"])
+        sweep = _sweep_now()
         items = []
         for row, asset, d, adv in sweep["rows"]:
             if zone and row["zone"] != zone:
                 continue
             it = evaluate_priority(d, asset, kev=BASE_KEV,
                                    topology=topo if topology else None,
-                                   lens=lens, policy=CTX["policy"],
+                                   lens=lens, policy=sweep["policy"],
                                    lifecycle=_lifecycle(asset, adv))
             items.append((it, _finding_json(d, it, adv), row))
         ordered = sort_queue([i for i, _, _ in items])
@@ -1002,13 +1129,11 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         # 적용성 판정은 스윕이 이미 끝냈다. 렌즈마다 다시 돌면 규모에서 18초씩 더 든다.
         # 여기서 다시 계산하는 것은 **우선순위뿐**이고, 그게 이 화면의 요점이다 —
         # 렌즈를 바꿔도 버킷이 안 움직인다는 것을 보이는 것.
-        sweep_ready.wait(timeout=600)
-        if sweep["state"] == "실패":
-            raise HTTPException(503, "전수 계산에 실패했습니다: %s" % sweep["error"])
+        sweep = _sweep_now()
 
         def rank(lens):
             items = [evaluate_priority(d, asset, kev=BASE_KEV, topology=topo,
-                                       lens=lens, policy=CTX["policy"],
+                                       lens=lens, policy=sweep["policy"],
                                        lifecycle=_lifecycle(asset, adv))
                      for _, asset, d, adv in sweep["rows"]]
             return [{"asset_id": i.asset_id, "advisory": i.advisory_id,
@@ -1218,6 +1343,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     @app.get("/api/ops")
     def ops():
         kevp = find_snapshot()
+        sweep = live["sweep"]               # 지금 세대의 기록 — 기다리지 않고 상태를 그대로 보여 준다
         return {
             "sources": [
                 {"name": "CSAF 권고문", "count": len(advisories), "unit": "건",

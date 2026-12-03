@@ -78,6 +78,13 @@ class Repo:
         self.dsn = str(dsn)
         self.conn = Conn(self.dsn)
         self.conn.script(translate_ddl(self.conn, SCHEMA))
+        #: 이 객체로 자산을 넣거나 지운 횟수. 웹앱이 '전수 계산이 본 저장소가 지금 저장소인가' 를
+        #: 이 수로 가린다 (ADR-052 F15). 쓰는 문이 put · delete 둘뿐이라 빠뜨릴 곳이 없다.
+        #: 다른 프로세스가 같은 DB 에 쓴 것은 이 수에 잡히지 않는다.
+        self.changes = 0
+        #: 닫기 직전에 부를 것들. 이 연결을 쓰는 배경 스레드(웹앱의 전수 계산)가 여기에 '멈추고
+        #: 끝나기를 기다린다' 를 건다 — 쓰는 중인 SQLite 연결을 닫으면 프로세스가 죽는다 (실측).
+        self.before_close = []
 
     @property
     def backend(self) -> str:
@@ -106,11 +113,13 @@ class Repo:
                 " ON CONFLICT (zone_id) DO NOTHING",
                 (loc["zone"], loc.get("factory") or "", loc["zone"]))
         self.conn.commit()
+        self.changes += 1
         return aid
 
     def delete(self, asset_id: str) -> bool:
         cur = self.conn.execute("DELETE FROM asset_row WHERE asset_id=?", (asset_id,))
         self.conn.commit()
+        self.changes += 1
         return (cur.rowcount or 0) > 0
 
     def import_dir(self, directory, as_of: str) -> int:
@@ -195,4 +204,6 @@ class Repo:
         return int(r["c"]) if r else 0
 
     def close(self):
+        for hook in self.before_close:
+            hook()
         self.conn.close()
