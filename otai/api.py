@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from dataclasses import replace
@@ -1308,9 +1309,14 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                                          encoding="utf-8", newline="") as f:
             f.write(text)
             tmp = f.name
+        # 근거 id 는 **올린 내용의 지문**에서 만든다 (ADR-052 F16). 임시 파일 이름에서 만들면 같은 CSV 를
+        # 올릴 때마다 자산 본문이 달라지고, 미리보기가 보여 준 id 와 적용해서 저장된 id 가 다르며,
+        # 그 id 가 가리키는 파일은 이미 지워져 없다. 같은 지문을 감사 기록에 남겨 id 에서 올린 기록을 찾는다.
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         try:
             rep = build_report(tmp, body.get("mapping"),
-                               existing_ids=[r["asset_id"] for r in repo.list()])
+                               existing_ids=[r["asset_id"] for r in repo.list()],
+                               source_stem="web-" + digest[:12])
         except UnsafeInput as exc:
             raise HTTPException(400, str(exc))
         finally:
@@ -1320,7 +1326,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             "rows": rep.rows, "created": rep.created, "duplicates": rep.duplicates,
             "errors": rep.errors, "unmapped": rep.unmapped_headers,
             "mapping": rep.mapping, "sanitized": rep.sanitized_count,
-            "applied": False,
+            "applied": False, "csv_sha256": digest,
             "preview": [{"line": r.line, "asset_id": r.asset_id, "action": r.action,
                          "message": r.message, "asset": r.asset} for r in rep.results],
         }
@@ -1331,12 +1337,12 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                     repo.put(r.asset, CTX["as_of"])
                     n += 1
             store.log("import_applied", as_of=CTX["as_of"], actor="web",
-                      detail={"created": n})
+                      detail={"created": n, "csv_sha256": digest})
             result["applied"] = True
             result["created"] = n
         else:
             store.log("import_dry_run", as_of=CTX["as_of"], actor="web",
-                      detail={"rows": rep.rows})
+                      detail={"rows": rep.rows, "csv_sha256": digest})
         return result
 
     # ---------------------------------------------------------------- 운영 콘솔

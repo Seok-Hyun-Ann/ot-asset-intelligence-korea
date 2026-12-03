@@ -133,10 +133,14 @@ def load_rows(csv_path):
 
 
 def build_report(csv_path, mapping_override: Optional[dict] = None,
-                 existing_ids=()) -> ImportReport:
-    """CSV 한 장을 읽어 dry-run 보고서를 만든다."""
+                 existing_ids=(), source_stem: Optional[str] = None) -> ImportReport:
+    """CSV 한 장을 읽어 dry-run 보고서를 만든다.
+
+    근거 id(`ev-<source_stem>-line<N>`)의 `source_stem` 은 안 주면 파일 이름이다. 파일 이름이
+    출처가 아닌 호출자(웹 — 올린 글자를 임시 파일에 쓴다)는 직접 준다 (ADR-052 F16).
+    """
     headers, rows, encoding = load_rows(csv_path)
-    return build_report_from_rows(headers, rows, Path(csv_path).stem,
+    return build_report_from_rows(headers, rows, source_stem or Path(csv_path).stem,
                                   mapping_override=mapping_override,
                                   existing_ids=existing_ids, encoding=encoding)
 

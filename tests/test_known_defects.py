@@ -2338,3 +2338,75 @@ def test_f15_a_failed_sweep_names_the_asset_it_could_not_read(web):
     if c.delete(f"/api/assets/{FW49}").status_code != 200:
         pytest.fail("전제 깨짐: 지우기 실패")
     assert sorted(_lines(c.get("/api/actions"), "actions")) == [FW48]
+
+
+# ── F16 · 웹 CSV 가져오기의 evidence_id 는 올린 내용의 지문에서 나온다 — 같은 입력이면 같은 id (ADR-052)
+def _upload(c, text: str, apply: bool = False) -> dict:
+    r = c.post("/api/assets/import", json={"csv": text, "apply": apply})
+    if r.status_code != 200:
+        pytest.fail(f"전제 깨짐: 가져오기 {r.status_code} {r.text[:160]}")
+    return r.json()
+
+
+def _created(result: dict) -> dict:
+    """미리보기에서 만들 자산만 — {asset_id: 본문}."""
+    made = {p["asset_id"]: p["asset"] for p in result["preview"] if p["action"] == "create"}
+    if len(made) != 3:
+        pytest.fail(f"전제 깨짐: 예시 대장에서 만들 자산이 3대가 아닙니다 {sorted(made)}")
+    return made
+
+
+def _evidence_ids(bodies: dict) -> list:
+    return sorted({c["evidence_id"] for b in bodies.values() for c in b.get("components", []) if c.get("evidence_id")})
+
+
+def _sample_csv(sandbox: Path) -> str:
+    return (sandbox / support.CSV_SAMPLE).read_text(encoding="utf-8")
+
+
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_f16_the_same_csv_uploaded_twice_gives_the_same_asset_bodies(make_client, sandbox):
+    c, text = make_client(), _sample_csv(sandbox)
+    assert _created(_upload(c, text)) == _created(_upload(c, text))
+
+
+def test_f16_what_the_preview_shows_is_what_apply_stores(make_client, sandbox):
+    """미리보기가 보여 준 자산 본문과 적용해서 저장된 본문이 같다 — 그전에는 근거 id 가 서로 달랐다."""
+    c, text = make_client(), _sample_csv(sandbox)
+    shown = _created(_upload(c, text))
+    applied = _created(_upload(c, text, apply=True))
+    stored = {aid: c.get(f"/api/assets/{aid}").json()["body"] for aid in shown}
+    assert shown == applied == stored
+
+
+def test_f16_evidence_id_names_the_uploaded_content_and_the_audit_log_has_the_same_digest(make_client, sandbox):
+    """근거 id 는 올린 글자의 sha256 앞 12자와 줄 번호다. 감사 기록(미리보기 · 적용)에 같은 지문이 남아 id 에서 올린 기록을 찾을 수 있다."""
+    from otai import api
+    c, text = make_client(), _sample_csv(sandbox)
+    digest = _sha(text)
+    dry, done = _upload(c, text), _upload(c, text, apply=True)
+    assert _evidence_ids(_created(dry)) == [f"ev-web-{digest[:12]}-line{n}" for n in (2, 3, 6)]
+    logged = {e["action"]: json.loads(e["detail_json"]) for e in api.CTX["store"].events()
+              if e["action"] in ("import_dry_run", "import_applied")}
+    assert {a: d.get("csv_sha256") for a, d in logged.items()} == {"import_dry_run": digest, "import_applied": digest}
+    assert (dry.get("csv_sha256"), done.get("csv_sha256")) == (digest, digest)
+
+
+def test_f16_control_a_different_csv_gives_different_evidence_ids(make_client, sandbox):
+    """대조군: 내용이 한 글자라도 다르면 근거 id 가 다르다 (줄바꿈 · BOM 이 다른 것도 다른 내용이다)."""
+    c, text = make_client(), _sample_csv(sandbox)
+    a, b = _evidence_ids(_created(_upload(c, text))), _evidence_ids(_created(_upload(c, text + "\n")))
+    assert len(a) == len(b) == 3 and not set(a) & set(b)
+
+
+def test_f16_control_the_cli_import_keeps_the_file_name_in_evidence_ids(sandbox):
+    """대조군: 명령줄 `import --csv` 의 근거 id 는 그대로 파일 이름에서 나온다 — 그 파일은 사용자 손에 남아 있다."""
+    r = run_cli("import", "--csv", support.CSV_SAMPLE, "--out", "out/f16", "--as-of", AS_OF, "--apply")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: import 실행 실패 {r.rc} {r.err}")
+    bodies = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in (sandbox / "out/f16").glob("*.json")}
+    assert _evidence_ids(bodies) == [f"ev-assets-sample-line{n}" for n in (2, 3, 6)]
