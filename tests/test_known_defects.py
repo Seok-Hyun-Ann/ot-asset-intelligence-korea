@@ -3809,3 +3809,262 @@ def test_f15b_the_postgres_path_sends_the_row_and_the_count_inside_one_transacti
     assert writes == [(1, "INSERT INTO asset_row"), (1, "INSERT INTO zone"), (1, "UPDATE repo_change SET n = n + 1"),
                       (1, "DELETE FROM asset_row"), (1, "UPDATE repo_change SET n = n + 1")], writes
     assert r.changes == 7 and "?" not in "".join(sql for _t, _d, sql in fake_pg.log)       # 자리표시자는 %s 로 바뀐다
+
+
+# ── F15c · 연결 하나를 요청 스레드들과 계산 스레드가 잠금 없이 같이 쓴다 — 한 스레드의 쓰기 묶음에 다른 스레드가 끼어든다 (ADR-052)
+class _WatchedSqlite:
+    """sqlite3 연결을 감싸 **쓰기 묶음 한가운데**(쓰는 문장을 보낸 뒤 · commit 전)에 다른 스레드가 같은 연결을 쓰는지 적는다.
+    pause_on 이 든 문장을 처음 보낸 스레드는 그 자리에서 멈춰 기다린다(release 까지 · 길어야 wait 초) — 그 사이에 다른
+    스레드가 문장을 보내거나 commit · close 를 하면 overlaps 에 남는다. close 는 적기만 하고 실제로 닫지 않는다."""
+
+    def __init__(self, real, pause_on: str, wait: float = 5.0):
+        import threading
+        self.real, self.pause_on, self.wait = real, pause_on, wait
+        self.mid, self.overlaps, self.paused = None, [], False
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def touch(self, what: str) -> str:
+        import threading
+        me = threading.current_thread().name
+        if self.mid is not None and self.mid != me:
+            self.overlaps.append((me, what))
+        return me
+
+    def sent(self, me: str, sql: str) -> None:
+        if not self.paused and self.pause_on in sql:
+            self.paused, self.mid = True, me
+            self.entered.set()
+            self.release.wait(self.wait)
+
+    def cursor(self):
+        return _WatchedCursor(self, self.real.cursor())
+
+    def execute(self, sql, *args):
+        self.touch(sql.split()[0])
+        return self.real.execute(sql, *args)
+
+    def executescript(self, sql):
+        self.touch("script")
+        return self.real.executescript(sql)
+
+    def _end(self, what: str, fn):
+        me = self.touch(what)
+        fn()
+        if self.mid == me:
+            self.mid = None
+
+    def commit(self):
+        self._end("commit", self.real.commit)
+
+    def rollback(self):
+        self._end("rollback", self.real.rollback)
+
+    def close(self):
+        self.touch("close")
+
+
+class _WatchedCursor:
+    def __init__(self, watch, cur):
+        self.watch, self.cur = watch, cur
+
+    def execute(self, sql, args=()):
+        me = self.watch.touch(sql.split()[0])
+        self.cur.execute(sql, args)
+        self.watch.sent(me, sql)
+        return self
+
+    def fetchall(self):
+        return self.cur.fetchall()
+
+    def fetchone(self):
+        return self.cur.fetchone()
+
+    @property
+    def rowcount(self):
+        return self.cur.rowcount
+
+    @property
+    def lastrowid(self):
+        return self.cur.lastrowid
+
+
+def _f15c_race(first, second, watch) -> list:
+    """first 를 한 스레드에서 시작해 쓰기 묶음 한가운데에 세워 두고, 다른 스레드에서 second 를 부른다.
+    second 가 0.4초 안에 끝나면(끼어들었다) 또는 안 끝나면(기다린다) first 를 풀어 준다. 두 스레드의 예외를 돌려준다."""
+    import threading
+    errors = []
+
+    def run(fn):
+        try:
+            fn()
+        except Exception as exc:                # 테스트 스레드 밖의 예외는 pytest 가 못 본다 — 모아서 돌려준다
+            errors.append("%s: %s" % (type(exc).__name__, exc))
+
+    a = threading.Thread(target=run, args=(first,), name="f15c-first")
+    b = threading.Thread(target=run, args=(second,), name="f15c-second")
+    a.start()
+    if not watch.entered.wait(10):
+        watch.release.set()
+        a.join(10)
+        pytest.fail(f"전제 깨짐: 첫 스레드가 쓰기 묶음 한가운데에 오지 않았습니다 {errors}")
+    b.start()
+    b.join(0.4)
+    watch.release.set()
+    a.join(10)
+    b.join(10)
+    if a.is_alive() or b.is_alive():
+        pytest.fail("전제 깨짐: 스레드가 끝나지 않았습니다 (교착)")
+    return errors
+
+
+F15C_SECOND = {
+    # 두 번째 스레드가 하는 일 — 웹에서 실제로 같은 연결 위에서 겹치는 것들
+    "another-put": lambda r: r.put(_real_copy("t-second"), AS_OF),              # 다른 요청이 자산을 넣는다
+    "delete": lambda r: r.delete(FW48),                                         # 다른 요청이 자산을 지운다
+    "sweep-reads-the-list": lambda r: r.list(),                                 # 계산 스레드가 목록을 읽는다
+    "sweep-reads-an-asset": lambda r: r.asset(FW48),                            # 계산 스레드가 자산을 읽는다
+    "request-reads-the-change-count": lambda r: r.changes,                      # 요청이 변경 횟수를 읽는다 (F15b)
+    "close": lambda r: r.conn.close(),                                          # 닫기 — 쓰는 중에 닫으면 프로세스가 죽었다 (D1 실측)
+}
+
+
+@pytest.mark.parametrize("second", sorted(F15C_SECOND))
+def test_f15c_nothing_gets_into_the_middle_of_an_asset_write(tmp_path, second):
+    """자산 쓰기 묶음(자산 행 → 구역 행 → 변경 횟수 → commit) 한가운데에 다른 스레드의 문장 · commit · close 가 끼어들지 않는다.
+    고치기 전: 연결은 `check_same_thread=False` 일 뿐이라 그대로 끼어들었다 — 남의 commit 이 반쪽 묶음을 올린다."""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    real = r.conn._c
+    try:
+        r.put(support.load_body(asset_path(FW48)), AS_OF)
+        watch = _WatchedSqlite(real, "INSERT INTO asset_row")
+        r.conn._c = watch
+        errors = _f15c_race(lambda: r.put(_real_copy("t-first"), AS_OF), lambda: F15C_SECOND[second](r), watch)
+        r.conn._c = real
+        assert (watch.overlaps, errors) == ([], [])
+        want = {"t-first"} | ({"t-second"} if second == "another-put" else set()) | (set() if second == "delete" else {FW48})
+        assert {x["asset_id"] for x in r.list()} == want
+        assert r.changes == 2 + (second in ("another-put", "delete"))
+    finally:
+        r.conn._c = real
+        r.close()
+
+
+def test_f15c_nothing_gets_into_the_middle_of_an_audit_write(tmp_path):
+    """감사 기록(Store)도 같은 `db.Conn` 이다 — 웹의 쓰는 요청은 전부 감사 행을 남긴다. 넣기 → commit 사이에 다른 요청이 끼어들지 않는다."""
+    from otai.store import Store
+    s = Store(str(tmp_path / "audit.db"))
+    real = s.conn._c
+    try:
+        watch = _WatchedSqlite(real, "INSERT INTO event")
+        s.conn._c = watch
+        errors = _f15c_race(lambda: s.log("import_applied", as_of=AS_OF, subject="first"),
+                            lambda: s.log("import_applied", as_of=AS_OF, subject="second"), watch)
+        s.conn._c = real
+        assert (watch.overlaps, errors) == ([], [])
+        assert sorted(e["subject"] for e in s.events()) == ["first", "second"]
+    finally:
+        s.conn._c = real
+        s.close()
+
+
+def test_f15c_the_postgres_path_holds_the_same_lock_across_its_transaction_block(fake_pg):
+    """PostgreSQL 갈래: psycopg 연결은 문장 하나하나만 스스로 줄 세운다 — 트랜잭션 블록(BEGIN … COMMIT) 사이에 다른 스레드가 보낸
+    문장은 **그 트랜잭션 안으로** 들어간다. 같은 잠금을 블록 전체에 쥔다. 서버 없이 흉내 연결로 문장의 순서만 본다."""
+    import threading
+    from otai.repo import Repo
+    r = Repo("postgresql://fake/otai_test")
+    entered, release = threading.Event(), threading.Event()
+
+    def pause(entry):
+        if entry[0] == "f15c-first" and entry[2].startswith("INSERT INTO asset_row"):
+            entered.set()
+            release.wait(5)
+
+    fake_pg.on_sql = pause
+    fake_pg.log.clear()
+    watch = type("W", (), {"entered": entered, "release": release})()
+    errors = _f15c_race(lambda: r.put(_real_copy("t-first"), AS_OF), lambda: r.delete(FW48), watch)
+    inside = [(name, sql.split(" (")[0].split(" WHERE")[0]) for name, depth, sql in fake_pg.log if depth >= 1]
+    first = [i for i, (name, _sql) in enumerate(inside) if name == "f15c-first"]
+    assert errors == [] and first, (errors, fake_pg.log)
+    cut_in = [x for x in inside[first[0]:first[-1]] if x[0] != "f15c-first"]
+    assert cut_in == [], cut_in
+
+
+def test_f15c_concurrent_writers_and_readers_end_in_the_right_state(tmp_path):
+    """부하: 스레드 넷이 같은 연결로 자산을 넣고 지우고 읽고 감사 행을 남긴다 — 예외가 없고, 끝 상태와 변경 횟수가 한 스레드로 한 것과 같다.
+    고치기 전(실측 · 열 번 가운데 열 번): `cannot start a transaction within a transaction` · `cannot commit - no transaction
+    is active` · `SystemError` 가 났다. 이 테스트는 확률에 기댄다 — 겹침을 **반드시** 잡아내는 것은 위의 테스트들이다."""
+    import threading
+    from otai.repo import Repo
+    from otai.store import Store
+    r, s = Repo(str(tmp_path / "r.db")), Store(str(tmp_path / "audit.db"))
+    errors, rounds = [], 40
+
+    def worker(k: int):
+        try:
+            for i in range(rounds):
+                r.put(_real_copy(f"t-{k}-{i}"), AS_OF)
+                s.log("import_applied", as_of=AS_OF, subject=f"t-{k}-{i}")
+                if i % 2:
+                    r.delete(f"t-{k}-{i}")
+                r.list()
+                r.changes
+        except Exception as exc:
+            errors.append("%s: %s" % (type(exc).__name__, exc))
+
+    threads = [threading.Thread(target=worker, args=(k,)) for k in range(4)]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        assert errors == []
+        assert sorted(x["asset_id"] for x in r.list()) == sorted(f"t-{k}-{i}" for k in range(4) for i in range(0, rounds, 2))
+        assert (r.changes, len(s.events())) == (4 * rounds + 4 * rounds // 2, 4 * rounds)
+    finally:
+        r.close()
+        s.close()
+
+
+def _f15c_conn_class():
+    tree = ast.parse((REPO / "otai" / "db.py").read_text(encoding="utf-8"))
+    return [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Conn"][0]
+
+
+def test_f15c_every_use_of_the_raw_connection_is_under_the_lock():
+    """소스 검사: `db.Conn` 안에서 진짜 연결(`self._c`)을 만지는 곳은 `__init__` 을 빼고 전부 `with self._lock` 안이다 —
+    잠금 없는 메서드가 하나 생기면 그 길로 다시 끼어든다."""
+    bare = []
+    for fn in _f15c_conn_class().body:
+        if not isinstance(fn, ast.FunctionDef) or fn.name == "__init__":
+            continue
+        locked = set()
+        for w in ast.walk(fn):
+            if isinstance(w, ast.With) and any(ast.unparse(i.context_expr) == "self._lock" for i in w.items):
+                locked |= {id(x) for x in ast.walk(w)}
+        bare += [(fn.name, n.lineno) for n in ast.walk(fn)
+                 if isinstance(n, ast.Attribute) and n.attr == "_c" and id(n) not in locked]
+    assert bare == [], bare
+
+
+def test_f15c_control_no_other_module_commits_or_writes_outside_a_bundle():
+    """대조군(소스 검사): `otai/` 의 다른 모듈은 연결의 commit 을 직접 부르지 않고 진짜 연결(`_c`)을 만지지 않는다. 쓰는 문장은
+    `with ….atomic()` 안에서 보내거나 `insert_returning_id` 로 보낸다 — 문장과 commit 이 떨어져 있으면 그 사이로 끼어든다."""
+    odd = []
+    for path in sorted((REPO / "otai").glob("*.py")):
+        if path.name == "db.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        bundled = set()
+        for w in ast.walk(tree):
+            if isinstance(w, ast.With) and any(ast.unparse(i.context_expr).endswith(".atomic()") for i in w.items):
+                bundled |= {id(x) for x in ast.walk(w)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Attribute) and n.attr == "_c":
+                odd.append((path.name, n.lineno, "_c"))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and ast.unparse(n.func.value).endswith("conn"):
+                if n.func.attr == "commit" or (n.func.attr == "execute" and id(n) not in bundled):
+                    odd.append((path.name, n.lineno, n.func.attr))
+    assert odd == [], odd
