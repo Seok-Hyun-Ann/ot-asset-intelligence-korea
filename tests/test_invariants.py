@@ -1,7 +1,8 @@
 """② 핵심 규칙 — README '설계에서 양보하지 않은 것' 과 ADR 이 약속한 것.
 
-여기 있는 테스트는 **지금 코드에서 통과한다.** 지금 코드가 어기는 약속은
-test_known_defects.py 에 strict xfail 로 있다 (0.5단계에서 고친다).
+여기 있는 테스트는 **지금 코드에서 통과한다.** 0단계 · 0.5단계에서 찾아 고친 결함(F1~F24)이 어기던 약속은
+test_defect_regressions.py 가 지킨다(F10 은 아래 3b 절) (ADR-052). 지금 코드가 어기는 약속은 test_known_defects.py 에
+strict xfail 로 있다 (F25~F40 — 0.5b 에서 고친다).
 """
 import ast
 import json
@@ -348,7 +349,7 @@ def test_one_inferred_edge_blocks_confirmation(tmp_path):
     assert len(r.blocking_edges) > 0
 
 
-@pytest.mark.parametrize("value", [ABSENT, False], ids=["absent", "false"])   # 0 은 불리언이 아니다 — 거부를 test_known_defects 의 F1 이 검사한다
+@pytest.mark.parametrize("value", [ABSENT, False], ids=["absent", "false"])   # 0 은 불리언이 아니다 — 거부를 test_defect_regressions 의 F1 이 검사한다
 def test_site_without_complete_declaration_never_says_unreachable(tmp_path, value):
     # 연결 목록을 비워야 '아니오' 가 나올 수 있는 조건이 된다 (support.site_topology 참조)
     topo = site_topology(tmp_path, value, drop_conduits=True)
@@ -403,7 +404,7 @@ def test_policy_base_bucket_cannot_move_a_fired_rule():
     """기본 등급을 전부 바꿔도 발화한 규칙의 등급·발화 목록은 그대로다 — 발화한 항목의 등급은 규칙의 하한에서 나온다.
 
     0.5단계(F3)부터 정책은 기본 등급을 올리기만 할 수 있다. 전부 P4 로 내리는 정책은 이제 만들 수 없고
-    (test_known_defects 의 base-all-P4 가 거부를 검사한다), 여기서는 만들 수 있는 가장 큰 변경(전부 P0)으로 본다.
+    (test_defect_regressions 의 base-all-P4 가 거부를 검사한다), 여기서는 만들 수 있는 가장 큰 변경(전부 P0)으로 본다.
     """
     from otai.policy import DEFAULT_POLICY, Policy
     pol = Policy(base_bucket={k: "P0" for k in DEFAULT_POLICY.base_bucket})

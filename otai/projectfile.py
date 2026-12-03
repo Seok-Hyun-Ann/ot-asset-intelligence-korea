@@ -16,7 +16,7 @@ AutomationML 이든 zip 안의 무엇이든 같은 방식으로 읽힌다.
 
 **버전은 거두되 확정하지 않는다.** 프로젝트가 담은 펌웨어는 '이 프로젝트가 대상으로
 설정한 값' 이지 장비에서 읽은 값이 아니다. `method="project_file"` 로 표시되고
-`applicability.CLAIMED_METHODS` 가 그것으로 '안전' 에 도달하는 것을 막는다.
+`model.CLAIMED_METHODS` 가 그것으로 '안전' 에 도달하는 것을 막는다.
 
 **아무것도 자동으로 쓰지 않는다.** CSV Import 와 같은 모양이다 — dry-run 이 기본이고,
 사람이 보고 고른 것만 적용된다 (추측 금지).

@@ -75,7 +75,7 @@ def test_pg_web_app_serves_actions(pg_dsn, sandbox, monkeypatch):
     monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
     monkeypatch.setattr(api, "ROOT", sandbox)
     repo = Repo(pg_dsn)
-    assert repo.import_dir(sandbox / "fixtures/assets", support.AS_OF) == 12   # import_dir 은 put 예외를 삼킨다 — 수로 확인
+    assert repo.import_dir(sandbox / "fixtures/assets", support.AS_OF) == 12   # 넣은 수로 확인 — 읽지 못하는 파일이 있으면 import_dir 은 아무것도 넣지 않고 멈춘다 (F17 · F17b)
     repo.close()
     app = api.build_app(db=pg_dsn, advisory_paths=[sandbox / support.A1, sandbox / support.A2],
                         as_of=support.AS_OF, topology=sandbox / support.TOPOLOGY,

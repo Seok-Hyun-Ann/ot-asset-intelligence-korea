@@ -31,9 +31,10 @@ META = {   # 파일 → (주장 유형, 근거)
     "test_goldset.py": ("정확도", "정답이 권고문 원문에서 파생된다 (ADR-006)"),
     "test_version_conventions.py": ("관례", "권고문이 아니라 versions.py 의 버전 정규화 관례를 굳힌다 — 정확도 주장 아님"),
     "test_adversarial.py": ("정확도", "'거부되어야 한다' 의 정답이 객관적이다 (ADR-020)"),
-    "test_known_defects.py": ("알려진 결함", "올바른 동작 기준 — 고칠 때까지 strict xfail (대조군·목록 검사 3개 포함)"),
-    "test_web_routing.py": ("회귀", "화면 빌드가 생기거나 없어도 첫 화면이 순환하지 않는다"),
-    "test_postgres.py": ("불변량", "PostgreSQL 에서도 append-only (ADR-027) — OTAI_TEST_PG 필요"),
+    "test_defect_regressions.py": ("회귀", "0단계 · 0.5단계에서 찾아 고친 결함 F1~F24(F10 은 불변량에)와 O9~O13 이 되돌아오지 않는다 (ADR-052) — 대조군 포함"),
+    "test_web_routing.py": ("회귀", "화면 빌드가 생기거나 없어도 첫 화면이 순환하지 않는다 · 시작 안내가 같은 기준을 쓴다 (O4)"),
+    "test_known_defects.py": ("알려진 결함", "지금 열린 결함 F25~F40 — 올바른 동작 기준 · 0.5b 에서 고칠 때까지 strict xfail (결함마다 대조군 · 표 검사 포함)"),
+    "test_postgres.py": ("불변량", "PostgreSQL 에서도 append-only (ADR-027) · 웹앱의 행동 큐 건수 — OTAI_TEST_PG 필요"),
 }
 
 

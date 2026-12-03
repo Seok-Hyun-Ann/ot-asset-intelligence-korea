@@ -1,7 +1,7 @@
 # 검증 매트릭스
 
 표의 숫자는 `python scripts/verify_matrix.py --write` 가 `pytest --collect-only` 로 센 **실제 테스트 수**입니다.
-테스트는 `python -m pytest` 로 돌리고, 인터넷 없이 저장소에 든 데이터만 씁니다. PostgreSQL 테스트 11개는 `OTAI_TEST_PG` 가 없으면 건너뜁니다.
+테스트는 `python -m pytest` 로 돌리고, 인터넷 없이 저장소에 든 데이터만 씁니다. PostgreSQL 테스트 16개는 `OTAI_TEST_PG` 가 없으면 건너뜁니다.
 
 > 2026-12 에 테스트 묶음을 새로 개편했습니다. ADR 본문에 나오는 테스트·검증 스크립트 이름(`tests/…`, `scripts/check_*.py` 등)은 개편 전 이름입니다.
 
@@ -11,14 +11,15 @@
 | `tests/test_support.py` | **기반** | 3 | 밀폐 작업 폴더·CLI 실행 도구가 의도대로 동작한다 |
 | `tests/test_golden_cli.py` | **골든** | 70 | 명령 출력이 바뀌면 알린다 — 맞다는 증거는 아니다 |
 | `tests/test_golden_api.py` | **골든** | 23 | 화면이 쓰는 API 응답이 바뀌면 알린다 |
-| `tests/test_invariants.py` | **불변량** | 94 | False safe 0 · 삼진 논리 · 재현성 · append-only · 안전 하한 (README) |
+| `tests/test_invariants.py` | **불변량** | 148 | False safe 0 · 삼진 논리 · 재현성 · append-only · 안전 하한 (README) |
 | `tests/test_goldset.py` | **정확도** | 42 | 정답이 권고문 원문에서 파생된다 (ADR-006) |
 | `tests/test_version_conventions.py` | **관례** | 4 | 권고문이 아니라 versions.py 의 버전 정규화 관례를 굳힌다 — 정확도 주장 아님 |
 | `tests/test_adversarial.py` | **정확도** | 22 | '거부되어야 한다' 의 정답이 객관적이다 (ADR-020) |
-| `tests/test_known_defects.py` | **알려진 결함** | 21 | 올바른 동작 기준 — 고칠 때까지 strict xfail (대조군·목록 검사 3개 포함) |
-| `tests/test_web_routing.py` | **회귀** | 3 | 화면 빌드가 생기거나 없어도 첫 화면이 순환하지 않는다 |
-| `tests/test_postgres.py` | **불변량** | 11 | PostgreSQL 에서도 append-only (ADR-027) — OTAI_TEST_PG 필요 |
-| | **합계** | **293** | |
+| `tests/test_defect_regressions.py` | **회귀** | 658 | 0단계 · 0.5단계에서 찾아 고친 결함 F1~F24(F10 은 불변량에)와 O9~O13 이 되돌아오지 않는다 (ADR-052) — 대조군 포함 |
+| `tests/test_web_routing.py` | **회귀** | 5 | 화면 빌드가 생기거나 없어도 첫 화면이 순환하지 않는다 · 시작 안내가 같은 기준을 쓴다 (O4) |
+| `tests/test_known_defects.py` | **알려진 결함** | 70 | 지금 열린 결함 F25~F40 — 올바른 동작 기준 · 0.5b 에서 고칠 때까지 strict xfail (결함마다 대조군 · 표 검사 포함) |
+| `tests/test_postgres.py` | **불변량** | 16 | PostgreSQL 에서도 append-only (ADR-027) · 웹앱의 행동 큐 건수 — OTAI_TEST_PG 필요 |
+| | **합계** | **1061** | |
 <!-- matrix:end -->
 
 ## 무엇을 주장하는가
@@ -30,31 +31,51 @@
   미상을 거짓으로 접지 않음, 같은 입력은 같은 바이트, 기록은 덮어쓰지 않음, 강제규칙은 내려가지 않음.
 - **골든**(`test_golden_*.py`): 지금 출력을 `tests/golden/` 에 굳혀 두고 바뀌면 알린다.
   **맞다는 증거가 아니다** — 바뀌었다는 신호일 뿐이다.
+- **회귀**(`test_defect_regressions.py` · `test_web_routing.py`): 한 번 찾아 고친 결함이 되돌아오면 알린다.
+  **그 결함이 그 입력에서 다시 생기지 않는다**는 것까지만 말한다 — 같은 종류의 결함이 다른 자리에 없다는 뜻이 아니다.
+- **알려진 결함**(`test_known_defects.py`): 지금 코드가 어기는 약속을 올바른 동작으로 적어 둔 것이다.
+  표시 붙은 테스트의 `xfailed` 는 '통과' 가 아니라 '아직 고치지 않았다' 는 뜻이다.
 - **주장하지 않는 것**: 우선순위와 경로 탐지의 정확도. 검증은 규칙 발화·불변량·시나리오까지다.
   **정답 집합이 없다** — 전문가 합의 골드셋이 없고(ADR-008), 실제 트래픽에서 나온 토폴로지
   (4SICS 2015)는 공장이 아니라 컨퍼런스 시연 랩이다(ADR-013/048).
 
 ## 알려진 결함
 
-`tests/known_defects.py` 에 있습니다. 각 결함은 **올바른 동작**을 검사하는 테스트에 strict xfail 로
-붙어 있고, 고치면 그 테스트가 통과하면서 표시를 지우라고 알려 줍니다.
+**지금 열린 결함은 16개(F25~F40)이고, 전부 `tests/known_defects.py` 에 올라 있습니다.** 0.5단계를 마무리하며 찾았고,
+사용자 결정(2026-12-02)대로 다음 묶음(0.5b)에서 고칩니다. **화면 단계(1단계)는 이 표가 빈 뒤에 시작합니다.**
+결함마다 올바른 동작을 검사하는 테스트가 strict xfail 로 붙어 있어(`tests/test_known_defects.py`), 고치면 그 테스트가
+통과하면서 표시를 지우라고 알려 줍니다. 결함마다 무엇이 틀렸는지는 `docs/DECISIONS.md` ADR-052 의 '남은 알려진 결함' 에 있습니다.
 
-지금 열린 결함 가운데 **F1·F3·F6** 은 위 불변량(모르는 것을 안전으로 쓰지 않음 · 강제규칙은 내려가지 않음 ·
-기록은 덮어쓰지 않음)을, **F2** 는 '그 시점에 알려져 있던 것만으로 판정한다'(ADR-037)를 명령줄 `queue`·`report` 에서,
-**F4·F5** 는 위험 입력 거부를, **F7** 은 '설정값만으로 확인에 도달하지 않는다'(ADR-038)를 `method: "project"` 에서, **F8** 은 'OS 와 무관하게 같은 바이트' 를 Windows 의 `render`·`topology` 파일에서 어깁니다. 고칠 때까지 그 경로에서는
-해당 약속이 성립하지 않습니다 — 결함마다 어느 경로인지는 `tests/known_defects.py` 의 설명에 있습니다.
+고칠 때까지 그 경로에서는 해당 약속이 성립하지 않습니다:
+
+- **재현성** — 우선순위 지문(`priority_input_hash`)이 등급을 가르는 입력 일부를 담지 않고(F25), 웹의 행동 큐 · 자산별 판정은
+  그 지문을 싣지 않습니다(F26). 감사 기록은 명령줄 `import` · `zeek` 의 입력과 `controls` 의 토폴로지를 내용으로 적지 않습니다(F27).
+  보고서는 정책의 판을 '규칙 버전' 이라고 적고 규칙의 판을 싣지 않으며(F28), 등급을 내는 출력 여섯이 엔진의 판을 싣지 않습니다(F29).
+- **이유 문장** — 같은 연결을 두 번 지나야 닿는 길의 '올려도 확인되지 않습니다' 가 틀릴 수 있습니다(F30 — 판정은 '모름' 그대로).
+- **입력 거부** — 모양이 틀린 입력과 없는 파일은 한 줄이 아니라 추적 출력으로 나오고(F31 · F32), 읽을 수 없는 값 몇 가지는
+  거부 없이 받아들여집니다(F33). 웹 CSV 가져오기의 표가 아닌 `mapping` 은 500 이고(F34), 숫자 `lifecycle_status` 는 저장소의 문을
+  지나 행동 큐를 503 으로 세우며(F36), 그렇게 전수 계산의 뒤 단계에서 난 실패는 어느 자산인지 말하지 못합니다(F37).
+  자산 파일이 없는 `--seed` 폴더는 빈 저장소로 뜹니다(F40).
+- **실제 설비 정보를 예시와 섞지 않는다** — README 의 `project` 예시가 커밋된 예시 폴더에 씁니다(F35).
+- **`scripts/inventory.py`** — 읽지 못하는 저장된 행을 실제 자산으로 세고 멈추며(F38), 정책을 명령을 돌린 폴더가 아니라
+  스크립트가 놓인 저장소에서 읽습니다(F39).
+
+2026-12 에 테스트를 다시 세우며 찾은 결함 24개(F1~F24)는 전부 고쳤습니다. 무엇이 틀렸고 어떻게 고쳤고 무엇이 한계인지는
+ADR-052 에 있고, 그때 '올바른 동작' 기준으로 써 둔 테스트는 `tests/test_defect_regressions.py`(F10 은 `tests/test_invariants.py`)에
+회귀 테스트로 남아 같은 결함이 되돌아오면 실패로 알립니다. 이번 단계에서 일부러 바꾸지 않은 것(같은 연결을 두 번 지나야 닿는 길 · 500개에서 자르는
+순서 · 견본 입력이 없어 코드만 고친 쓰기 · PostgreSQL)은 ADR-052 의 '남은 한계' 에 있습니다.
 
 ## 아직 테스트가 없는 영역
 
 | 영역 | 모듈 | 이유 |
 |---|---|---|
 | 캡처(pcap·pcapng) 입력 | `otai/capture.py` | 저장소에 샘플 캡처가 없다 |
-| Zeek·ICSNPP 로그 | `otai/zeeklog.py` | 저장소에 샘플 로그가 없다 |
+| Zeek·ICSNPP 로그 | `otai/zeeklog.py` | 저장소에 샘플 로그가 없다 — 알려진 결함 F27 의 테스트가 `conn.log` 세 줄을 만들어 감사 기록만 본다 |
 | 엔지니어링 프로젝트 파일 | `otai/projectfile.py` | 저장소에 샘플 파일이 없다 |
-| 엑셀 자산대장 | `otai/xlsxread.py` | 저장소에 샘플 엑셀이 없다 (CSV 는 골든에 있다) |
-| 대화형 입력 | `otai/ask.py` · `otai/askpage.py` · `otai/server.py` | 이번 범위 밖 |
+| 엑셀 자산대장 | `otai/xlsxread.py` | 저장소에 샘플 엑셀이 없다 (CSV 는 골든에 있다) — 깨진 엑셀의 거부만 테스트가 만든 파일로 본다(F5) |
+| 대화형 입력 | `otai/ask.py` · `otai/askpage.py` · `otai/server.py` | 질문 흐름은 테스트가 없다 — 서버의 판정 · 저장 자리 · KEV · 정책만 회귀 테스트가 본다(F2 · F14 · F24) |
 | 사전 필터 전수 확인 (177만 쌍) | `otai/identity.py` | 대량 권고문 묶음(CISA OT CSAF 약 1,300건)이 저장소에 없다 — `scripts/fetch_advisories.py --bulk` 로 받는다. 방법은 ADR-030 |
-| 그 밖의 CLI 명령 | `merge` · `split` · `lineage` · `policy` · `audit` · `keygen` | 이번 범위 밖 |
+| 그 밖의 CLI 명령 | `split` · `lineage` · `audit` · `keygen` · `merge` | 이번 범위 밖 — `merge` 는 빈 승인자 거부만 본다(O9b). `policy` 는 회귀 테스트가 본다(F2 · F3 · F14 · F14c) |
 | 화면 | `frontend/` | CI 에서 타입 검사·빌드만 확인한다 |
 
 ## 알려진 한계

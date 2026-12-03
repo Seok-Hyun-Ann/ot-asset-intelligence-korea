@@ -101,6 +101,10 @@ cd frontend && npm install && npm run build && cd ..
 python -m otai web --seed fixtures/assets --as-of 2026-09-11
 ```
 
+띄워 둔 채 자산을 넣거나 지우면(질문에 답하기 · 가져오기 · 같은 DB 에 다른 `otai` 프로세스가 넣은 것 포함) 그리고
+정책을 승인하면, 웹은 다음 요청에서 다시 계산합니다 — 다시 시작하지 않아도 됩니다. 계산이 끝나기 전에는 빈 목록이
+아니라 "전수 계산 중" 을 말합니다. 권고문 · KEV · 토폴로지 파일은 시작할 때 읽으므로, 바꾸면 다시 시작하세요.
+
 | 화면 | 하는 일 |
 |---|---|
 | **할 일** | 기본 화면. 위험 점수가 아니라 **해야 할 일** 하나. `P0 → P? → P1 → P2 → P3 → P4` |
@@ -245,7 +249,9 @@ python -m otai bundle-verify --bundle b.zip --pub keys/signing.pub --as-of 2026-
 python scripts/build_ui.py --open
 ```
 
-`python -m otai --help` 로 전체 명령을 볼 수 있습니다.
+`python -m otai --help` 로 전체 명령을 볼 수 있습니다. 종료 코드는 0 성공 · 1 입력(파일 · 값 · 승인된 정책)을 받을 수
+없어 멈춤 — 표준 오류에 이유 한 줄 · 2 명령줄 사용법 오류입니다. 아직 이 약속을 지키지 못하는 입력이 있습니다: 모양이
+틀린 입력과 없는 파일은 추적 출력으로 나오고, 읽을 수 없는 값 몇 가지는 거부되지 않습니다(알려진 결함 F31~F33).
 
 </details>
 
@@ -382,11 +388,11 @@ python -m otai report --assets fixtures/assets --advisory data/csaf/cisa/2026 \
 | 문서 | 내용 |
 |---|---|
 | [`docs/SPEC_v1.0.md`](docs/SPEC_v1.0.md) | 상세 기획서 (22장 + 부록, 표 52개) — 모든 설계의 1차 근거 |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | ADR 51개 — 무엇을 왜 그렇게 정했고, 무엇을 기각했고, 무엇이 한계인가 |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | ADR 52개 — 무엇을 왜 그렇게 정했고, 무엇을 기각했고, 무엇이 한계인가 |
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | 검증 매트릭스 — 무엇을 어떤 근거로 검증했는가 |
 | [`docs/GAP_ANALYSIS.md`](docs/GAP_ANALYSIS.md) | 비슷한 공개 도구들과의 격차 — 무엇이 없고 어떻게 붙이는가 |
 
-성능: `python scripts/bench_paths.py` 로 직접 측정합니다. 실측값은 [`docs/DECISIONS.md`](docs/DECISIONS.md) 의 ADR-015 표에 있습니다 — 10만 엣지 5홉 질의가 기준(5초) 안쪽입니다.
+성능: `python scripts/bench_paths.py` 로 직접 측정합니다. 실측값은 [`docs/DECISIONS.md`](docs/DECISIONS.md) 의 '슬라이스 3 의 검증 축' 절에 있습니다(2026-12 에 다시 잰 값 포함) — 10만 엣지 5홉 질의가 기준(5초) 안쪽입니다.
 
 ## 기여
 
@@ -403,8 +409,11 @@ python -m pytest -m pg      # PostgreSQL — OTAI_TEST_PG 에 버려도 되는 D
 
 - **골든 테스트**는 지금 출력을 `tests/golden/` 에 저장해 두고 바뀌면 알려 줍니다. 출력을 일부러
   바꿨다면 `python -m pytest --update-golden` 으로 다시 쓰고, diff 와 이유를 커밋에 남겨 주세요.
-- **알려진 결함**은 `tests/known_defects.py` 에 있습니다. 올바른 동작을 검사하는 테스트에 표시가
-  붙어 있고, 고치면 그 테스트가 통과하면서 표시를 지우라고 알려 줍니다.
+- **알려진 결함**은 `tests/known_defects.py` 에 있습니다 — **지금 열린 것은 F25~F40 의 16개**입니다. 0.5단계를
+  마무리하며 찾았고 다음 묶음(0.5b)에서 고칩니다. 화면 단계(1단계)는 이 표가 빈 뒤에 시작합니다. 올바른 동작을 검사하는
+  테스트에 표시가 붙어 있고(`tests/test_known_defects.py`), 고치면 그 테스트가 통과하면서 표시를 지우라고 알려 줍니다.
+  고친 결함 F1~F24 의 테스트는 `tests/test_defect_regressions.py`(F10 은 `tests/test_invariants.py`)에 회귀 테스트로
+  남습니다 (ADR-052).
 - 무엇을 어떤 근거로 검증하는지는 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) 에 있습니다.
   PR 에는 어떤 입력에서 무엇이 달라지는지도 본문에 적어 주세요.
 
