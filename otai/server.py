@@ -28,12 +28,13 @@ from .ask import apply_answer, next_question
 from .csaf import load_advisory
 from .kev import find_snapshot, load_kev
 from .model import Asset, Identity
+from .policy import DEFAULT_POLICY
 from .priority import evaluate_priority
 from .timeline import kev_at
 from .topology import load_topology
 
 STATE = {"advisories": [], "kev": None, "topo": None, "as_of": "2026-09-11",
-         "outdir": Path("fixtures/assets")}
+         "outdir": Path("fixtures/assets"), "policy": DEFAULT_POLICY}
 
 
 def blank_asset(asset_id="new-asset") -> Asset:
@@ -50,10 +51,11 @@ def asset_from_json(d: dict) -> Asset:
 
 def judge(asset: Asset) -> dict:
     as_of = STATE["as_of"]
+    pol = STATE["policy"]          # 다른 명령과 같은 승인된 정책 (ADR-052 F14)
     out = []
     for adv in STATE["advisories"]:
-        d = decide_applicability(asset, adv, as_of=as_of)
-        it = evaluate_priority(d, asset, kev=STATE["kev"], topology=STATE["topo"])
+        d = decide_applicability(asset, adv, as_of=as_of, freshness_days=pol.freshness_days)
+        it = evaluate_priority(d, asset, kev=STATE["kev"], topology=STATE["topo"], policy=pol)
         out.append({
             "advisory": adv.advisory_id,
             "title": adv.title,
@@ -79,7 +81,7 @@ def judge(asset: Asset) -> dict:
              "no_known_match": 6, "not_affected_confirmed": 7, "fixed": 8}
     out.sort(key=lambda r: (order.get(r["status"], 9), r["advisory"]))
 
-    q = next_question(asset, STATE["advisories"], as_of)
+    q = next_question(asset, STATE["advisories"], as_of, freshness_days=pol.freshness_days)
     return {
         "as_of": as_of,
         "judgments": out,
@@ -192,9 +194,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(advisories: List[Path], as_of: str, port: int = 8765,
-          topology: Path = None, outdir: Path = None, open_browser: bool = True) -> int:
+          topology: Path = None, outdir: Path = None, open_browser: bool = True,
+          policy=None) -> int:
     STATE["advisories"] = [load_advisory(p) for p in advisories]
     STATE["as_of"] = as_of
+    # 띄울 때마다 다시 정한다 — 앞서 띄운 서버의 정책이 남아 있으면 안 된다.
+    STATE["policy"] = policy or DEFAULT_POLICY
     snap = find_snapshot()
     # 기준 시점까지 알려져 있던 KEV 만 쓴다 — CLI·웹 API 와 같은 규칙 (ADR-037)
     STATE["kev"] = kev_at(load_kev(snap), as_of) if snap else None

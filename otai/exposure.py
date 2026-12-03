@@ -31,7 +31,7 @@ from typing import List, Optional, Tuple
 
 from .logic import Tri
 from .model import Asset
-from .paths import CONTROL_WRITE, evaluate_reachability
+from .paths import CONTROL_WRITE, MAX_HOPS, evaluate_reachability
 from .topology import Topology
 
 KINDS = ("exposure", "configuration")
@@ -185,7 +185,8 @@ def _safety(asset: Asset) -> Check:
                  "이 장비가 얼마나 중요한지 아직 등록되지 않았습니다")
 
 
-def _reachable(asset: Asset, topo: Optional[Topology], as_of: str) -> Check:
+def _reachable(asset: Asset, topo: Optional[Topology], as_of: str,
+               max_hops: int = MAX_HOPS) -> Check:
     """바깥에서 이 장비까지 길이 열려 있는가."""
     if topo is None:
         return Check("바깥에서 닿을 수 있음", Tri.UNKNOWN, "망 구성도가 없습니다")
@@ -194,7 +195,7 @@ def _reachable(asset: Asset, topo: Optional[Topology], as_of: str) -> Check:
         return Check("바깥에서 닿을 수 있음", Tri.UNKNOWN,
                      "이 장비가 망 구성도에 없습니다 — 닿지 않는다고 단정하지 않습니다")
     r = evaluate_reachability(topo, asset.asset_id, as_of=as_of,
-                              require_capability=CONTROL_WRITE)
+                              require_capability=CONTROL_WRITE, max_hops=max_hops)
     if r.verdict is Tri.TRUE:
         return Check("바깥에서 닿을 수 있음", Tri.TRUE,
                      "모든 구간이 확인된 경로가 있습니다")
@@ -220,7 +221,8 @@ def _bucket_for_exposure(safety: Check, reach: Check) -> Tuple[str, Optional[str
 
 def find(asset: Asset, topology: Optional[Topology] = None,
          as_of: str = "9999-12-31",
-         h02_fired: bool = False) -> Tuple[List[Finding], List[Question]]:
+         h02_fired: bool = False,
+         max_hops: int = MAX_HOPS) -> Tuple[List[Finding], List[Question]]:
     """자산 하나에서 노출·구성 발견과 물어볼 것을 뽑는다."""
     findings: List[Finding] = []
     questions: List[Question] = []
@@ -235,7 +237,7 @@ def find(asset: Asset, topology: Optional[Topology] = None,
         return findings, questions
 
     safety = _safety(asset)
-    reach = _reachable(asset, topology, as_of)
+    reach = _reachable(asset, topology, as_of, max_hops)
 
     # ── 1. 평문 제어 통신 (Exposure Pattern) ──────────────────────────────
     plain = [p for p in net.protocols

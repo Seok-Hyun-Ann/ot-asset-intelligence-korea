@@ -199,7 +199,7 @@ for row in rows:
             by_status["no_known_match"] += 1
             by_bucket["P4"] += 1
             continue
-        d = decide_applicability(asset, a, as_of=AS_OF)
+        d = decide_applicability(asset, a, as_of=AS_OF, freshness_days=_pol.freshness_days)
         it = evaluate_priority(d, asset, kev=_kev, topology=_topo,
                                lens="default", policy=_pol)
         by_status[d.status] += 1

@@ -49,6 +49,7 @@ _BASE_OF_STATUS = {
 }
 _VENDOR_CRITICAL_CVSS = 9.0
 _MAX_HOPS = 5
+_FRESHNESS_DAYS = 365      # `model.DEFAULT_FRESHNESS_DAYS`
 
 
 def _is_int(value) -> bool:
@@ -131,18 +132,20 @@ class Policy:
                 "기본값보다 높이면 H03 이 발화하지 않는 항목이 생깁니다 (안전 하한)"
                 % (_VENDOR_CRITICAL_CVSS, v))
         # 경로 탐색 홉 수: 늘리기만 (줄이면 경로를 덜 찾아 H01·H03 이 꺼진다).
-        # 지금 엔진은 이 값을 읽지 않는다 (`paths.MAX_HOPS` 고정) — 읽게 되는 날을 위한 선이다.
+        # 경로 탐색과 도달성 판정이 전부 이 값을 받는다 (ADR-052 F14).
         if not _is_int(self.max_hops) or self.max_hops < _MAX_HOPS:
             raise ValueError(
                 "max_hops 는 %d 이상의 정수여야 합니다 (받은 것: %r) — 줄이면 찾는 경로가 "
                 "줄어 강제규칙이 발화하지 않을 수 있습니다 (안전 하한)"
                 % (_MAX_HOPS, self.max_hops))
-        # 신선도: 형식만 본다. 줄이면 '적용 확인' 이 '정보 오래됨' 이 되어 강제규칙이
-        # 꺼지고, 늘리면 오래된 '비영향 확인' 이 그대로 남는다 — **안전한 방향이 없다.**
-        # 지금 이 값은 `preview` 만 읽는다 (queue·report·웹은 읽지 않는다).
-        if not _is_int(self.freshness_days) or self.freshness_days < 1:
-            raise ValueError("freshness_days 는 1 이상의 정수여야 합니다 (받은 것: %r)"
-                             % (self.freshness_days,))
+        # 신선도: 줄이기만 (ADR-052 F14). 늘리면 오래된 '비영향 확인' 이 확정인 채로 남는다.
+        # 줄이는 쪽이 안전한 것은 F13 덕이다 — 오래된 '적용 확인' 은 등급을 유지하고,
+        # 오래된 '비영향 확인' 은 P4 → P3 으로 올라간다. 모든 판정 길이 이 값을 읽는다.
+        if not _is_int(self.freshness_days) or not (1 <= self.freshness_days <= _FRESHNESS_DAYS):
+            raise ValueError(
+                "freshness_days 는 1 이상 %d 이하의 정수여야 합니다 (받은 것: %r) — 기본값보다 "
+                "늘리면 오래된 관측으로 내린 '비영향 확인' 이 확정인 채로 남습니다 (안전 하한)"
+                % (_FRESHNESS_DAYS, self.freshness_days))
 
     # ---- 버전 -----------------------------------------------------------
     def canonical(self) -> str:
@@ -188,6 +191,21 @@ class Policy:
 
 
 DEFAULT_POLICY = Policy()
+
+
+def effective_freshness(policy: Policy, requested: Optional[int] = None) -> int:
+    """판정에 쓸 신선도(일) — 명령줄에서 따로 주지 않았으면 승인된 정책의 값 (ADR-052 F14).
+
+    따로 준 값은 정책보다 **짧을 때만** 받는다. 길게 주는 것은 정책의 선을 명령 한 줄로
+    넘는 것이다 — 조용히 정책 값으로 깎지도 않는다(준 값과 다른 기준으로 판정하게 된다).
+    """
+    if requested is None:
+        return policy.freshness_days
+    if requested > policy.freshness_days:
+        raise ValueError(
+            "--freshness-days %d 은(는) 승인된 정책의 %d일보다 깁니다 — 신선도는 줄이기만 "
+            "할 수 있습니다 (정책 %s)" % (requested, policy.freshness_days, policy.version))
+    return requested
 
 
 def load_policy(path) -> Policy:

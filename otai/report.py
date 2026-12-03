@@ -248,7 +248,8 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
         for adv, ix in zip(advisories, indexes):
             if not could_match(asset, ix):
                 continue
-            d = decide_applicability(asset, adv, as_of=as_of)
+            d = decide_applicability(asset, adv, as_of=as_of,
+                                     freshness_days=policy.freshness_days)
             if d.status == "no_known_match":
                 continue
             asset_items.append(evaluate_priority(
@@ -258,7 +259,7 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
         # 노출 — 권고문이 없어도 나온다 (ADR-035)
         h02 = any("H02" in (i.fired_rules or ()) for i in asset_items)
         found, _questions = find_exposure(asset, topology=topology, as_of=as_of,
-                                          h02_fired=h02)
+                                          h02_fired=h02, max_hops=policy.max_hops)
         own = (body.get("ownership") or {}).get("contact") or ""
         for f in found:
             rep.exposures.append(ExposureRow(
@@ -268,7 +269,8 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
 
         # 점검 항목이 쓸 근거를 **여기서 한 번** 모은다. 아래에서 다시 판정하면
         # 두 벌이 되고, 같은 자산에 대해 다른 수를 말하게 된다.
-        reach = (evaluate_reachability(topology, asset.asset_id, as_of=as_of)
+        reach = (evaluate_reachability(topology, asset.asset_id, as_of=as_of,
+                                       max_hops=policy.max_hops)
                  if topology is not None else None)
         per_asset.append((asset, asset_items, found, reach))
 

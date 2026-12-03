@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence
 
 from .applicability import decide_applicability
-from .model import Asset, Component, Identity
+from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, Identity
 
 ASSET_TYPES = ["PLC", "HMI", "SCADA", "Historian", "Engineering WS",
                "네트워크 장비", "로봇·드라이브", "기타"]
@@ -62,8 +62,10 @@ def _has(asset: Asset, field: str) -> bool:
     return False
 
 
-def _statuses(asset: Asset, advisories, as_of: str) -> List[str]:
-    return [decide_applicability(asset, a, as_of=as_of).status for a in advisories]
+def _statuses(asset: Asset, advisories, as_of: str,
+              freshness_days: int = DEFAULT_FRESHNESS_DAYS) -> List[str]:
+    return [decide_applicability(asset, a, as_of=as_of, freshness_days=freshness_days).status
+            for a in advisories]
 
 
 def _matched(statuses: Sequence[str]) -> int:
@@ -72,7 +74,8 @@ def _matched(statuses: Sequence[str]) -> int:
                if s not in ("no_known_match", "not_affected_confirmed", "fixed"))
 
 
-def _probe_identity(asset: Asset, advisories, as_of: str) -> int:
+def _probe_identity(asset: Asset, advisories, as_of: str,
+                    freshness_days: int = DEFAULT_FRESHNESS_DAYS) -> int:
     """제조사·모델을 알면 후보가 몇 개로 줄어드는지 어림한다.
 
     실제 권고문들의 벤더를 넣어보고 가장 좁혀지는 경우를 센다 — 지어내지 않는다.
@@ -81,14 +84,19 @@ def _probe_identity(asset: Asset, advisories, as_of: str) -> int:
     best = None
     for v in sorted(vendors):
         probe = replace(asset, identity=replace(asset.identity, vendor_raw=v))
-        n = _matched(_statuses(probe, advisories, as_of))
+        n = _matched(_statuses(probe, advisories, as_of, freshness_days))
         best = n if best is None else min(best, n)
     return best if best is not None else 0
 
 
-def next_question(asset: Asset, advisories, as_of: str) -> Optional[Question]:
-    """지금 물어야 할 질문 하나. 없으면 None."""
-    now = _statuses(asset, advisories, as_of)
+def next_question(asset: Asset, advisories, as_of: str,
+                  freshness_days: int = DEFAULT_FRESHNESS_DAYS) -> Optional[Question]:
+    """지금 물어야 할 질문 하나. 없으면 None.
+
+    `freshness_days` 는 판정과 **같은 값**이어야 한다 (ADR-052 F14) — 다르면 판정은
+    '정보 오래됨' 인데 질문은 '확정' 을 전제로 고른다.
+    """
+    now = _statuses(asset, advisories, as_of, freshness_days)
     matched_now = _matched(now)
 
     if not _has(asset, "asset_type"):
@@ -100,7 +108,7 @@ def next_question(asset: Asset, advisories, as_of: str) -> Optional[Question]:
             skippable=False)
 
     if not _has(asset, "identity.vendor_raw"):
-        narrowed = _probe_identity(asset, advisories, as_of)
+        narrowed = _probe_identity(asset, advisories, as_of, freshness_days)
         return Question(
             "identity.vendor_raw", "제조사가 어디입니까?",
             "명판이나 진단 화면에 적혀 있습니다. 예: Siemens, Mitsubishi Electric",
@@ -118,7 +126,7 @@ def next_question(asset: Asset, advisories, as_of: str) -> Optional[Question]:
     # 여기서부터는 무엇이 판정을 막고 있는지 엔진에게 직접 묻는다
     blocking = []
     for adv in advisories:
-        d = decide_applicability(asset, adv, as_of=as_of)
+        d = decide_applicability(asset, adv, as_of=as_of, freshness_days=freshness_days)
         if d.status in ("insufficient_information", "affected_likely", "candidate"):
             blocking.append((adv, d))
 

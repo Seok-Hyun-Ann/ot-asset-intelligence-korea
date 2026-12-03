@@ -22,7 +22,7 @@ from .bundle import (apply_bundle, export_bundle, generate_keypair,
                      read_current, rollback, verify_bundle)
 from .csvimport import apply_report, build_report
 from .safeio import UnsafeInput, bounded_json_load
-from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve,
+from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve, effective_freshness,
                      load_policy, preview as policy_preview,
                      rollback as policy_rollback, save_policy)
 from .sources import compare_cvss, compare_products, link_advisories, provenance_table
@@ -53,11 +53,22 @@ def _kev(path, as_of):
     return kev_at(load_kev(snap), as_of) if snap else None
 
 
+def _freshness(args, pol):
+    """판정에 쓸 신선도(일). 못 받는 값이면 argparse 와 같은 모양의 한 줄을 쓰고 None (ADR-052 F14)."""
+    try:
+        return effective_freshness(pol, getattr(args, "freshness_days", None))
+    except ValueError as exc:
+        sys.stderr.write("otai %s: error: %s\n" % (args.command, exc))
+        return None
+
+
 def _cmd_decide(args) -> int:
+    days = _freshness(args, _policy(args))
+    if days is None:
+        return 2
     asset = load_asset(args.asset)
     advisory = load_advisory(args.advisory)
-    d = decide_applicability(asset, advisory, as_of=args.as_of,
-                             freshness_days=args.freshness_days)
+    d = decide_applicability(asset, advisory, as_of=args.as_of, freshness_days=days)
     out = d.canonical_json() if args.json else render_text(d)
     sys.stdout.write(out + "\n")
     if args.store:
@@ -86,6 +97,9 @@ def _cmd_queue(args) -> int:
     kev = _kev(args.kev, args.as_of)
 
     pol = _policy(args)          # 승인된 정책을 본다 — 웹앱과 같아야 한다
+    days = _freshness(args, pol)
+    if days is None:
+        return 2
     topo = load_topology(args.topology) if args.topology else None
     advisories = [load_advisory(p) for p in args.advisory]
     assets = []
@@ -103,8 +117,7 @@ def _cmd_queue(args) -> int:
         for adv, ix in zip(advisories, indexes):
             if not could_match(asset, ix) and not args.show_all:
                 continue          # 건너뛴 쌍은 no_known_match 로 확정이다
-            d = decide_applicability(asset, adv, as_of=args.as_of,
-                                     freshness_days=args.freshness_days)
+            d = decide_applicability(asset, adv, as_of=args.as_of, freshness_days=days)
             if d.status == "no_known_match" and not args.show_all:
                 continue
             items.append(
@@ -136,9 +149,12 @@ def _resolve_target(topo, args):
 def _cmd_paths(args) -> int:
     topo = load_topology(args.topology)
     node = _resolve_target(topo, args)
-    paths = find_paths(topo, node.node_id, as_of=args.as_of)
-    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top)
-    reach = evaluate_reachability(topo, node.asset_id, as_of=args.as_of) if node.asset_id else None
+    hops = _policy(args).max_hops          # 승인된 정책의 홉 수 (ADR-052 F14)
+    paths = find_paths(topo, node.node_id, as_of=args.as_of, max_hops=hops)
+    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top,
+                                 max_hops=hops)
+    reach = (evaluate_reachability(topo, node.asset_id, as_of=args.as_of, max_hops=hops)
+             if node.asset_id else None)
 
     L = []
     L.append("=" * 78)
@@ -185,8 +201,10 @@ def _cmd_paths(args) -> int:
 def _cmd_render(args) -> int:
     topo = load_topology(args.topology)
     node = _resolve_target(topo, args)
-    paths = find_paths(topo, node.node_id, as_of=args.as_of)
-    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top)
+    hops = _policy(args).max_hops          # 승인된 정책의 홉 수 (ADR-052 F14)
+    paths = find_paths(topo, node.node_id, as_of=args.as_of, max_hops=hops)
+    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top,
+                                 max_hops=hops)
 
     catalog = None
     if not args.no_attack:
@@ -589,6 +607,7 @@ def _cmd_controls(args) -> int:
 
     asset = load_asset(args.asset)
     topo = load_topology(args.topology) if args.topology else None
+    pol = _policy(args)          # 승인된 정책 — 신선도 · 홉 수 · 하한이 queue 와 같아야 한다 (ADR-052 F14)
     # **`queue` 와 같은 입력을 준다.** `kev` 와 `max_cvss` 를 빼면 H01·H03 이 절대
     # 발화하지 않는다 — 지금은 `hard_rule_H01` 을 가리키는 항목이 없어서 안 보이지만,
     # 누군가 더하는 순간 CLI 에서만 조용히 침묵하게 된다 (ADR-044 의 그 함정이다).
@@ -603,16 +622,18 @@ def _cmd_controls(args) -> int:
             adv = load_advisory(ap)
             if not could_match(asset, index_advisory(adv)):
                 continue              # 건너뛴 쌍은 no_known_match 로 확정이다
-            d = decide_applicability(asset, adv, as_of=args.as_of)
+            d = decide_applicability(asset, adv, as_of=args.as_of,
+                                     freshness_days=pol.freshness_days)
             findings.append(evaluate_priority(
                 d, asset, kev=kev, max_cvss=_max_cvss(adv, d.cves),
-                topology=topo, lens="default"))
+                topology=topo, lens="default", policy=pol))
 
     # 노출은 (발견, 질문) 튜플을 돌려준다 — 풀어서 넘긴다
     h02 = any("H02" in (f.fired_rules or ()) for f in findings)
     exposures, _questions = find_exposure(asset, topology=topo, as_of=args.as_of,
-                                          h02_fired=h02)
-    reach = (evaluate_reachability(topo, asset.asset_id, as_of=args.as_of)
+                                          h02_fired=h02, max_hops=pol.max_hops)
+    reach = (evaluate_reachability(topo, asset.asset_id, as_of=args.as_of,
+                                   max_hops=pol.max_hops)
              if topo else None)
 
     endpoints = ()
@@ -1248,8 +1269,9 @@ def _cmd_ask(args) -> int:
         advs.extend(sorted(pp.rglob("*.json")) if pp.is_dir() else [pp])
     if not advs:
         raise SystemExit("권고문을 찾지 못했습니다: %s" % args.advisory)
+    # ask 는 정책 저장소를 따로 두지 않는다 — 다른 명령과 같은 자리(./data)의 승인된 정책을 쓴다.
     return serve(advs, args.as_of, port=args.port, topology=args.topology,
-                 outdir=args.out, open_browser=not args.no_open)
+                 outdir=args.out, open_browser=not args.no_open, policy=_policy(args))
 
 
 PG_DOWN = """PostgreSQL 에 연결하지 못했습니다: %s
@@ -1335,8 +1357,9 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--json", action="store_true", help="정규 JSON 으로 출력")
     d.add_argument("--store", type=Path, default=None,
                    help="판정을 append-only 저장소에 기록 (SQLite 경로)")
-    d.add_argument("--freshness-days", type=int, default=DEFAULT_FRESHNESS_DAYS,
-                   dest="freshness_days", help="확정 상태에 요구할 관측 신선도(일)")
+    d.add_argument("--freshness-days", type=int, default=None, dest="freshness_days",
+                   help="확정 상태에 요구할 관측 신선도(일). 안 주면 승인된 정책의 값 "
+                        "(기본 %d). 정책보다 길게는 줄 수 없습니다" % DEFAULT_FRESHNESS_DAYS)
     d.set_defaults(func=_cmd_decide)
 
     q = sub.add_parser("queue", help="행동 큐 — P0 → P? → P1 → P2 → P3 → P4")
@@ -1354,8 +1377,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--json", action="store_true")
     q.add_argument("--show-all", action="store_true",
                    help="no_known_match 항목도 표시")
-    q.add_argument("--freshness-days", type=int, default=DEFAULT_FRESHNESS_DAYS,
-                   dest="freshness_days")
+    q.add_argument("--freshness-days", type=int, default=None, dest="freshness_days",
+                   help="확정 상태에 요구할 관측 신선도(일). 안 주면 승인된 정책의 값 "
+                        "(기본 %d). 정책보다 길게는 줄 수 없습니다" % DEFAULT_FRESHNESS_DAYS)
     q.add_argument("--topology", type=Path, default=None,
                    help="토폴로지 JSON — 있으면 P? 가 실제 등급으로 확정된다")
     q.set_defaults(func=_cmd_queue)

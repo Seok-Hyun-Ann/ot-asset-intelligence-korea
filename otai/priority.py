@@ -93,9 +93,11 @@ class Context:
         """토폴로지 도달성 (ADR-014). 규칙마다 재계산하지 않도록 캐시한다."""
         key = require_capability or "*"
         if key not in self._cache:
+            # 홉 수는 정책의 값이다 (ADR-052 F14) — 줄일 수는 없고 늘릴 수만 있다.
             self._cache[key] = evaluate_reachability(
                 self.topology, self.asset.asset_id,
                 as_of=self.decision.as_of, require_capability=require_capability,
+                max_hops=self.policy.max_hops,
             )
         return self._cache[key]
 

@@ -1460,3 +1460,377 @@ def test_f13_pending_h01_floor_includes_the_p0_escalation(tmp_path):
 def test_f13_control_pending_h01_floor_stays_p1_without_a_known_safety_impact(tmp_path, safety):
     """대조군: 상향 조건(공정 안전 영향)이 성립하지 않거나 모르면 보류된 H01 의 '확정 시 최소' 는 P1 그대로다."""
     assert _pending_h01(tmp_path, safety).floor_if_confirmed == "P1"
+
+
+# ── F14 · 정책의 freshness_days · max_hops 가 실제 판정에 닿지 않는다 (미리보기만 읽었다)
+SHORT = 10      # 예시 자산은 기준 시점 17~22일 전에 관측됐다 — 10일이면 '확정' 판정이 전부 오래된 것이 된다
+FW49, FW48, R08 = "melsec-iqr-fw49", "melsec-iqr-fw48", "melsec-iqr-r08pcpu"
+
+
+def _approve(sandbox: Path, data: str, **fields) -> None:
+    """후보 정책을 써서 `policy approve` 로 승인한다. data="data" 면 --data 를 받지 않는 명령과 웹앱이 읽는 자리다."""
+    cand = sandbox / ("cand-%s.json" % "-".join("%s%s" % kv for kv in sorted(fields.items())))
+    cand.write_text(json.dumps(fields), encoding="utf-8")
+    r = run_cli("policy", "approve", "--candidate", cand.name, "--data", data)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: 정책 승인 실패 rc={r.rc} {r.out}{r.err}")
+
+
+def _chain_topology(sandbox: Path) -> str:
+    """진입점에서 fw48 까지 **6홉** 한 줄짜리 합성 토폴로지 (전부 observed). 기본 5홉으로는 경로를 못 찾는다."""
+    ev = {"method": "pcap", "observed_at": "2026-08-20T09:00:00Z", "confidence": 0.9}
+    mid = [("hop-a", 4.0), ("hop-b", 3.5), ("hop-c", 3.0), ("hop-d", 3.0), ("hop-e", 2.0)]
+    nodes = [{"node_id": "internet", "node_type": "external", "purdue_level": 5.0, "zone": "External",
+              "label": "인터넷", "is_entry_point": True}]
+    nodes += [{"node_id": n, "node_type": "server", "purdue_level": lv, "zone": "Mid", "label": n} for n, lv in mid]
+    nodes.append({"node_id": "plc-fw48", "node_type": "plc", "purdue_level": 1.0, "zone": "Cell-L2",
+                  "label": "MELSEC iQ-R (fw48)", "asset_id": FW48, "safety_criticality": "high"})
+    seq = ["internet"] + [n for n, _ in mid] + ["plc-fw48"]
+    edges = [{"src": a, "dst": b, "edge_type": "can_reach", "status": "observed", "protocol": "tcp", "port": 502,
+              "grants": ["control_write"] if b == "plc-fw48" else ["network"], "legitimate": True,
+              "controls": [], "evidence": ev} for a, b in zip(seq, seq[1:])]
+    doc = {"provenance": {"synthetic": True, "warning": "테스트용 합성 사슬 (6홉)"}, "nodes": nodes, "edges": edges}
+    (sandbox / "chain.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return "chain.json"
+
+
+def _queue_one(asset_id: str, *, topology=None, data="empty", freshness=None):
+    args = ["queue", "--assets", asset_path(asset_id), "--advisory", A1, "--kev", KEV, "--data", data,
+            "--as-of", AS_OF, "--json"]
+    if topology:
+        args += ["--topology", topology]
+    if freshness is not None:
+        args += ["--freshness-days", str(freshness)]
+    r = run_cli(*args)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: queue 실행 실패 rc={r.rc} {r.err}")
+    return json.loads(r.out)[0]
+
+
+def _triple(item):
+    return item["status"], item["bucket"], item["fired_rules"]
+
+
+# 신선도 — 승인된 값이 플래그 없이 판정에 닿는다
+def test_f14_control_without_an_approved_policy_the_fixtures_are_fresh(sandbox):
+    """대조군: 승인된 정책이 없으면(기본 365일) 예시 자산의 '확정' 판정은 오래된 것이 아니다."""
+    rows = _queue_json(topo=True)
+    assert [_triple(rows[(a, ADV1)]) for a in (FW49, FW48, R08)] == [
+        ("not_affected_confirmed", "P4", []), ("affected_confirmed", "P0", ["H02", "H03"]),
+        ("affected_confirmed", "P1", ["H03"])]
+
+
+def test_f14_approved_freshness_reaches_queue_without_a_flag(sandbox):
+    """승인된 신선도 10일 → 플래그 없이도 '확정' 판정이 오래된 것이 된다. '적용 확인' 이던 둘은 F13 이 등급을 지킨다."""
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    rows = _queue_json(topo=True, data="pol")
+    assert [_triple(rows[(a, ADV1)]) for a in (FW49, FW48, R08)] == [
+        ("stale", "P3", []), ("stale", "P0", ["H02", "H03"]), ("stale", "P1", ["H03"])]
+
+
+def test_f14_control_an_explicit_shorter_flag_wins(sandbox):
+    """대조군: 승인된 30일(예시는 22일 전 관측 — 아직 신선하다)보다 짧은 --freshness-days 10 을 주면 플래그대로다."""
+    _approve(sandbox, "pol", freshness_days=30)
+    assert _queue_one(FW49, data="pol")["status"] == "not_affected_confirmed"
+    assert _queue_one(FW49, data="pol", freshness=SHORT)["status"] == "stale"
+
+
+def _freshness_flag(command: str, days: int, data: str):
+    if command == "queue":
+        return run_cli("queue", "--assets", asset_path(FW49), "--advisory", A1, "--kev", KEV, "--data", data,
+                       "--as-of", AS_OF, "--freshness-days", str(days))
+    return run_cli("decide", "--asset", asset_path(FW49), "--advisory", A1, "--as-of", AS_OF,
+                   "--freshness-days", str(days))
+
+
+@pytest.mark.parametrize("command", ["queue", "decide"])
+def test_f14_a_flag_longer_than_the_policy_is_rejected(sandbox, command):
+    """--freshness-days 는 줄이기만 한다. 기본 정책(365일)에서 366 은 한 줄로 거부된다 (argparse 와 같은 모양 · 종료 코드 2)."""
+    r = _freshness_flag(command, 366, "empty")
+    assert (r.rc, r.out) == (2, "") and r.err.count("\n") == 1 and "--freshness-days" in r.err, (r.rc, r.out, r.err)
+
+
+def test_f14_a_flag_longer_than_an_approved_shorter_policy_is_rejected(sandbox):
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    r = _freshness_flag("queue", 30, "pol")
+    assert (r.rc, r.out) == (2, "") and "--freshness-days" in r.err and str(SHORT) in r.err, (r.rc, r.out, r.err)
+
+
+@pytest.mark.parametrize("command", ["queue", "decide"])
+def test_f14_control_a_flag_equal_to_the_policy_is_accepted(sandbox, command):
+    """대조군: 정책 값과 같은 --freshness-days 365 는 예전처럼 받는다."""
+    assert _freshness_flag(command, 365, "empty").rc == 0
+
+
+# 정책 검사 — 신선도는 줄이기만 (1~365)
+@pytest.mark.parametrize("days", [366, 400, 100000])
+def test_f14_policy_rejects_a_freshness_longer_than_the_default(days):
+    _expect_value_error(lambda: _policy(freshness_days=days))
+
+
+@pytest.mark.parametrize("days", [1, SHORT, 365])
+def test_f14_control_policy_accepts_a_freshness_up_to_the_default(days):
+    """대조군: 1~365일은 받는다 — 줄이는 쪽이다."""
+    assert _policy(freshness_days=days).freshness_days == days
+
+
+def test_f14_policy_lookup_table_has_the_default_freshness():
+    """정책이 '기본보다 긴가' 를 재는 수는 엔진의 기본값을 옮겨 적은 것이다 — 어긋나면 긴 값이 통과한다."""
+    from otai import model, policy
+    assert getattr(policy, "_FRESHNESS_DAYS", None) == model.DEFAULT_FRESHNESS_DAYS == policy.DEFAULT_POLICY.freshness_days
+
+
+def test_f14_cli_refuses_to_approve_a_longer_freshness(sandbox):
+    (sandbox / "long.json").write_text('{"freshness_days": 400}', encoding="utf-8")
+    try:
+        r = run_cli("policy", "approve", "--candidate", "long.json", "--data", "pol")
+    except ValueError as exc:
+        raise AssertionError(f"ValueError 가 명령 밖으로 샜습니다: {exc}") from exc
+    assert (r.rc, (sandbox / "pol").exists()) == (2, False) and "freshness_days" in r.err, (r.rc, r.out, r.err)
+
+
+def _stuck_long_freshness(sandbox: Path) -> Path:
+    """current = 이 검사가 생기기 전에 승인된 '신선도 400일' 정책(aaaaaaaaaaaa) · 옆에 멀쩡한 정책(bbbbbbbbbbbb)."""
+    root = sandbox / "pol" / "policy"
+    for pid, body in ((BAD_ID, '{"freshness_days": 400}'), (GOOD_ID, '{"basis": "멀쩡한 정책"}')):
+        (root / pid).mkdir(parents=True)
+        (root / pid / "policy.json").write_text(body, encoding="utf-8")
+    (root / "current").write_text(BAD_ID, encoding="utf-8")
+    return root
+
+
+def test_f14_queue_stops_on_an_approved_policy_with_a_longer_freshness(sandbox):
+    """이미 승인돼 있던 긴 신선도 정책으로는 판정하지 않는다 — 기본값으로 몰래 바꾸지도 않는다 (F3 과 같은 길)."""
+    _stuck_long_freshness(sandbox)
+    try:
+        r = run_cli(*QUEUE_POL)
+    except ValueError as exc:
+        raise AssertionError(f"ValueError 가 명령 밖으로 샜습니다: {exc}") from exc
+    assert isinstance(r.rc, str) and "freshness_days" in r.rc and r.out == "", (r.rc, r.out)
+
+
+def test_f14_show_says_one_line_for_a_longer_freshness_current_policy(sandbox):
+    _stuck_long_freshness(sandbox)
+    try:
+        r = run_cli("policy", "show", "--data", "pol")
+    except ValueError as exc:
+        raise AssertionError(f"ValueError 가 명령 밖으로 샜습니다: {exc}") from exc
+    assert (r.rc, r.out) == (2, "") and r.err.count("\n") == 1 and "freshness_days" in r.err, (r.rc, r.err)
+
+
+def test_f14_rollback_gets_out_of_a_longer_freshness_current_policy(sandbox):
+    """복구 길: 긴 신선도 정책이 current 여도 멀쩡한 정책으로 되돌릴 수 있고, 그 뒤 판정이 돈다 (고치기 전에도 됐다 — 그대로여야 한다)."""
+    root = _stuck_long_freshness(sandbox)
+    r = run_cli("policy", "rollback", "--data", "pol", "--to", GOOD_ID)
+    assert (r.rc, _current(root)) == (0, GOOD_ID), (r.rc, r.out, r.err)
+    assert run_cli(*QUEUE_POL).rc == 0
+
+
+def test_f14_approve_gets_out_of_a_longer_freshness_current_policy(sandbox):
+    """복구 길: 고친 정책을 다시 승인해 빠져나온다."""
+    root = _stuck_long_freshness(sandbox)
+    (sandbox / "good.json").write_text('{"freshness_days": 30}', encoding="utf-8")
+    r = run_cli("policy", "approve", "--data", "pol", "--candidate", "good.json")
+    assert r.rc == 0 and _current(root) not in (BAD_ID, ""), (r.rc, r.out, r.err)
+    assert run_cli(*QUEUE_POL).rc == 0
+
+
+def test_f14_rollback_to_a_longer_freshness_policy_is_refused(sandbox):
+    root = _stuck_long_freshness(sandbox)
+    (root / "current").write_text(GOOD_ID, encoding="utf-8")
+    r = run_cli("policy", "rollback", "--data", "pol", "--to", BAD_ID)
+    assert (r.rc, _current(root)) == (2, GOOD_ID) and "freshness_days" in r.err, (r.rc, r.out, r.err)
+
+
+# 판정 길 하나하나 — 승인된 신선도
+def test_f14_approved_freshness_reaches_decide(sandbox):
+    """decide 는 --data 를 받지 않는다 — 다른 명령의 기본 자리(./data)에서 승인된 정책을 읽는다."""
+    _approve(sandbox, "data", freshness_days=SHORT)
+    r = run_cli("decide", "--asset", asset_path(FW49), "--advisory", A1, "--as-of", AS_OF, "--json")
+    assert (r.rc, json.loads(r.out)["status"]) == (0, "stale"), (r.rc, r.out, r.err)
+
+
+def test_f14_approved_freshness_reaches_report(sandbox):
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    r = run_cli("report", "--assets", asset_path(FW49), asset_path(FW48), "--advisory", A1, "--topology", TOPOLOGY,
+                "--kev", KEV, "--data", "pol", "--as-of", AS_OF, "--out", "out/f14.csv")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: report 실행 실패 {r.rc} {r.err}")
+    rows = {row[2]: row for row in csv.reader(io.StringIO((sandbox / "out/f14.csv").read_text(encoding="utf-8-sig")))
+            if len(row) > 9 and row[2] in (FW49, FW48)}
+    if set(rows) != {FW49, FW48}:
+        pytest.fail(f"전제 깨짐: 보고서 CSV 에서 두 자산의 행을 찾지 못했습니다 {sorted(rows)}")
+    assert [(rows[a][0], rows[a][9]) for a in (FW49, FW48)] == [("P3", "정보 오래됨"), ("P0", "정보 오래됨")]
+
+
+def _ask_judgment(sandbox: Path, monkeypatch, asset_id: str) -> dict:
+    """`otai ask` 를 실제 명령으로 띄우되 소켓은 열지 않고, 서버가 쓰는 judge() 로 판정한다 (F2 테스트와 같은 방법)."""
+    from otai import server
+    from otai.model import load_asset
+
+    class NoSocket:
+        def __init__(self, *a, **k): pass
+        def serve_forever(self): pass
+        def server_close(self): pass
+
+    monkeypatch.setattr(server, "HTTPServer", NoSocket)
+    r = run_cli("ask", "--advisory", A1, "--topology", TOPOLOGY, "--as-of", AS_OF, "--no-open")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: ask 실행 실패 {r.rc} {r.err}")
+    return server.judge(load_asset(sandbox / asset_path(asset_id)))["judgments"][0]
+
+
+def test_f14_control_ask_without_an_approved_policy(sandbox, monkeypatch):
+    """대조군: 승인된 정책이 없으면 ask 의 판정은 예전 그대로다."""
+    j = _ask_judgment(sandbox, monkeypatch, FW49)
+    assert (j["status"], j["bucket"]) == ("not_affected_confirmed", "P4")
+
+
+def test_f14_approved_freshness_reaches_ask(sandbox, monkeypatch):
+    """ask 는 정책 저장소를 따로 두지 않는다 — 다른 명령의 기본 자리(./data)에서 승인된 정책을 읽는다."""
+    _approve(sandbox, "data", freshness_days=SHORT)
+    j = _ask_judgment(sandbox, monkeypatch, FW49)
+    assert (j["status"], j["bucket"]) == ("stale", "P3"), (j["status"], j["bucket"])
+
+
+def test_f14_approved_freshness_reaches_the_web_sweep_and_readers(sandbox, make_client):
+    """웹앱은 시작할 때 전수 계산을 한 번 돈다(행동 큐가 그것을 읽는다). 자산별 판정 · 시점 비교는 요청 때 다시 판정한다 — 셋 다 본다."""
+    _approve(sandbox, "data", freshness_days=SHORT)
+    c = make_client()                                   # make_client 가 전수 계산이 끝날 때까지 기다린다
+    actions = {i["asset_id"]: i for i in c.get("/api/actions").json()["items"] if i["advisory_id"] == ADV1}
+    findings = c.get(f"/api/assets/{FW49}/findings").json()
+    one = [f for f in findings["findings"] if f["advisory_id"] == ADV1]
+    diff = [x for x in c.get("/api/timeline/diff?before=2026-02-01").json()["changes"] if x["asset_id"] == FW49]
+    if len(one) != 1 or len(diff) != 1:
+        pytest.fail(f"전제 깨짐: 응답 모양이 다릅니다 findings={len(one)} diff={len(diff)}")
+    assert [(actions[a]["status"], actions[a]["bucket"]) for a in (FW49, FW48)] == [("stale", "P3"), ("stale", "P0")]
+    assert (one[0]["status"], diff[0]["after_status"]) == ("stale", "stale")
+
+
+def test_f14_preview_shows_what_queue_then_does(sandbox):
+    """미리보기가 보여 준 '뒤' 가 승인한 뒤의 실제 판정과 같다 — 미리보기만 읽는 값이면 일어나지 않을 변화를 보여 준다."""
+    (sandbox / "short.json").write_text(json.dumps({"freshness_days": SHORT}), encoding="utf-8")
+    pv = run_cli("policy", "preview", "--candidate", "short.json", "--data", "pol", "--assets", "fixtures/assets",
+                 "--advisory", A1, "--topology", TOPOLOGY, "--as-of", AS_OF)
+    promised = {m.group(1): (m.group(2), m.group(3)) for m in
+                re.finditer(r"^\s+(\S+)\s+ICSA-26-036-02\s+\S+→(\S+)\s+\S+→(\S+)$", pv.out, re.M)}
+    if pv.rc != 0 or len(promised) < 3:
+        pytest.fail(f"전제 깨짐: 미리보기가 변화를 3건 이상 보여 주지 않았습니다 rc={pv.rc} {pv.out}{pv.err}")
+    _approve(sandbox, "pol", freshness_days=SHORT)
+    rows = _queue_json(topo=True, data="pol")
+    actual = {a: (rows[(a, ADV1)]["status"], rows[(a, ADV1)]["bucket"]) for a in promised}
+    assert actual == promised
+
+
+# 경로 홉 수 — 승인된 값이 경로 탐색과 강제규칙에 닿는다
+def _paths_count(target: str) -> int:
+    r = run_cli("paths", "--topology", TOPOLOGY, "--target", target, "--as-of", AS_OF)
+    m = re.search(r"^경로 (\d+)개", r.out, re.M)
+    if r.rc != 0 or not m:
+        pytest.fail(f"전제 깨짐: paths 실행 실패 rc={r.rc} {r.out[:200]}{r.err}")
+    return int(m.group(1))
+
+
+def test_f14_control_default_hops_find_two_paths_to_the_press_cell(sandbox):
+    """대조군: 기본 5홉으로는 프레스 셀까지 경로가 2개다 (6홉짜리 8개는 못 찾는다 — 실측)."""
+    assert _paths_count("cell-press") == 2
+
+
+def test_f14_approved_max_hops_reaches_the_paths_command(sandbox):
+    _approve(sandbox, "data", max_hops=8)
+    assert _paths_count("cell-press") == 10
+
+
+def test_f14_approved_max_hops_reaches_the_render_command(sandbox):
+    _approve(sandbox, "data", max_hops=8)
+    r = run_cli("render", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF, "--out", "out/f14.html",
+                "--no-attack")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: render 실행 실패 {r.rc} {r.err}")
+    assert "경로 10개" in (sandbox / "out/f14.html").read_text(encoding="utf-8")
+
+
+def test_f14_control_six_hops_away_is_not_reached_by_default(sandbox):
+    """대조군: 6홉 떨어진 fw48 은 기본 5홉으로는 '경로 없음' 이라 강제규칙이 서지 않는다 (P2)."""
+    assert _triple(_queue_one(FW48, topology=_chain_topology(sandbox))) == ("affected_confirmed", "P2", [])
+
+
+def test_f14_approved_max_hops_reaches_the_hard_rules(sandbox):
+    """승인된 8홉 → 같은 자산에 경로가 잡혀 H03(외부 상위 Zone 도달)이 발화한다."""
+    _approve(sandbox, "pol", max_hops=8)
+    item = _queue_one(FW48, topology=_chain_topology(sandbox), data="pol")
+    assert "H03" in item["fired_rules"] and item["bucket"] in ("P0", "P1"), _triple(item)
+
+
+def test_f14_approved_max_hops_reaches_controls(sandbox):
+    """controls 가 점검 항목에 대는 근거(도달성)도 승인된 홉 수로 찾은 경로를 본다."""
+    _approve(sandbox, "data", max_hops=8)
+    r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", _chain_topology(sandbox),
+                "--kev", KEV, "--standards", "data/controls", "--as-of", AS_OF, "--json")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: controls 실행 실패 {r.rc} {r.err}")
+    assert "모든 구간이 확인된 경로" in r.out
+
+
+def test_f14_approved_max_hops_reaches_the_web_app(sandbox, tmp_path, monkeypatch):
+    """웹앱: 전수 계산의 강제규칙(행동 큐) · 노출 목록 · 공격 경로 화면이 전부 승인된 홉 수를 쓴다."""
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from otai import api
+    from otai.repo import Repo
+    _approve(sandbox, "data", max_hops=8)
+    chain = _chain_topology(sandbox)
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    monkeypatch.setattr(api, "ROOT", sandbox)
+    db = str(tmp_path / "otai.db")
+    repo = Repo(db)
+    repo.put(support.load_body(asset_path(FW48)), AS_OF)
+    repo.close()
+    app = api.build_app(db=db, advisory_paths=[sandbox / A1], as_of=AS_OF, topology=sandbox / chain,
+                        kev_path=sandbox / KEV)
+    try:
+        c = TestClient(app)
+        if c.get("/api/exposures").status_code != 200:          # 전수 계산이 끝날 때까지 기다린다 (conftest 와 같은 방법)
+            pytest.fail("전제 깨짐: 전수 계산이 끝나지 않았습니다")
+        item = [i for i in c.get("/api/actions").json()["items"] if i["asset_id"] == FW48][0]
+        paths = c.get(f"/api/graphs/attack-paths?asset_id={FW48}").json()
+        assert "H03" in item["fired_rules"], (item["bucket"], item["fired_rules"])
+        assert len(paths["paths"]) == 1, len(paths["paths"])
+    finally:
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()
+
+
+# 소스 검사 — 기본 인자에 기대는 호출이 하나라도 남으면 그 길만 조용히 옛 값(365일 · 5홉)으로 판정한다
+POLICY_ARGS = {"decide_applicability": "freshness_days", "next_question": "freshness_days",
+               "find_paths": "max_hops", "evaluate_reachability": "max_hops",
+               "blocking_candidates": "max_hops", "find_exposure": "max_hops"}
+
+
+def _calls_without_policy_value(paths) -> list:
+    missing = []
+    for path in paths:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            want = POLICY_ARGS.get(name)
+            if want and want not in {k.arg for k in node.keywords}:
+                missing.append(f"{path.name}:{node.lineno} {name}(…) 에 {want}= 가 없습니다")
+    return missing
+
+
+def test_f14_control_source_check_catches_a_planted_call(tmp_path):
+    """대조군: 검사가 심어 놓은 '기본 인자에 기대는 호출' 을 잡고, 값을 적은 호출은 지나친다."""
+    p = tmp_path / "planted.py"
+    p.write_text("d = decide_applicability(a, adv, as_of=x)\n"
+                 "ok = decide_applicability(a, adv, as_of=x, freshness_days=n)\n"
+                 "r = paths.evaluate_reachability(topo, aid, as_of=x)\n", encoding="utf-8")
+    assert [m.split(" ")[0] for m in _calls_without_policy_value([p])] == ["planted.py:1", "planted.py:3"]
+
+
+def test_f14_every_decision_call_passes_the_policy_values_explicitly():
+    """otai/ 의 모든 판정·경로 호출과, 승인된 정책을 읽는 scripts/inventory.py 가 신선도 · 홉 수를 **적어서** 넘긴다."""
+    files = sorted((REPO / "otai").glob("*.py")) + [REPO / "scripts" / "inventory.py"]
+    assert _calls_without_policy_value(files) == []

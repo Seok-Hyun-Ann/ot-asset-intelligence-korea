@@ -235,7 +235,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 if a is None:
                     continue
                 # 표 4 의 노출·구성 위험 — 권고문이 없어도 존재한다
-                ex, qs = find_exposure(a, topology=topo, as_of=as_of)
+                ex, qs = find_exposure(a, topology=topo, as_of=as_of,
+                                       max_hops=CTX["policy"].max_hops)
                 for f in ex:
                     exposures.append((row, f))
                 questions.extend(qs)
@@ -245,7 +246,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                         skipped += 1
                         continue
                     evaluated += 1
-                    d = decide_applicability(a, adv, as_of=as_of)
+                    d = decide_applicability(a, adv, as_of=as_of,
+                                             freshness_days=CTX["policy"].freshness_days)
                     if d.status == "no_known_match":
                         no_match += 1
                         continue
@@ -317,7 +319,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         for adv, ix, _k in vis:
             if not could_match(asset, ix):
                 continue
-            d = decide_applicability(asset, adv, as_of=as_of_v)
+            d = decide_applicability(asset, adv, as_of=as_of_v,
+                                     freshness_days=CTX["policy"].freshness_days)
             it = evaluate_priority(d, asset, kev=kv,
                                    topology=topo if use_topo else None,
                                    lens=lens, policy=CTX["policy"],
@@ -496,7 +499,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                  "no_known_match": 6, "not_affected_confirmed": 7, "fixed": 8}
         rows.sort(key=lambda r: (order.get(r["status"], 9), r["advisory_id"]))
         vis, _kv = _at(aov)
-        q = next_question(asset, [a for a, _i, _k in vis], aov)
+        q = next_question(asset, [a for a, _i, _k in vis], aov,
+                          freshness_days=CTX["policy"].freshness_days)
         # 수명주기는 권고문마다 근거가 다를 수 있다 — 가장 강한 것을 대표로 싣는다
         lv_best = None
         for adv, ix, _k in vis:
@@ -573,7 +577,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             leaf("vulns", "v_" + adv.advisory_id, "%s %s" % (adv.advisory_id, d.phrase_ko),
                  st, ", ".join(d.cves[:3]))
 
-        reach = evaluate_reachability(topo, asset_id, as_of=aov) if topo else None
+        reach = (evaluate_reachability(topo, asset_id, as_of=aov,
+                                       max_hops=CTX["policy"].max_hops) if topo else None)
         # 삼진 값은 `is` 로 비교한다. `.value == "true"` 는 `Tri.__bool__` 가드를
         # 지나쳐 문자열을 보는 것이고, 타입이 바뀌면 조용히 거짓이 된다 — 그리고
         # 여기서 거짓은 안전하지 않은 방향이다.
@@ -645,7 +650,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             })
         if asset_id:
             asset = _asset(asset_id)
-            d = decide_applicability(asset, adv, as_of=aov)
+            d = decide_applicability(asset, adv, as_of=aov,
+                                     freshness_days=CTX["policy"].freshness_days)
             it = evaluate_priority(d, asset, kev=_at(aov)[1], topology=topo,
                                    policy=CTX["policy"],
                                    lifecycle=_lifecycle(asset, adv))
@@ -709,7 +715,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             for adv, ix, k in vis:
                 if not could_match(a, ix):
                     continue
-                d = decide_applicability(a, adv, as_of=as_of_v)
+                d = decide_applicability(a, adv, as_of=as_of_v,
+                                         freshness_days=CTX["policy"].freshness_days)
                 if d.status == "no_known_match":
                     continue
                 it = evaluate_priority(d, a, kev=kv, topology=topo,
@@ -873,8 +880,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         if node is None:
             return {"available": False,
                     "reason": "이 자산은 토폴로지에 없습니다 — 도달 불가로 단정하지 않고 미상으로 둡니다"}
-        paths = find_paths(topo, node.node_id, as_of=aov)
-        blocks = blocking_candidates(topo, [node.node_id], as_of=aov, top=5)
+        hops = CTX["policy"].max_hops
+        paths = find_paths(topo, node.node_id, as_of=aov, max_hops=hops)
+        blocks = blocking_candidates(topo, [node.node_id], as_of=aov, top=5, max_hops=hops)
         return {
             "available": True, "node": node.node_id, "label": node.label,
             "warning": topo.provenance.get("warning"),

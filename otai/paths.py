@@ -200,6 +200,7 @@ def evaluate_reachability(
     asset_id: str,
     as_of: Optional[str] = None,
     require_capability: Optional[str] = None,
+    max_hops: int = MAX_HOPS,
 ) -> Reachability:
     """자산이 진입점에서 도달 가능한가.
 
@@ -233,7 +234,7 @@ def evaluate_reachability(
             "토폴로지에 진입점이 선언되지 않았습니다 — 도달 불가로 단정하지 않습니다",
         )
 
-    paths = find_paths(topo, node.node_id, as_of=as_of)
+    paths = find_paths(topo, node.node_id, as_of=as_of, max_hops=max_hops)
     unfiltered = len(paths)
     if require_capability:
         paths = tuple(
@@ -345,6 +346,7 @@ def blocking_candidates(
     target_ids: Sequence[str],
     as_of: Optional[str] = None,
     top: int = 3,
+    max_hops: int = MAX_HOPS,
 ) -> Tuple[BlockingCandidate, ...]:
     """엣지 하나를 끊었을 때 사라지는 공격 경로와 깨지는 정상 통신을 센다.
 
@@ -352,7 +354,7 @@ def blocking_candidates(
     직접 답한다 — 가중 합산 점수는 답하지 못한다.
     """
     baseline: Dict[str, Tuple[AttackPath, ...]] = {
-        t: find_paths(topo, t, as_of=as_of) for t in target_ids
+        t: find_paths(topo, t, as_of=as_of, max_hops=max_hops) for t in target_ids
     }
     total_before = sum(len(v) for v in baseline.values())
     if total_before == 0:
@@ -369,7 +371,8 @@ def blocking_candidates(
     out: List[BlockingCandidate] = []
     for edge in used:
         pruned = topo.without(edge.key)
-        after = sum(len(find_paths(pruned, t, as_of=as_of)) for t in target_ids)
+        after = sum(len(find_paths(pruned, t, as_of=as_of, max_hops=max_hops))
+                    for t in target_ids)
         broken = 1 if edge.legitimate else 0
         out.append(
             BlockingCandidate(
