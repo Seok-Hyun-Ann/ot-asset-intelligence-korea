@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Sequence
 
@@ -98,6 +99,25 @@ class Conn:
     def commit(self):
         if not self.pg:
             self._c.commit()
+
+    @contextmanager
+    def atomic(self):
+        """여러 문장을 **한 묶음**으로 쓴다 — 전부 들어가거나 하나도 들어가지 않는다 (ADR-052 F15b).
+
+        SQLite 는 블록이 끝날 때 commit, 예외로 나가면 rollback 이다. PostgreSQL 연결은
+        `autocommit=True` 라 문장마다 따로 커밋된다 — 그래서 여기서는 명시적인 트랜잭션 블록
+        (`BEGIN … COMMIT`)을 연다. 블록 안에서는 `commit()` 을 부르지 않는다.
+        """
+        if self.pg:
+            with self._c.transaction():
+                yield self
+            return
+        try:
+            yield self
+        except BaseException:
+            self._c.rollback()
+            raise
+        self._c.commit()
 
     def close(self):
         self._c.close()

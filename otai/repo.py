@@ -45,7 +45,19 @@ CREATE TABLE IF NOT EXISTS asset_row (
 CREATE INDEX IF NOT EXISTS ix_asset_zone ON asset_row (factory, zone_id);
 CREATE INDEX IF NOT EXISTS ix_asset_type ON asset_row (asset_type);
 
+CREATE TABLE IF NOT EXISTS repo_change (
+    name TEXT PRIMARY KEY,            -- 'asset_row' 한 행뿐이다
+    n    BIGINT NOT NULL              -- 자산을 넣거나 지운 횟수 (ADR-052 F15b)
+);
+
 """
+
+# 변경 횟수는 **DB 의 한 행**이다 (ADR-052 F15b). 자산을 넣거나 지우는 쓰기가 같은 트랜잭션에서 올린다.
+# 메모리 안의 수였을 때는 다른 프로세스 · 다른 연결의 쓰기(띄워 둔 채 `web --seed` 를 한 번 더 · 같은
+# PostgreSQL 에 서버 둘)를 웹이 몰랐다. 두 엔진에 같은 SQL 이다.
+CHANGE_SEED = "INSERT INTO repo_change (name, n) VALUES ('asset_row', 0) ON CONFLICT (name) DO NOTHING"
+CHANGE_BUMP = "UPDATE repo_change SET n = n + 1 WHERE name = 'asset_row'"
+CHANGE_READ = "SELECT n FROM repo_change WHERE name = 'asset_row'"
 
 # 식별 완성도 L0~L5 (표 8) — 자산 목록의 핵심 열이다
 LEVELS = [
@@ -88,10 +100,8 @@ class Repo:
         self.dsn = str(dsn)
         self.conn = Conn(self.dsn)
         self.conn.script(translate_ddl(self.conn, SCHEMA))
-        #: 이 객체로 자산을 넣거나 지운 횟수. 웹앱이 '전수 계산이 본 저장소가 지금 저장소인가' 를
-        #: 이 수로 가린다 (ADR-052 F15). 쓰는 문이 put · delete 둘뿐이라 빠뜨릴 곳이 없다.
-        #: 다른 프로세스가 같은 DB 에 쓴 것은 이 수에 잡히지 않는다.
-        self.changes = 0
+        with self.conn.atomic():
+            self.conn.execute(CHANGE_SEED)
         #: 닫기 직전에 부를 것들. 이 연결을 쓰는 배경 스레드(웹앱의 전수 계산)가 여기에 '멈추고
         #: 끝나기를 기다린다' 를 건다 — 쓰는 중인 SQLite 연결을 닫으면 프로세스가 죽는다 (실측).
         self.before_close = []
@@ -100,6 +110,18 @@ class Repo:
     def backend(self) -> str:
         return "postgresql" if self.conn.pg else "sqlite"
 
+    @property
+    def changes(self) -> int:
+        """이 **DB** 에 자산을 넣거나 지운 횟수 — 어느 프로세스 · 어느 연결이 썼든 센다.
+
+        웹앱이 '전수 계산이 본 저장소가 지금 저장소인가' 를 이 수로 가린다 (ADR-052 F15 · F15b).
+        쓰는 문이 put · delete 둘뿐이고 둘 다 자산 행과 **같은 트랜잭션**에서 이 수를 올린다 — 행만
+        들어가고 수는 그대로인 쓰기는 없다. 부를 때마다 DB 에서 읽는다(작은 SELECT 하나).
+        이 문을 거치지 않고 표를 직접 고친 것(다른 도구의 SQL)은 잡히지 않는다.
+        """
+        row = self.conn.one(CHANGE_READ)
+        return int(row["n"]) if row else 0
+
     # ---- 쓰기 -------------------------------------------------------------
     def put(self, body: dict, as_of: str) -> str:
         # 저장소로 들어오는 문은 여기 하나다 (웹 POST · --seed · 프로젝트 파일 · 자산대장).
@@ -107,29 +129,30 @@ class Repo:
         check_component_methods(body)
         aid = body["asset_id"]
         loc = body.get("location") or {}
-        row = self.conn.one("SELECT created_as_of FROM asset_row WHERE asset_id=?", (aid,))
-        created = row["created_as_of"] if row else as_of
-        self.conn.execute(
-            "INSERT INTO asset_row (asset_id, asset_type, factory, zone_id, body_json,"
-            " created_as_of, updated_as_of) VALUES (?,?,?,?,?,?,?)"
-            " ON CONFLICT(asset_id) DO UPDATE SET asset_type=excluded.asset_type,"
-            " factory=excluded.factory, zone_id=excluded.zone_id,"
-            " body_json=excluded.body_json, updated_as_of=excluded.updated_as_of",
-            (aid, body.get("asset_type") or "unknown", loc.get("factory"), loc.get("zone"),
-             json.dumps(body, ensure_ascii=False, sort_keys=True), created, as_of))
-        if loc.get("zone"):
+        # 자산 행 · 구역 행 · 변경 횟수는 한 묶음이다 — 다른 연결은 셋을 함께 보거나 하나도 보지 못한다.
+        with self.conn.atomic():
+            row = self.conn.one("SELECT created_as_of FROM asset_row WHERE asset_id=?", (aid,))
+            created = row["created_as_of"] if row else as_of
             self.conn.execute(
-                "INSERT INTO zone (zone_id, factory, name) VALUES (?,?,?)"
-                " ON CONFLICT (zone_id) DO NOTHING",
-                (loc["zone"], loc.get("factory") or "", loc["zone"]))
-        self.conn.commit()
-        self.changes += 1
+                "INSERT INTO asset_row (asset_id, asset_type, factory, zone_id, body_json,"
+                " created_as_of, updated_as_of) VALUES (?,?,?,?,?,?,?)"
+                " ON CONFLICT(asset_id) DO UPDATE SET asset_type=excluded.asset_type,"
+                " factory=excluded.factory, zone_id=excluded.zone_id,"
+                " body_json=excluded.body_json, updated_as_of=excluded.updated_as_of",
+                (aid, body.get("asset_type") or "unknown", loc.get("factory"), loc.get("zone"),
+                 json.dumps(body, ensure_ascii=False, sort_keys=True), created, as_of))
+            if loc.get("zone"):
+                self.conn.execute(
+                    "INSERT INTO zone (zone_id, factory, name) VALUES (?,?,?)"
+                    " ON CONFLICT (zone_id) DO NOTHING",
+                    (loc["zone"], loc.get("factory") or "", loc["zone"]))
+            self.conn.execute(CHANGE_BUMP)
         return aid
 
     def delete(self, asset_id: str) -> bool:
-        cur = self.conn.execute("DELETE FROM asset_row WHERE asset_id=?", (asset_id,))
-        self.conn.commit()
-        self.changes += 1
+        with self.conn.atomic():
+            cur = self.conn.execute("DELETE FROM asset_row WHERE asset_id=?", (asset_id,))
+            self.conn.execute(CHANGE_BUMP)
         return (cur.rowcount or 0) > 0
 
     def import_dir(self, directory, as_of: str) -> int:

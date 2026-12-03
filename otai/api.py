@@ -181,6 +181,10 @@ class BoundedBody:
         await send({"type": "http.response.body", "body": payload})
 
 
+class StoreUnread(Exception):
+    """저장소의 변경 횟수를 읽지 못했다 — 전수 계산이 본 저장소가 지금 저장소인지 알 수 없다 (ADR-052 F15b)."""
+
+
 def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
               topology: Optional[Path], kev_path: Optional[Path],
               policy_dir: Optional[Path] = None) -> FastAPI:
@@ -229,6 +233,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     # 그전에는 시작할 때 한 번 돈 결과를 끝까지 들고 있었다 — 계산이 안 끝났거나 저장소가
     # 바뀐 뒤에도 그것으로 200 을 냈고, 빈 행동 큐는 '할 일 없음' 으로 읽혔다.
     cond = threading.Condition()
+    # 정책 파일과 저장소의 변경 횟수를 읽고 견주는 일은 한 번에 한 요청만 한다 (ADR-052 F15b). 읽은 순서와
+    # 견주는 순서가 같아야 늦게 도착한 옛 값이 새 세대를 낡은 수로 다시 시작하지 않는다. DB 를 읽는 동안
+    # `cond` 는 쥐지 않는다 — 계산 스레드와 기다리는 요청을 막지 않는다.
+    sync_lock = threading.Lock()
     live: Dict[str, Any] = {"gen": 0, "sweep": None, "worker": None, "stopped": False}
     _diff_cache: Dict[Tuple[str, str, str, int], Dict] = {}
 
@@ -320,10 +328,15 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 if live["worker"] is threading.current_thread():
                     live["worker"] = None
 
-    def _start_generation() -> None:
-        """새 세대의 전수 계산을 시작한다. `cond` 를 쥔 채로 부른다."""
+    def _start_generation(changes: int) -> None:
+        """새 세대의 전수 계산을 시작한다. `cond` 를 쥔 채로 부른다.
+
+        `changes` 는 **목록을 읽기 전에** DB 에서 읽어 둔 변경 횟수다. 그 뒤에 들어온 쓰기는 이 세대가
+        봤을 수도 못 봤을 수도 있지만 수가 달라져 있으므로 다음 요청이 다시 계산한다 — 못 본 쓰기를
+        본 것으로 치는 일은 없다.
+        """
         live["gen"] += 1
-        live["sweep"] = _blank(live["gen"], CTX["policy"], repo.changes)
+        live["sweep"] = _blank(live["gen"], CTX["policy"], changes)
         _diff_cache.clear()                 # 시점 비교도 저장소 · 정책이 바뀌면 다시 계산한다
         if live["worker"] is None:
             live["worker"] = threading.Thread(target=_worker, name="otai-sweep", daemon=True)
@@ -346,20 +359,27 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
         `/api/` 요청마다 앞뒤로 한 번씩 부른다 — 앞은 읽는 요청이 낡은 계산을 받지 않게, 뒤는
         방금 쓴 요청이 곧바로 다시 계산을 시작하게. 정책은 **파일을 다시 읽어** 견준다: 서버를
-        띄워 둔 채 `otai policy approve` · `rollback` 한 것이 다음 요청부터 닿는다.
+        띄워 둔 채 `otai policy approve` · `rollback` 한 것이 다음 요청부터 닿는다. 저장소는
+        **DB 의 변경 횟수를 다시 읽어** 견준다: 다른 프로세스 · 다른 연결이 넣거나 지운 것도 다음
+        요청부터 닿는다 (ADR-052 F15b). 읽지 못하면 '바뀌지 않았다' 로 치지 않는다 — `StoreUnread`.
         """
-        try:
-            pol = active_policy(policy_dir)
-        except Exception:
-            if quiet:
-                return
-            raise
-        with cond:
-            rec = live["sweep"]
-            if pol.version != CTX["policy"].version:
-                CTX["policy"] = pol
-            if rec["policy"].version != pol.version or rec["changes"] != repo.changes:
-                _start_generation()
+        with sync_lock:
+            try:
+                pol = active_policy(policy_dir)
+                try:
+                    changes = repo.changes
+                except Exception as exc:
+                    raise StoreUnread("%s: %s" % (type(exc).__name__, exc)) from exc
+            except Exception:
+                if quiet:
+                    return
+                raise
+            with cond:
+                rec = live["sweep"]
+                if pol.version != CTX["policy"].version:
+                    CTX["policy"] = pol
+                if rec["policy"].version != pol.version or rec["changes"] != changes:
+                    _start_generation(changes)
 
     def _in_step(request: Request):
         # 화면 파일(/ · /app.js)은 정책과 무관하다 — 정책이 깨져도 화면은 떠서 이유를 보여 줘야 한다.
@@ -368,6 +388,12 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             return
         try:
             _sync()
+        except StoreUnread as exc:
+            # 저장소가 바뀌었는지 알 수 없다(다른 프로세스가 DB 를 잠갔다 등). 모르는 채로 지금 계산을
+            # 답으로 내지 않는다 (ADR-052 F15b).
+            raise HTTPException(
+                503, "저장소의 변경 횟수를 읽지 못했습니다 (%s) — 저장소가 바뀌었는지 알 수 없어 답하지 "
+                     "않습니다. 다시 요청하면 다시 읽습니다" % exc)
         except ValueError as exc:
             # 띄워 둔 채 승인된 정책이 안전 하한을 어긴다. 옛 정책으로 조용히 답하지 않는다 —
             # 시작할 때와 같은 문장으로 멈춘다 (ADR-052 F3 · F15).
@@ -402,8 +428,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                      "잠시 뒤 다시 요청해 주세요 (진행 상태: /api/ops)" % (rec["done"], rec["total"]))
         return rec
 
+    _first_changes = repo.changes
     with cond:
-        _start_generation()
+        _start_generation(_first_changes)
 
     app = FastAPI(title="OT 자산 취약점 관리", docs_url="/api/docs", redoc_url=None,
                   dependencies=[Depends(_in_step)])
@@ -895,7 +922,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         aft = after or CTX["as_of"]
         if before > aft:
             raise HTTPException(400, "앞 시점이 뒤 시점보다 늦습니다")
-        key = (before, aft, CTX["policy"].version, repo.changes)
+        # 이 요청의 `_sync` 가 방금 DB 에서 읽어 견준 수다 (F15b) — 여기서 다시 읽지 않는다
+        key = (before, aft, CTX["policy"].version, live["sweep"]["changes"])
         hit = _diff_cache.get(key)
         if hit is not None:
             return hit

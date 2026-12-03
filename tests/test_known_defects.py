@@ -3573,3 +3573,239 @@ def test_f14c_every_command_that_reads_or_writes_the_policy_uses_one_default():
                  if not any(isinstance(v, ast.Call) and getattr(v.func, "id", None) == "_data_dir"
                             for a in n.args for v in ast.walk(a)))
     assert len(calls) >= 5 and odd == [], odd
+
+
+# ── F15b · 다른 프로세스 · 다른 연결이 같은 DB 에 쓴 것을 웹이 모른다 — 변경 횟수가 메모리 안에 있었다 (ADR-052)
+def _f15b_other_connection(tmp_path: Path, kind: str):
+    """웹이 쓰는 SQLite 파일에 **다른 Repo 객체**로 쓴다 — `web --seed` 를 한 번 더 돌리거나 서버를 둘 띄운 것과 같은 길.
+    (그 뒤 읽는 곳에 있어야 하는 자산, 없어야 하는 자산)."""
+    from otai.repo import Repo
+    other = Repo(str(tmp_path / "otai.db"))
+    try:
+        if kind == "put":
+            other.put(_real_copy("t-other"), AS_OF)
+            return {"t-other"}, set()
+        if not other.delete(EOL):
+            pytest.fail("전제 깨짐: 지울 자산이 없습니다")
+        return {FW48}, {EOL}
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("kind", ["put", "delete"])
+def test_f15b_readers_follow_a_write_made_through_another_connection(web, tmp_path, kind, reader):
+    """다른 연결이 자산을 넣거나 지운 뒤에도 읽는 곳은 **지금 저장소**로 답한다 (다시 계산하거나, 계산 중이면 503).
+    고치기 전: /api/assets 에는 새 자산이 있는데 행동 큐 · 노출 목록은 그 자산 없이 200 이었다."""
+    c = web()
+    if not _lines(_read(c, reader), reader):
+        pytest.fail("전제 깨짐: 쓰기 전 읽기가 비었습니다")
+    present, absent = _f15b_other_connection(tmp_path, kind)
+    listed = {r["asset_id"] for r in c.get("/api/assets").json()["items"]}
+    if not (present <= listed and not (absent & listed)):
+        pytest.fail(f"전제 깨짐: 다른 연결의 쓰기가 자산 목록에 보이지 않습니다 {sorted(listed)}")
+    resp = _read(c, reader)
+    got = set(_lines(resp, reader))
+    assert resp.status_code == 200, f"{resp.status_code} {resp.text[:120]!r}"
+    assert (sorted(present - got), sorted(absent & got)) == ([], []), "(빠진 자산, 남아 있는 지운 자산)"
+
+
+def test_f15b_readers_follow_a_write_made_by_another_process(web, sandbox, tmp_path):
+    """보고된 길 그대로: 서버를 띄워 둔 채 **다른 프로세스**가 같은 DB 에 자산 폴더를 넣는다 (`web --seed` 의 적재 단계)."""
+    import os
+    import subprocess
+    import sys
+    c = web()
+    if "t-other" in _lines(c.get("/api/actions"), "actions"):
+        pytest.fail("전제 깨짐")
+    (tmp_path / "more").mkdir()
+    (tmp_path / "more" / "t-other.json").write_text(json.dumps(_real_copy("t-other"), ensure_ascii=False), encoding="utf-8")
+    code = "import sys; from otai.repo import Repo; r = Repo(sys.argv[1]); print(r.import_dir(sys.argv[2], sys.argv[3])); r.close()"
+    p = subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(tmp_path / "otai.db"), str(tmp_path / "more"), AS_OF],
+                       cwd=sandbox, env={**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}, capture_output=True, timeout=120)
+    if p.returncode != 0 or p.stdout.strip() != b"1":
+        pytest.fail(f"전제 깨짐: 다른 프로세스의 적재 실패 {p.returncode} {p.stderr.decode('utf-8', 'replace')[-300:]}")
+    assert "t-other" in _lines(c.get("/api/actions"), "actions")
+    assert "t-other" in _lines(c.get("/api/exposures"), "exposures")
+
+
+def test_f15b_the_change_count_lives_in_the_database(tmp_path):
+    """변경 횟수는 DB 안에 있다 — 같은 파일을 연 두 객체가 같은 수를 보고, 닫았다 다시 열어도 이어진다."""
+    from otai.repo import Repo
+    a, b = Repo(str(tmp_path / "r.db")), Repo(str(tmp_path / "r.db"))
+    try:
+        a.put(support.load_body(asset_path(FW48)), AS_OF)
+        b.put(support.load_body(asset_path(FW49)), AS_OF)
+        a.delete(FW48)
+        seen = (a.changes, b.changes)
+    finally:
+        a.close()
+        b.close()
+    again = Repo(str(tmp_path / "r.db"))
+    try:
+        assert seen + (again.changes,) == (3, 3, 3)
+    finally:
+        again.close()
+
+
+def _f15b_fail_on(monkeypatch, repo, needle: str, exc: Exception):
+    """저장소 연결에서 needle 이 든 SQL 만 실패하게 한다. 고치기 전에는 그런 SQL 이 없어 아무 일도 일어나지 않는다."""
+    real = repo.conn.execute
+
+    def execute(sql, args=()):
+        if needle in sql:
+            raise exc
+        return real(sql, args)
+
+    monkeypatch.setattr(repo.conn, "execute", execute)
+
+
+@pytest.mark.parametrize("write", ["put", "delete"])
+def test_f15b_the_count_and_the_row_are_written_together_or_not_at_all(tmp_path, monkeypatch, write):
+    """변경 횟수를 올리지 못한 쓰기는 자산 행도 남기지 않는다 — 행만 들어가고 수는 그대로면 웹이 그 쓰기를 끝내 모른다."""
+    import sqlite3
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        r.put(support.load_body(asset_path(FW48)), AS_OF)
+        _f15b_fail_on(monkeypatch, r, "repo_change SET", sqlite3.OperationalError("심은 실패"))
+        failed = None
+        try:
+            r.put(support.load_body(asset_path(FW49)), AS_OF) if write == "put" else r.delete(FW48)
+        except sqlite3.OperationalError as exc:
+            failed = str(exc)
+        r.conn.commit()                                # 다음 쓰기의 commit 이 반쪽을 함께 올리는 일이 없어야 한다
+        assert (failed, sorted(x["asset_id"] for x in r.list())) == ("심은 실패", [FW48])
+    finally:
+        r.close()
+
+
+def test_f15b_a_write_from_another_connection_during_a_sweep_is_in_the_answer(web, tmp_path, monkeypatch):
+    """계산이 도는 중에 다른 연결이 쓴 자산도, 그것을 보지 못한 계산으로 답하지 않는다."""
+    entered, release, _calls = _hold_sweep_at(monkeypatch, web, 2)
+    c = web()
+    if not entered.wait(20):
+        pytest.fail("전제 깨짐: 전수 계산이 두 번째 자산까지 오지 않았습니다")
+    _f15b_other_connection(tmp_path, "put")
+    release.set()
+    assert "t-other" in _lines(c.get("/api/actions"), "actions")
+
+
+def test_f15b_the_time_comparison_follows_a_write_made_through_another_connection(web, tmp_path):
+    """시점 비교가 기억해 둔 답의 열쇠에도 같은 수가 들어 있다 (F15) — 다른 연결의 쓰기 뒤에는 다시 판정한다."""
+    c = web()
+    url = "/api/timeline/diff?before=2026-02-01"
+    before = c.get(url).json()
+    _f15b_other_connection(tmp_path, "put")
+    after = c.get(url).json()
+    assert after["rows"]["after"] == before["rows"]["after"] + 1
+    assert "t-other" in {x["asset_id"] for x in after["changes"]}
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_f15b_a_change_count_that_cannot_be_read_is_a_503_not_an_answer(web, monkeypatch, reader):
+    """변경 횟수를 읽지 못하면(다른 프로세스가 DB 를 잠갔다 등) '바뀌지 않았다' 로 치지 않는다 — 이유를 말하는 503 이고,
+    다시 읽히면 다시 답한다."""
+    import sqlite3
+    from otai import api
+    c = web()
+    if _read(c, reader).status_code != 200:
+        pytest.fail("전제 깨짐: 읽는 곳이 답하지 않습니다")
+    with monkeypatch.context() as m:
+        _f15b_fail_on(m, api.CTX["repo"], "FROM repo_change", sqlite3.OperationalError("database is locked"))
+        resp = _read(c, reader)
+        assert resp.status_code == 503 and "database is locked" in resp.text and "변경 횟수" in resp.text, resp.text[:200]
+    assert _read(c, reader).status_code == 200
+
+
+def test_f15b_control_reading_does_not_start_a_new_sweep(web, monkeypatch):
+    """대조군: 아무도 쓰지 않으면 요청마다 수를 읽어도 다시 계산하지 않는다 (F15 의 대조군과 같은 뜻 — 다른 연결을 연 뒤에도)."""
+    from otai import api
+    from otai.repo import Repo
+    calls = []
+    real_find = api.find_exposure
+    monkeypatch.setattr(api, "find_exposure", lambda asset, **kw: calls.append(asset.asset_id) or real_find(asset, **kw))
+    c = web()
+    first = [_read(c, reader).status_code for reader in READERS]
+    n = len(calls)
+    Repo(api.CTX["repo"].dsn).close()               # 다른 연결을 열었다 닫기만 한다 — 쓰지 않는다
+    again = [_read(c, reader).status_code for reader in READERS]
+    assert (first, again, len(calls)) == ([200] * 4, [200] * 4, n)
+
+
+class _FakePg:
+    """psycopg 연결 흉내 — **서버 없이** PostgreSQL 갈래가 보내는 문장과 트랜잭션 경계만 적는다 (실제 PostgreSQL 이 아니다).
+    log 의 한 줄 = (그 문장을 보낸 스레드 이름, 그때 열려 있던 트랜잭션 블록 수, SQL)."""
+
+    def __init__(self):
+        self.log, self.depth, self.on_sql = [], 0, None
+
+    def _sent(self, sql: str) -> None:
+        import threading
+        self.log.append((threading.current_thread().name, self.depth, " ".join(str(sql).split())))
+        if self.on_sql:
+            self.on_sql(self.log[-1])
+
+    def cursor(self):
+        return _FakePgCursor(self)
+
+    def execute(self, sql, *args):
+        self._sent(sql)
+
+    @contextlib.contextmanager
+    def transaction(self):
+        self.depth += 1
+        try:
+            yield
+        finally:
+            self.depth -= 1
+
+    def close(self):
+        pass
+
+
+class _FakePgCursor:
+    rowcount = 1
+
+    def __init__(self, conn):
+        self.conn, self.sql = conn, ""
+
+    def execute(self, sql, args=()):
+        self.sql = sql
+        self.conn._sent(sql)
+
+    def fetchall(self):
+        return [{"n": 7}] if "FROM repo_change" in self.sql else []
+
+    def fetchone(self):
+        return {"id": 1}
+
+
+@pytest.fixture
+def fake_pg(monkeypatch):
+    """`psycopg.connect` 를 흉내 연결로 바꾼다. psycopg 가 깔려 있지 않아도 돈다 (건너뛰지 않는다)."""
+    import sys
+    import types
+    fake = _FakePg()
+    mod, rows = types.ModuleType("psycopg"), types.ModuleType("psycopg.rows")
+    mod.connect = lambda dsn, **kw: fake
+    rows.dict_row = object()
+    mod.rows = rows
+    monkeypatch.setitem(sys.modules, "psycopg", mod)
+    monkeypatch.setitem(sys.modules, "psycopg.rows", rows)
+    return fake
+
+
+def test_f15b_the_postgres_path_sends_the_row_and_the_count_inside_one_transaction_block(fake_pg):
+    """PostgreSQL 연결은 autocommit 이라 문장마다 따로 커밋된다 — 자산 행과 변경 횟수를 **명시적인 트랜잭션 블록** 안에서
+    보내야 한 묶음이 된다. 이 PC 에는 PostgreSQL 이 없어 보낸 문장과 블록 경계만 흉내 연결로 본다."""
+    from otai.repo import Repo
+    r = Repo("postgresql://fake/otai_test")
+    assert r.backend == "postgresql"
+    fake_pg.log.clear()
+    r.put(support.load_body(asset_path(FW48)), AS_OF)
+    r.delete(FW48)
+    writes = [(depth, sql.split(" (")[0].split(" WHERE")[0]) for _t, depth, sql in fake_pg.log if not sql.startswith("SELECT")]
+    assert writes == [(1, "INSERT INTO asset_row"), (1, "INSERT INTO zone"), (1, "UPDATE repo_change SET n = n + 1"),
+                      (1, "DELETE FROM asset_row"), (1, "UPDATE repo_change SET n = n + 1")], writes
+    assert r.changes == 7 and "?" not in "".join(sql for _t, _d, sql in fake_pg.log)       # 자리표시자는 %s 로 바뀐다
