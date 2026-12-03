@@ -17,7 +17,7 @@ from __future__ import annotations
 import html
 from typing import Dict, Optional, Sequence, Tuple
 
-from .paths import AttackPath, BlockingCandidate, search_note
+from .paths import ZERO_HOP_PHRASE, AttackPath, BlockingCandidate, search_note
 from .topology import INFERRED, OBSERVED, UNKNOWN, Edge, Node, Topology
 
 # 레이아웃 상수 — 전부 고정. 난수도 물리 시뮬레이션도 없다.
@@ -223,6 +223,8 @@ def render_html(
     if best:
         out.append("<h2>최우선 경로 (%s, 확신도 %.2f)</h2>" % (_esc(best.status), best.confidence))
         out.append("<ol class='path'>")
+        if not best.hops:
+            out.append("<li>%s</li>" % _esc(ZERO_HOP_PHRASE))
         for hop in best.hops:
             techs = ""
             if attack_catalog is not None:

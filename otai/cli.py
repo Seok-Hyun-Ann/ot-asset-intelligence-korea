@@ -26,7 +26,8 @@ from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve, e
                      load_policy, preview as policy_preview,
                      rollback as policy_rollback, save_policy)
 from .sources import compare_cvss, compare_products, link_advisories, provenance_table
-from .paths import blocking_candidates, evaluate_reachability, find_paths, search_note
+from .paths import (ZERO_HOP_PHRASE, blocking_candidates, evaluate_reachability, find_paths,
+                    search_note)
 from .priority import LENS_PRESETS, evaluate_priority, sort_queue
 from .queue_view import render_queue
 from .render import render_html
@@ -190,6 +191,8 @@ def _cmd_paths(args) -> int:
                                                  " -> ".join(p.nodes)))
         for h in p.hops:
             L.append("      %s" % h.describe())
+        if not p.hops:
+            L.append("      %s" % ZERO_HOP_PHRASE)
         if p.weakest is not None:
             L.append("      가장 약한 엣지: %s" % p.weakest.key)
     if blocks:

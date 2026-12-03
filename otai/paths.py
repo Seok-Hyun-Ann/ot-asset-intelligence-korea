@@ -74,6 +74,18 @@ class AttackPath:
     def is_confirmed(self) -> bool:
         return self.status == PATH_CONFIRMED
 
+    @property
+    def caps(self) -> FrozenSet[str]:
+        """이 경로 끝에서 가진 능력. 0홉 경로(표적이 곧 진입점)는 출발할 때의 것뿐이다."""
+        return self.hops[-1].caps_after if self.hops else _START_CAPS
+
+
+#: 진입점에 선 공격자가 가진 능력 — 네트워크 도달뿐이다
+_START_CAPS = frozenset({NETWORK})
+
+#: 0홉 경로를 사람에게 보일 때의 말 (`paths` · `render`)
+ZERO_HOP_PHRASE = "이 노드가 진입점으로 선언돼 있습니다 — 지나야 할 연결이 없습니다 (0홉)"
+
 
 def _freshness(edge: Edge, as_of_date: Optional[date]) -> float:
     """증거가 오래될수록 확신도를 깎는다 (SPEC 10.1)."""
@@ -155,9 +167,6 @@ def _path_list(paths, truncated, closure_complete, max_hops, reach) -> PathList:
     return out
 
 
-_START_CAPS = frozenset({NETWORK})
-
-
 def _moves(topo: Topology, node_id: str, caps: FrozenSet[str], observed_only: bool,
            skip_key: Optional[str]):
     """이 상태에서 지날 수 있는 엣지와 지난 뒤의 능력. 엣지는 key 순이다 (인덱스가 정렬해 둔다)."""
@@ -214,10 +223,14 @@ def _closure(topo: Topology, target_id: str, entry_ids: Sequence[str], observed_
                 dist[prev] = dist[state] + 1
                 queue.append(prev)
 
-    # 진입점이 곧 표적이어도 경로는 한 홉 이상이다 — 출발 상태의 값은 '첫 홉 + 그다음 상태의 값' 으로 센다
+    # 출발 상태의 값은 '첫 홉 + 그다음 상태의 값' 으로 센다. 다만 진입점이 곧 표적이면 이미 닿아 있다
+    # — 0홉이다 (ADR-052 F21). 요구 능력이 있으면 출발할 때의 능력(네트워크)으로 충족될 때만이다.
     reach = []
     for entry in entry_ids:
         best = None
+        if entry == target_id and (require_capability is None or require_capability in _START_CAPS):
+            reach.append((entry, 0))
+            continue
         for edge, caps in _moves(topo, entry, _START_CAPS, observed_only, skip_key):
             left = dist.get((edge.dst, caps))
             if left is not None and (best is None or left + 1 < best):
@@ -257,6 +270,19 @@ def _search(
     for entry_id in entry_ids:
         if truncated:
             break
+        # 표적이 곧 진입점이면 **0홉 경로**가 하나 있다 (ADR-052 F21). 엣지가 없으니 끊을 것도,
+        # 추론이 섞일 것도 없다 — 진입점 선언 자체가 근거다. 공격자가 이미 서 있는 자리를
+        # '닿는 경로가 없다' 고 하지 않는다.
+        if entry_id == target_id and (require_capability is None
+                                      or require_capability in _START_CAPS):
+            if len(results) >= max_paths:
+                truncated = True
+                break
+            results.append(AttackPath(entry=entry_id, target=target_id, hops=(),
+                                      status=PATH_CONFIRMED, confidence=1.0, weakest=None))
+            if stop_on_first or stop_on_confirmed:
+                truncated = True
+                break
         stack: List[Tuple[str, FrozenSet[str], Tuple[Hop, ...]]] = [(entry_id, _START_CAPS, ())]
         while stack and not truncated:
             node_id, caps, hops = stack.pop()
@@ -330,6 +356,7 @@ def find_paths(
     """진입점에서 target 까지의 공격 경로를 능력 상태 전이로 탐색한다.
 
     돌려주는 것은 `max_hops` 안의, 같은 엣지를 두 번 지나지 않는 경로 **전부**다(`max_paths` 까지).
+    표적이 곧 진입점이면 엣지가 없는 **0홉 경로**가 그 가운데 하나다 (ADR-052 F21).
     목록이 어디서 잘렸는지는 결과에 실려 있다 (`PathList.truncated` · `.unlisted` · `.exhaustive`) —
     **빈 목록을 '경로 없음' 으로 읽지 않는다.** 그 판정은 `evaluate_reachability` 가 한다.
 
@@ -396,6 +423,7 @@ CAUSE_NO_TOPOLOGY = "no_topology"
 CAUSE_NOT_IN_TOPOLOGY = "not_in_topology"
 CAUSE_NO_ENTRY_POINT = "no_entry_point"
 CAUSE_CONFIRMED = "confirmed_path"
+CAUSE_ENTRY_POINT = "entry_point"          # 자산의 노드가 곧 진입점이다 (0홉)
 CAUSE_UNCONFIRMED = "unconfirmed_path"
 CAUSE_NO_CAPABILITY = "no_capability_evidence"
 CAUSE_BEYOND_HOPS = "beyond_max_hops"      # 홉 수 안에는 없고 더 긴 길이 있다
@@ -419,6 +447,7 @@ def evaluate_reachability(
 
     ADR-014 의 반환 규칙:
       모든 엣지 observed 경로 있음                 → TRUE
+      **자산의 노드가 곧 진입점** (0홉 경로)         → TRUE   ← ADR-052 F21
       경로는 있으나 inferred/unknown 섞임          → UNKNOWN (막는 엣지 지목)
       그래프에 자산이 있고 어떤 경로도 없음          → FALSE
       그래프에 자산이 아예 없음                     → UNKNOWN  ← false safe 방지
@@ -460,10 +489,7 @@ def evaluate_reachability(
     unfiltered = len(found)
     paths = tuple(found)
     if require_capability:
-        paths = tuple(
-            p for p in paths
-            if p.hops and require_capability in p.hops[-1].caps_after
-        )
+        paths = tuple(p for p in paths if require_capability in p.caps)
 
     confirmed = tuple(p for p in paths if p.is_confirmed)
     others = tuple(p for p in paths if not p.is_confirmed)
@@ -483,6 +509,15 @@ def evaluate_reachability(
         confirmed = tuple(probe)
         confirmed_searched = bool(probe) or (probe.closure_complete and not probe.truncated)
 
+    if any(not p.hops for p in confirmed):
+        # 이 자산의 노드가 곧 진입점이다 (ADR-052 F21). 다른 경로가 있어도 이 사실을 먼저 말한다.
+        more = len(confirmed) - 1
+        return Reachability(
+            Tri.TRUE, confirmed, others, (),
+            "이 자산의 노드가 진입점으로 선언돼 있습니다 — 공격자가 지나야 할 연결이 없습니다 (0홉)%s"
+            % (" · 그 밖에 관측 엣지만으로 이루어진 경로 %d개%s"
+               % (more, " 이상" if found.truncated else "") if more else ""),
+            cause=CAUSE_ENTRY_POINT, **cut)
     if confirmed:
         if found.truncated:
             return Reachability(

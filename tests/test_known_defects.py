@@ -2820,9 +2820,14 @@ def test_f18_control_web_attack_paths_of_a_complete_search_carry_no_marker(clien
 
 # 전수 열거와 맞춰 보기 — 탐색을 줄이는 어떤 꾀도 넣지 않은 열거기(같은 엣지 재사용 금지 · 능력 규칙은 같다)
 def _f18_brute(topo, target: str, max_hops: int):
-    """[(진입점, (엣지 key, …), 엣지들, 마지막 능력)] — 스택 깊이 우선, 가지치기 없음."""
+    """[(진입점, (엣지 key, …), 엣지들, 마지막 능력)] — 스택 깊이 우선, 가지치기 없음.
+
+    표적이 곧 진입점이면 **0홉 경로**가 하나 있다 (F21): 엣지 없음 · 능력은 출발할 때의 것.
+    """
     out = []
     for entry in sorted(n.node_id for n in topo.entry_points):
+        if entry == target:
+            out.append((entry, (), (), frozenset({"network"})))
         stack = [(entry, frozenset({"network"}), ())]
         while stack:
             node, caps, hops = stack.pop()
@@ -2974,7 +2979,7 @@ def test_f18_a_capped_listing_says_so_on_random_graphs(monkeypatch):
 
 @pytest.mark.parametrize("name", sorted(p.name for p in (REPO / "fixtures" / "topology").glob("*.json")))
 def test_f18_control_committed_topologies_match_brute_force(name):
-    """대조군(회귀 방지): 커밋된 토폴로지에서는 5·8홉 모두 전수 열거와 같다 — 수정 전에도 같았고 뒤에도 같아야 한다."""
+    """회귀 방지: 커밋된 토폴로지에서는 5·8홉 모두 전수 열거와 같다 (진입점이 아닌 표적은 F18 전에도 같았다)."""
     from otai.topology import load_topology
     topo = load_topology(REPO / "fixtures" / "topology" / name)     # 사이트 프로파일 둘은 노드 0개로 읽힌다
     bad = []
@@ -3020,3 +3025,105 @@ def test_f20_control_h03_fires_when_the_outside_route_is_observed(tmp_path):
 def test_f20_control_an_unconfirmed_route_from_an_internal_entry_does_not_hold_h03(tmp_path, status):
     """대조군: 추론 엣지로 닿는 진입점이 **내부**(L3)면 H03 은 여전히 '아니오' 다 — 보류로 부풀리지 않는다."""
     assert _f18_rules(_f18_item(_f20_topology(tmp_path, 3.0, status))) == ([], ["H02"])
+
+
+# ── F21 · 자산의 노드가 곧 진입점인데 '경로가 없습니다'(아니오)라고 한다
+F21_SHAPES = {
+    "alone": [],                                    # 엣지가 하나도 없다
+    "only-outgoing": [("T", "A")],                  # 나가는 엣지뿐
+    "another-entry-leads-here": [("E", "T")],       # 다른 진입점에서도 닿는다 (전에도 '예' 였지만 0홉은 말하지 않았다)
+}
+
+
+def _f21_topology(tmp_path, shape="alone", level=4.0):
+    entries = ("E", "T") if shape == "another-entry-leads-here" else ("T",)
+    return _f18_load(tmp_path, F21_SHAPES[shape], entries=entries, levels={"T": level, "E": 3.0})
+
+
+@pytest.mark.parametrize("shape", sorted(F21_SHAPES))
+def test_f21_an_asset_on_an_entry_point_is_reachable_and_says_why(tmp_path, shape):
+    """진입점으로 선언된 노드의 자산은 닿는다 — 0홉 경로 하나가 확인 경로로 실리고, 이유가 '진입점' 이라고 말한다."""
+    r = _f18_reach(_f21_topology(tmp_path, shape))
+    assert r.verdict is Tri.TRUE and "진입점으로 선언" in r.reason and "0홉" in r.reason, r.reason
+    assert [len(p.hops) for p in r.confirmed_paths if p.entry == "T"] == [0]
+    assert getattr(r, "cause", None) == "entry_point"
+
+
+def test_f21_an_entry_point_does_not_prove_control_write(tmp_path):
+    """제어 쓰기 능력을 요구하면: 닿기는 하지만 그 능력의 근거가 없다 → '아니오' 가 아니라 '모름' (R06 — 능력을 지어내지 않는다)."""
+    r = _f18_reach(_f21_topology(tmp_path), cap="control_write")
+    assert r.verdict is Tri.UNKNOWN and "control_write 능력을 얻는다는 근거가 없습니다" in r.reason, r.reason
+
+
+def test_f21_control_an_ordinary_node_without_a_route_is_still_unreachable(tmp_path):
+    """대조군: 진입점이 아닌 노드는 들어오는 길이 없으면 여전히 '아니오' 다."""
+    r = _f18_reach(_f18_load(tmp_path, [("T", "A")], entries=("E",)))
+    assert (r.verdict, r.reason) == (Tri.FALSE, "토폴로지상 진입점에서 도달하는 경로가 없습니다")
+
+
+@pytest.mark.parametrize("level,want", [(5.0, (["H03"], ["H02"])), (4.0, (["H03"], ["H02"])),
+                                        (None, ([], ["H02", "H03"])), (3.0, ([], ["H02"]))],
+                         ids=["L5", "L4", "level-unknown", "L3-internal"])
+def test_f21_hard_rules_agree_with_the_entry_point(tmp_path, level, want):
+    """H03: 그 진입점이 외부(L4 이상)면 발화 · 레벨 미상이면 보류 · 내부면 '아니오'. H02 는 제어 쓰기 근거가 없어 보류."""
+    assert _f18_rules(_f18_item(_f21_topology(tmp_path, level=level))) == want
+
+
+def test_f21_paths_lists_the_zero_hop_route_and_blocking_never_reports_it_cut(tmp_path):
+    """find_paths 는 0홉 경로를 싣는다. 엣지를 끊어도 그 경로는 남는다 — 차단 후보의 '남는 경로' 가 0 이 되지 않는다."""
+    from otai.paths import blocking_candidates, find_paths
+    topo = _f21_topology(tmp_path, "another-entry-leads-here")
+    found = find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    blocks = blocking_candidates(topo, ["T"], as_of=AS_OF, top=9, max_hops=5)
+    assert sorted((p.entry, len(p.hops), p.is_confirmed) for p in found) == [("E", 1, True), ("T", 0, True)]
+    assert [(b.edge.key, b.paths_cut, b.paths_remaining) for b in blocks] == [("E->T:can_reach", 1, 1)]
+
+
+def test_f21_exposure_controls_paths_and_render_agree(sandbox):
+    """노출 찾기 · controls · paths · render 가 같은 말을 한다: 닿는다(0홉) · 제어 쓰기는 근거 없음 — 어디도 '닿지 않는다' 고 하지 않는다."""
+    from otai import exposure
+    from otai.model import load_asset
+    from otai.topology import load_topology
+    path = _f18_topology(sandbox, [("T", "A")], entries=("T",), levels={"T": 4.0}, name="f21.json")
+    check = exposure._reachable(load_asset(REPO / asset_path(FW48)), load_topology(path), AS_OF, 5)
+    c = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", "f21.json", "--kev", KEV,
+                "--standards", "data/controls", "--as-of", AS_OF, "--json")
+    p = run_cli("paths", "--topology", "f21.json", "--target", "T", "--as-of", AS_OF)
+    r = run_cli("render", "--topology", "f21.json", "--target", "T", "--as-of", AS_OF, "--out", "out/f21.html", "--no-attack")
+    if c.rc != 0 or p.rc != 0 or r.rc != 0:
+        pytest.fail(f"전제 깨짐: 실행 실패 {c.rc} {c.err} {p.rc} {p.err} {r.rc} {r.err}")
+    assert check.value is Tri.UNKNOWN, check
+    assert "닿는 길을 찾지 못했습니다. " not in c.out
+    assert "도달성: 예" in p.out and "경로 1개" in p.out and "0홉" in p.out and "진입점으로 선언" in p.out, p.out
+    html = (sandbox / "out/f21.html").read_text(encoding="utf-8")
+    assert "경로 1개" in html and "진입점으로 선언" in html
+
+
+def test_f21_web_attack_paths_and_mindmap_agree(sandbox, tmp_path, monkeypatch):
+    """웹: 공격 경로 응답에 0홉 경로가 실리고, 마인드맵의 도달성은 '예' 다."""
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from otai import api
+    from otai.repo import Repo
+    path = _f18_topology(sandbox, [("T", "A")], entries=("T",), levels={"T": 4.0}, name="f21.json")
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    monkeypatch.setattr(api, "ROOT", sandbox)
+    db = str(tmp_path / "otai.db")
+    repo = Repo(db)
+    repo.put(support.load_body(asset_path(FW48)), AS_OF)
+    repo.close()
+    app = api.build_app(db=db, advisory_paths=[sandbox / A1], as_of=AS_OF, topology=path, kev_path=sandbox / KEV)
+    try:
+        c = TestClient(app)
+        if c.get("/api/exposures").status_code != 200:          # 전수 계산이 끝날 때까지 기다린다 (conftest 와 같은 방법)
+            pytest.fail("전제 깨짐: 전수 계산이 끝나지 않았습니다")
+        body = c.get(f"/api/graphs/attack-paths?asset_id={FW48}").json()
+        mindmap = json.dumps(c.get(f"/api/assets/{FW48}/mindmap").json(), ensure_ascii=False)
+        item = [i for i in c.get("/api/actions").json()["items"] if i["asset_id"] == FW48][0]
+        assert [(p["status"], p["nodes"], p["hops"]) for p in body["paths"]] == [("confirmed", ["T"], [])]
+        assert "search" not in body and "도달성 예" in mindmap and "0홉" in mindmap
+        assert "H03" in item["fired_rules"], (item["bucket"], item["fired_rules"])
+    finally:
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()
