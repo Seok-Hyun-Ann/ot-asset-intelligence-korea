@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .logic import Tri
-from .paths import CAUSE_UNCONFIRMED, why_unknown
+from .paths import CAUSE_ENTRY_POINT, CAUSE_UNCONFIRMED, why_unknown
 from .safeio import bounded_json_load
 
 #: 근거 상태 셋. **'양호'·'취약'·판정 어휘를 쓰지 않는다** (ADR-043).
@@ -312,7 +312,25 @@ def _gather(asset, findings, exposures, reachability, capture_endpoints,
     if reachability is not None:
         v = getattr(reachability, "verdict", None)
         add("attack_paths", None, "공격 경로")
-        if v is Tri.TRUE:
+        if v is Tri.TRUE and getattr(reachability, "cause", "") == CAUSE_ENTRY_POINT:
+            # 이 장비의 노드가 곧 진입점이다 (0홉 · ADR-052 F21). 지나는 구간이 없으니 '모든 구간이
+            # 확인된 경로' 도, 그 경로를 끊는 후보도 없다 — 있는 그대로 말한다 (ADR-052 O12).
+            add("reachability",
+                "이 장비가 놓인 노드가 **진입점으로 선언돼 있습니다** — 공격자가 지나야 할 연결이 "
+                "없습니다 (0홉). %s." % affirm, "공격 경로")
+            more = [p for p in (tuple(getattr(reachability, "confirmed_paths", ()))
+                                + tuple(getattr(reachability, "unconfirmed_paths", ()))) if p.hops]
+            if more:
+                add("blocking_candidates",
+                    "다른 진입점에서 이 장비로 오는 경로 %d개%s의 차단 후보를 셉니다. 다만 그 연결을 "
+                    "끊어도 이 장비는 진입점으로 남습니다."
+                    % (len(more), " 이상" if getattr(reachability, "truncated", False) else ""),
+                    "공격 경로 → 차단 후보")
+            else:
+                add("blocking_candidates",
+                    "이 장비가 진입점이라 **끊을 연결이 없습니다** — 차단 후보가 없습니다.",
+                    "공격 경로")
+        elif v is Tri.TRUE:
             add("reachability",
                 "바깥에서 이 장비까지 **모든 구간이 확인된 경로**가 있습니다 — %s."
                 % affirm, "공격 경로")

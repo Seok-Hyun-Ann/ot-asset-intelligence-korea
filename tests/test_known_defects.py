@@ -4736,3 +4736,78 @@ def test_o9b_control_values_that_were_read_are_still_read(sandbox):
     topo = load_topology(sandbox / _o9b_topology(sandbox, "o9b-ok.json", change))
     ids = [n["node_id"] for n in support.load_body(TOPOLOGY)["nodes"][:2]]
     assert topo.nodes[ids[0]].purdue_level == 3.5 and topo.nodes[ids[1]].purdue_level is None
+
+
+# ── O12 · 진입점에 놓인 자산(F21 · 0홉)인데 controls 가 "모든 구간이 확인된 경로" · "경로를 끊는 차단 후보" 라고 한다
+O12_OLD_REACH = "모든 구간이 확인된 경로"
+O12_OLD_BLOCK = "경로를 끊는 차단 후보와"
+
+
+def _o12_basis(sandbox: Path, edges, entries, levels=None, name="o12.json"):
+    """fw48 을 노드 T 에 둔 합성 토폴로지로 `controls --json` 을 돌려 (도달성 근거 줄, 차단 후보 근거 줄, 상태 표)를 돌려준다."""
+    _f18_topology(sandbox, edges, entries=entries, levels=levels or {"T": 4.0, "E": 3.0}, name=name)
+    r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", name, "--kev", KEV,
+                "--standards", "data/controls", "--as-of", AS_OF, "--json", "--data", "empty")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: controls 실행 실패 {r.rc} {r.err}")
+    lines, status = [], {}
+    for cs in json.loads(r.out):
+        for c in cs["controls"]:
+            status[(cs["standard"], c["code"])] = c["status"]
+            lines.extend(c["basis"])
+    reach = sorted({ln for ln in lines if "진입점으로 선언" in ln or O12_OLD_REACH in ln})
+    block = sorted({ln for ln in lines if "차단 후보" in ln or "끊을 연결" in ln})
+    return reach, block, status
+
+
+def _o12_shape(sandbox: Path, shape: str):
+    entries = ("E", "T") if shape == "another-entry-leads-here" else ("T",)
+    return _o12_basis(sandbox, F21_SHAPES[shape], entries)
+
+
+@pytest.mark.parametrize("shape", sorted(F21_SHAPES))
+def test_o12_controls_says_the_device_is_an_entry_point(sandbox, shape):
+    """진입점에 놓인 장비의 도달성 근거는 '진입점으로 선언 · 지나야 할 연결이 없다(0홉)' 다 — '모든 구간이 확인된 경로' 가 아니다."""
+    reach, _, _ = _o12_shape(sandbox, shape)
+    assert reach and all("진입점으로 선언" in ln and "0홉" in ln and O12_OLD_REACH not in ln for ln in reach), reach
+    # 표준마다의 말(분리 · 경계)은 그대로 붙는다
+    assert any("분리되어 있지 않다는 근거입니다" in ln for ln in reach) and any("경계가 서 있지 않다는 근거입니다" in ln for ln in reach)
+
+
+@pytest.mark.parametrize("shape", ["alone", "only-outgoing"])
+def test_o12_controls_says_there_is_no_connection_to_cut(sandbox, shape):
+    """들어오는 연결이 없는 진입점 장비: 끊을 연결이 없다고 말한다 — '경로를 끊는 차단 후보' 를 센다고 하지 않는다."""
+    from otai.paths import blocking_candidates
+    from otai.topology import load_topology
+    _, block, _ = _o12_shape(sandbox, shape)
+    if blocking_candidates(load_topology(sandbox / "o12.json"), ["T"], as_of=AS_OF, top=9, max_hops=5):
+        pytest.fail("전제 깨짐: 이 모양에 차단 후보가 있습니다")
+    assert len(block) == 1 and "끊을 연결이 없습니다" in block[0] and O12_OLD_BLOCK not in block[0], block
+
+
+def test_o12_controls_says_cutting_other_routes_does_not_separate_an_entry_point(sandbox):
+    """다른 진입점에서도 닿는 진입점 장비: 그 경로의 차단 후보는 있지만 끊어도 이 장비는 진입점으로 남는다고 말한다."""
+    _, block, _ = _o12_shape(sandbox, "another-entry-leads-here")
+    assert len(block) == 1 and "경로 1개" in block[0] and "끊어도 이 장비는 진입점으로 남습니다" in block[0], block
+    assert O12_OLD_BLOCK not in block[0]
+
+
+@pytest.mark.parametrize("shape", sorted(F21_SHAPES))
+def test_o12_control_the_evidence_status_does_not_move(sandbox, shape):
+    """대조군: 문장만 바뀐다 — 도달성 · 차단 후보를 근거로 삼는 항목은 진입점 장비에서도 '근거 있음' 그대로다."""
+    _, _, status = _o12_shape(sandbox, shape)
+    doc = {cs["standard"]["id"]: cs for cs in (support.load_body("data/controls/kisa-2026-ics.json"),
+                                               support.load_body("data/controls/nist-800-82r3-ot-overlay.json"))}
+    uses = [key for key in status
+            if set(next(c for c in doc[key[0]]["controls"] if c["code"] == key[1])["evidence_kind"])
+            & {"reachability", "blocking_candidates"}]
+    if len(uses) < 4:
+        pytest.fail(f"전제 깨짐: 도달성 · 차단 후보를 근거로 삼는 항목이 {len(uses)}개뿐입니다")
+    assert {status[k] for k in uses} == {"evidence_present"}, {k: status[k] for k in uses}
+
+
+def test_o12_control_an_ordinary_confirmed_path_keeps_its_sentences(sandbox):
+    """대조군: 진입점이 아닌 자리의 장비(E→T 확인 경로)는 전과 같은 두 문장이다."""
+    reach, block, _ = _o12_basis(sandbox, [("E", "T")], ("E",), levels={"T": 1.0, "E": 4.0})
+    assert reach and all(O12_OLD_REACH in ln and "진입점으로 선언" not in ln for ln in reach), reach
+    assert len(block) == 1 and block[0].startswith(O12_OLD_BLOCK), block
