@@ -4811,3 +4811,185 @@ def test_o12_control_an_ordinary_confirmed_path_keeps_its_sentences(sandbox):
     reach, block, _ = _o12_basis(sandbox, [("E", "T")], ("E",), levels={"T": 1.0, "E": 4.0})
     assert reach and all(O12_OLD_REACH in ln and "진입점으로 선언" not in ln for ln in reach), reach
     assert len(block) == 1 and block[0].startswith(O12_OLD_BLOCK), block
+
+
+# ── O13 · '모름' 의 이유와 경로 목록이 홉 수 밖의 더 긴 길을 말하지 않는다
+O13_NO_CAP = "능력을 얻는다는 근거가 없습니다"
+O13_INFERRED = "모두 추론·미상 엣지를 포함합니다"
+O13_CHAIN6 = [("A", "B"), ("B", "C"), ("C", "D"), ("D", "F"), ("F", "T")]      # 앞에 진입점 → A 를 붙이면 6홉이다
+
+O13_LONGER = {
+    # 이름 → (토폴로지, 요구 능력, 지금 이유에 있는 말, 더 긴 길을 가리키는 말)
+    # 내부 진입점 1홉(제어 쓰기 근거 없음) + 외부 진입점 6홉(제어 쓰기 있음) — D2 가 적은 예
+    "capability-from-another-entry": (F18_TWO_ENTRIES, "control_write", O13_NO_CAP, "control_write 능력을 얻고 닿는"),
+    # 같은 진입점에서: 1홉(근거 없음) + 6홉(제어 쓰기 있음) — 진입점별 최소 홉 수(1)만 봐서는 보이지 않는다
+    "capability-from-the-same-entry": (dict(edges=[("E", "T", {"grants": ["network"]}), ("E", "A")] + O13_CHAIN6),
+                                       "control_write", O13_NO_CAP, "control_write 능력을 얻고 닿는"),
+    # 1홉은 추론 엣지 · 6홉은 전부 관측 엣지
+    "confirmed-from-another-entry": (dict(edges=[("E", "T", {"status": "inferred"}), ("NET", "A")] + O13_CHAIN6,
+                                          entries=("E", "NET")), None, O13_INFERRED, "관측 엣지만으로 닿는"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(O13_LONGER))
+def test_o13_an_unknown_names_the_longer_route_that_would_settle_it(tmp_path, case):
+    """홉 수 안의 경로로는 확정하지 못했는데 **상한 없이 보면 확정할 길이 있으면** 이유가 그 길(6홉)과 max_hops 를 말한다."""
+    kw, cap, now, want = O13_LONGER[case]
+    topo = _f18_load(tmp_path, **kw)
+    r = _f18_reach(topo, cap=cap)
+    if r.verdict is not Tri.UNKNOWN or now not in r.reason:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    assert "더 긴 길이 있습니다" in r.reason and want in r.reason and "가장 짧은 것 6홉" in r.reason, r.reason
+    assert "5홉 안의 경로만 본 것" in r.reason and "max_hops 를 6 이상으로" in r.reason, r.reason
+    assert getattr(r, "longer_hops", None) == 6 and getattr(r, "longer_listable", None) is True
+    # 약속한 대로다: 그 홉 수로 보면 '예' 가 된다
+    assert _f18_reach(topo, max_hops=6, cap=cap).verdict is Tri.TRUE
+
+
+def test_o13_a_longer_route_that_needs_a_connection_twice_is_not_promised(tmp_path):
+    """능력을 주는 길이 같은 연결을 두 번 지나야 하는 길이면 그렇다고 말하고, 'max_hops 를 올리면' 을 약속하지 않는다."""
+    topo = _f18_load(tmp_path, [("E", "T", {"grants": ["network"]})] + F18_REUSE)
+    r = _f18_reach(topo, cap="control_write")
+    if r.verdict is not Tri.UNKNOWN or O13_NO_CAP not in r.reason:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    assert "같은 연결을 두 번 지나야" in r.reason and "가장 짧은 것(5홉)" in r.reason and "올리면" not in r.reason, r.reason
+    assert getattr(r, "longer_hops", None) == 5 and getattr(r, "longer_listable", None) is False
+    assert _f18_reach(topo, max_hops=12, cap="control_write").verdict is Tri.UNKNOWN
+
+
+def test_o13_a_shorter_route_through_a_connection_twice_does_not_rule_out_a_longer_one(tmp_path):
+    """능력을 주는 가장 짧은 길(5홉)이 같은 연결을 두 번 지나야 해도, 두 번 지나지 않는 더 긴 길(7홉)이 따로 있을 수 있다.
+    그 길을 찾지 않았으면 'max_hops 를 올려도 확인되지 않는다' 고 단정하지 않는다 — 여기서는 7홉으로 보면 '예' 다."""
+    simple7 = [("E", "P1"), ("P1", "P2"), ("P2", "P3"), ("P3", "P4"), ("P4", "P5"), ("P5", "P6"),
+               ("P6", "T", {"grants": ["control_write"]})]
+    topo = _f18_load(tmp_path, [("E", "T", {"grants": ["network"]})] + F18_REUSE + simple7)
+    if _f18_reach(topo, max_hops=7, cap="control_write").verdict is not Tri.TRUE:
+        pytest.fail("전제 깨짐: 7홉으로 보면 '예' 가 아닙니다")
+    r = _f18_reach(topo, cap="control_write")
+    if r.verdict is not Tri.UNKNOWN or O13_NO_CAP not in r.reason:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    assert "같은 연결을 두 번 지나야" in r.reason and "올려도" not in r.reason and "올리면" not in r.reason, r.reason
+
+
+O13_NOTHING_LONGER = {
+    # 더 긴 길이 없거나, 있어도 판정을 바꾸지 못한다 → 이유는 한 글자도 바뀌지 않는다
+    "no-longer-route": (dict(edges=[("E", "T", {"grants": ["network"]})]), "control_write",
+                        "경로 1개가 있으나 control_write 능력을 얻는다는 근거가 없습니다 — 능력은 CVSS 벡터에서만 도출하고, "
+                        "없는 능력을 지어내지 않습니다 (R06)"),
+    "longer-route-without-the-capability": (
+        dict(edges=[("E", "T", {"grants": ["network"]}), ("E", "A")] + O13_CHAIN6[:-1] + [("F", "T", {"grants": ["network"]})]),
+        "control_write",
+        "경로 1개가 있으나 control_write 능력을 얻는다는 근거가 없습니다 — 능력은 CVSS 벡터에서만 도출하고, "
+        "없는 능력을 지어내지 않습니다 (R06)"),
+    "longer-route-is-inferred-too": (
+        dict(edges=[("E", "T", {"status": "inferred"}), ("E", "A")] + O13_CHAIN6[:-1] + [("F", "T", {"status": "inferred"})]),
+        None, "경로 1개가 있으나 모두 추론·미상 엣지를 포함합니다 (추론은 확정으로 승격하지 않습니다)"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(O13_NOTHING_LONGER))
+def test_o13_control_reasons_without_a_decisive_longer_route_do_not_change(tmp_path, case):
+    """대조군: 확정할 수 있는 더 긴 길이 없으면 이유는 전과 같다 — 더 긴 길이 있어도 판정을 바꾸지 못하면 말하지 않는다."""
+    kw, cap, want = O13_NOTHING_LONGER[case]
+    r = _f18_reach(_f18_load(tmp_path, **kw), cap=cap)
+    assert (r.verdict, r.reason) == (Tri.UNKNOWN, want)
+    assert getattr(r, "longer_hops", None) is None
+
+
+def test_o13_control_the_verdict_and_the_rules_do_not_move(tmp_path):
+    """대조군: 바뀌는 것은 문장이다 — 판정('모름')과 강제규칙(보류 H02 · H03)은 그대로다."""
+    topo = _f18_load(tmp_path, **F18_TWO_ENTRIES)
+    r = _f18_reach(topo, cap="control_write")
+    assert (r.verdict, getattr(r, "cause", None)) == (Tri.UNKNOWN, "no_capability_evidence")
+    assert _f18_rules(_f18_item(topo)) == ([], ["H02", "H03"])
+
+
+def test_o13_exposure_and_controls_name_the_longer_route_too(sandbox):
+    """노출 찾기 · controls 의 '모름' 문장도 같은 것을 말한다 — 홉 수 밖에 확정할 수 있는 더 긴 길(6홉)이 있다."""
+    from otai.topology import load_topology
+    words = _o11_exposure_words(load_topology(_f18_topology(sandbox, name="o13.json", **F18_TWO_ENTRIES)))
+    if "제어 쓰기를 할 수 있다는 근거가 없습니다" not in words:
+        pytest.fail(f"전제 깨짐: {words}")
+    assert "더 긴 길이 있습니다" in words and "6홉" in words and "max_hops" in words, words
+    kw, _, _, _ = O13_LONGER["confirmed-from-another-entry"]
+    out = _o11_controls(sandbox, **kw)
+    assert "경로 일부가 추론이라" in out and "더 긴 길이 있습니다" in out and "6홉" in out, out
+
+
+def _o13_paths(*extra):
+    r = run_cli("paths", "--topology", TOPOLOGY, "--as-of", AS_OF, *extra)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: paths 실행 실패 {r.rc} {r.err}")
+    return r.out.splitlines()
+
+
+def test_o13_control_cell_press_has_more_routes_beyond_five_hops(sandbox):
+    """대조군(사실 확인): cell-press 는 5홉에 2개 · 8홉에 10개다 — 두 진입점 모두 5홉 경로가 있어 F18 의 주의 문장은 없다."""
+    from otai.paths import find_paths, search_note
+    from otai.topology import load_topology
+    topo = load_topology(sandbox / TOPOLOGY)
+    five, eight = find_paths(topo, "cell-press", as_of=AS_OF, max_hops=5), find_paths(topo, "cell-press", as_of=AS_OF, max_hops=8)
+    assert (len(five), len(eight), search_note(five), five.unlisted) == (2, 10, None, ())
+    assert not [ln for ln in _o13_paths("--target", "cell-press") if ln.startswith("[주의]")]
+
+
+@pytest.mark.parametrize("target,count", [("cell-press", 2), ("plc-fw48", 6)])
+def test_o13_paths_always_states_the_hop_limit_of_the_list(sandbox, target, count):
+    """`paths` 는 목록 머리에 **몇 홉까지 본 목록인지** 늘 적는다 — 더 긴 경로가 있는지와 무관하게."""
+    lines = _o13_paths("--target", target)
+    head = [i for i, ln in enumerate(lines) if ln.startswith("경로 %d개" % count)]
+    if len(head) != 1:
+        pytest.fail(f"전제 깨짐: '경로 {count}개' 줄이 {len(head)}개입니다")
+    scope = [ln for ln in lines if ln.startswith("[범위]")]
+    assert len(scope) == 1 and lines[head[0] + 1] == scope[0], lines[head[0]:head[0] + 3]
+    assert "5홉까지" in scope[0] and "max_hops" in scope[0] and "더 긴 경로" in scope[0], scope
+
+
+def test_o13_paths_states_the_hop_limit_of_the_approved_policy(sandbox):
+    """적는 홉 수는 승인된 정책의 값이다 — 8홉 정책이면 "8홉까지" 이고 cell-press 의 경로는 10개다."""
+    _approve(sandbox, "pol", max_hops=8)
+    lines = _o13_paths("--target", "cell-press", "--data", "pol")
+    if not any(ln.startswith("경로 10개") for ln in lines):
+        pytest.fail("전제 깨짐: 8홉 정책에서 경로가 10개가 아닙니다")
+    scope = [ln for ln in lines if ln.startswith("[범위]")]
+    assert len(scope) == 1 and "8홉까지" in scope[0], scope
+
+
+def test_o13_render_states_the_hop_limit_of_the_list(sandbox):
+    """`render` 의 HTML 도 같은 문장을 싣는다."""
+    from otai import paths
+    from otai.topology import load_topology
+    r = run_cli("render", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF, "--out", "out/o13.html",
+                "--no-attack")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: render 실행 실패 {r.rc} {r.err}")
+    html = (sandbox / "out/o13.html").read_text(encoding="utf-8")
+    make = getattr(paths, "hop_limit_note", None)
+    assert make is not None, "paths.hop_limit_note 가 없습니다"
+    note = make(paths.find_paths(load_topology(sandbox / TOPOLOGY), "cell-press", as_of=AS_OF, max_hops=5))
+    assert "5홉까지" in note and "max_hops" in note and note in html
+
+
+def test_o13_an_empty_list_states_its_hop_limit_too(sandbox):
+    """경로가 0개인 목록에도 범위를 적는다 — '0개' 는 그 홉 수까지 본 결과다."""
+    _f18_topology(sandbox, [("E", "A"), ("B", "T")], name="o13-island.json")
+    r = run_cli("paths", "--topology", "o13-island.json", "--target", "T", "--as-of", AS_OF, "--data", "empty")
+    if r.rc != 0 or "경로 0개" not in r.out:
+        pytest.fail(f"전제 깨짐: {r.rc} {r.err} {r.out}")
+    assert [ln for ln in r.out.splitlines() if ln.startswith("[범위]") and "5홉까지" in ln], r.out
+
+
+def test_o13_a_longer_capable_route_through_an_inferred_edge_is_not_called_confirmed(tmp_path):
+    """능력을 주는 더 긴 길이 추론 구간을 지나면: 그 길을 말하되 '확인된다' 고 약속하지 않는다 — 올려도 '모름'(추론)이다."""
+    from otai.paths import why_unknown
+    edges = [("E", "T", {"grants": ["network"]}), ("E", "A", {"status": "inferred"})] + O13_CHAIN6
+    topo = _f18_load(tmp_path, edges)
+    r = _f18_reach(topo, cap="control_write")
+    if r.verdict is not Tri.UNKNOWN or O13_NO_CAP not in r.reason:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    assert "control_write 능력을 얻고 닿는 **더 긴 길이 있습니다** (가장 짧은 것 6홉)" in r.reason, r.reason
+    assert "그 길까지 봅니다" in r.reason and "확인된 경로로 잡힙니다" not in r.reason, r.reason
+    words = why_unknown(r)
+    assert "제어 쓰기를 할 수 있는 더 긴 길이 있습니다" in words and "모든 구간이 확인된" not in words, words
+    after = _f18_reach(topo, max_hops=6, cap="control_write")
+    assert (after.verdict, getattr(after, "cause", None)) == (Tri.UNKNOWN, "unconfirmed_path")

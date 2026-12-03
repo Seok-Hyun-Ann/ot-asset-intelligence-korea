@@ -4,6 +4,7 @@
 [합성 토폴로지] 표준의 계층 구조를 따른 합성 토폴로지입니다. 공개 데이터셋이 아니며 실제 공장의 관측 결과가 아닙니다. 경로 탐지 정확도의 근거로 사용할 수 없습니다 (ADR-013).
 
 경로 4개 — 앞의 3개만 표시합니다 (확인된 경로 · 짧은 경로 · 확신도 높은 경로 순, 더 보려면 --limit)
+[범위] 이 목록은 5홉까지의 경로입니다 (정책의 max_hops) — 더 긴 경로가 있어도 여기에는 싣지 않습니다
   [confirmed] 확신도 0.90 · 4홉  internet -> vpn-gw -> jump-host -> ews-l3-002 -> hmi-l2-003
       internet --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
       vpn-gw --can_reach rdp/3389--> jump-host  [observed]  능력: 네트워크 도달

@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .logic import Tri
-from .paths import CAUSE_ENTRY_POINT, CAUSE_UNCONFIRMED, why_unknown
+from .paths import CAUSE_ENTRY_POINT, CAUSE_UNCONFIRMED, longer_words, why_unknown
 from .safeio import bounded_json_load
 
 #: 근거 상태 셋. **'양호'·'취약'·판정 어휘를 쓰지 않는다** (ADR-043).
@@ -342,8 +342,10 @@ def _gather(asset, findings, exposures, reachability, capture_endpoints,
             add("reachability",
                 "%s. 그래서 %s 확정하지 못했습니다." % (why_unknown(reachability), obj))
         elif v is Tri.UNKNOWN:
+            more = longer_words(reachability)       # 홉 수 밖의 확정할 수 있는 길 (ADR-052 O13)
             add("reachability",
-                "경로 일부가 추론이라 %s 확정하지 못했습니다." % obj)
+                "경로 일부가 추론이라 %s 확정하지 못했습니다.%s"
+                % (obj, " 다만 %s." % more if more else ""))
         else:
             add("reachability",
                 "관측된 범위에서는 닿는 길을 찾지 못했습니다. **%s** — 토폴로지가 "
