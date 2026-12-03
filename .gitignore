@@ -14,6 +14,10 @@ data/csaf/siemens/
 data/attack/
 out/
 
+# `otai ask` 가 저장한 장비(기본 out/assets/)는 사용자의 실제 설비 정보다 — 커밋하지 않는다 (ADR-052 F24).
+# 위의 out/ 가 이미 무시하지만, out/ 규칙을 풀더라도 이 자리는 남도록 따로 적는다.
+out/assets/
+
 # 번들 서명 비밀키는 절대 커밋하지 않는다 (ADR-018)
 *.key
 signing.key

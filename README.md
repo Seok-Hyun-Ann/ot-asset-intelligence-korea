@@ -68,7 +68,7 @@ python -m otai web --db data/otai.db --seed fixtures/assets --as-of 2026-09-11
 저장소에는 골드셋 권고문 2건과 KEV 스냅샷만 들어 있고, 나머지 데이터는 위 스크립트가 받아옵니다.
 
 ```bash
-python -m otai ask --as-of 2026-09-11      # 장치 하나를 대화형으로 넣어보기
+python -m otai ask --as-of 2026-09-11      # 장치 하나를 대화형으로 넣어보기 → out/assets/
 python scripts/demo.py                     # 전 과정 시연 → out/demo/
 ```
 
@@ -209,6 +209,10 @@ python -m otai ask --as-of 2026-09-11
 ```
 
 **모르면 「확인 불가」를 누르세요.** 빈칸을 기본값으로 채우지 않습니다 — 미상으로 남습니다.
+
+「자산 파일로 저장」 은 `out/assets/<id>.json` 에 씁니다. 실제 설비 정보이므로 git 이 무시하는 자리에 두고,
+커밋된 예시(`fixtures/assets`)와 섞지 않습니다. 웹앱에서 보려면
+`python -m otai web --db data/otai.db --seed out/assets --as-of 2026-09-11`, 다른 폴더에 두려면 `ask --out <폴더>`.
 
 <details>
 <summary><b>개별 명령</b> — 판정 카드 · 행동 큐 · 공격 경로 · 소스 비교 · 폐쇄망 번들</summary>

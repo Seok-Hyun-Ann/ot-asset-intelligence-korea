@@ -34,7 +34,8 @@ from .timeline import kev_at
 from .topology import load_topology
 
 STATE = {"advisories": [], "kev": None, "topo": None, "as_of": "2026-09-11",
-         "outdir": Path("fixtures/assets"), "policy": DEFAULT_POLICY}
+         # 저장 자리 — `ask --out` 의 기본값과 같다. 커밋된 예시 폴더가 아니라 git 이 무시하는 자리 (ADR-052 F24)
+         "outdir": Path("out/assets"), "policy": DEFAULT_POLICY}
 
 
 def blank_asset(asset_id="new-asset") -> Asset:
@@ -105,7 +106,11 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def save_asset(asset: Asset) -> str:
-    """입력한 자산을 픽스처 파일로 남긴다 — CLI·테스트로 그대로 흘러간다."""
+    """입력한 자산을 자산 파일로 남긴다 — 기본 자리는 out/assets 이고 git 이 무시한다 (ADR-052 F24).
+
+    사용자의 실제 장비다. 그전에는 커밋된 예시 폴더(fixtures/assets)에 써서 예시와 섞였고(같은 id 면 예시를
+    덮었다) 실수로 커밋될 수 있었다. 저장한 폴더를 `--seed` · `--assets` 로 주면 그대로 쓰인다.
+    """
     aid = asset.asset_id
     if not _SAFE_ID.match(aid):
         raise ValueError("자산 id 는 영문·숫자·.-_ 만, 64자 이내입니다")

@@ -1648,8 +1648,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="기준 시점 (기본값 없음 — 이 날짜까지 알려진 권고문·KEV 로 판정한다)")
     ak.add_argument("--port", type=int, default=8765)
     ak.add_argument("--topology", type=Path, default=None)
-    ak.add_argument("--out", type=Path, default=Path("fixtures/assets"),
-                    help="자산 파일 저장 위치")
+    # 사용자의 실제 장비다 — 커밋된 예시 폴더(web --seed · scripts/build_ui.py · demo.py 가 읽는다)에 섞지 않고
+    # git 이 무시하는 out/ 아래에 둔다 (ADR-052 F24). ask 서버(server.STATE)의 기본값도 같다.
+    ak.add_argument("--out", type=Path, default=Path("out/assets"),
+                    help="자산 파일 저장 위치 (기본: out/assets — git 이 무시하는 자리. "
+                         "web --seed out/assets 로 웹에 올린다)")
     ak.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않음")
     ak.add_argument("--data", type=Path, default=None,
                     help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")

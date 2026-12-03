@@ -4445,3 +4445,75 @@ def test_f23_control_an_engine_level_unreadable_row_is_still_named_by_the_sweep(
     c = web([FW49, FW48], prepare=_stored_unreadable_row)
     r = c.get("/api/actions")
     assert c.get("/api/assets").status_code == 200 and r.status_code == 503 and FW49 in r.json()["detail"], r.text[:200]
+
+
+# ── F24 · ask 가 저장한 장비가 커밋된 예시 폴더(fixtures/assets)에 섞인다 — 기본 자리를 git 이 무시하는 out/assets 로 (ADR-052)
+def _f24_ask(sandbox: Path, monkeypatch, *extra) -> str:
+    """`otai ask` 를 실제 명령으로 돌리고(소켓은 열지 않는다) 화면의 '자산 파일로 저장' 이 부르는 `save_asset` 으로 장비 하나를
+    `my-plc-01`(화면이 처음 제안하는 id)로 저장한다. 저장된 파일의 sandbox 기준 경로를 돌려준다."""
+    import dataclasses
+    from otai import server
+    from otai.model import load_asset
+
+    class NoSocket:
+        def __init__(self, *a, **k): pass
+        def serve_forever(self): pass
+        def server_close(self): pass
+
+    monkeypatch.setattr(server, "HTTPServer", NoSocket)
+    monkeypatch.setattr(server, "STATE", dict(server.STATE))       # 이 테스트가 띄운 서버의 자리가 다른 테스트에 남지 않게
+    r = run_cli("ask", "--advisory", A1, "--as-of", AS_OF, "--no-open", *extra)
+    assert r.rc == 0, (r.rc, r.err.strip().splitlines()[-1:])
+    device = dataclasses.replace(load_asset(sandbox / asset_path(FW48)), asset_id="my-plc-01")
+    return Path(server.save_asset(device)).resolve().relative_to(sandbox.resolve()).as_posix()
+
+
+def test_f24_ask_saves_a_device_outside_the_committed_examples_by_default(sandbox, tmp_path, monkeypatch):
+    """`ask` 의 '자산 파일로 저장' 은 기본으로 out/assets 에 쓴다 — 커밋된 예시 폴더(fixtures/assets)는 한 바이트도 바뀌지 않는다.
+    README 대로 그 폴더를 --seed 로 주면 그 장비가 들어간다. 고치기 전: fixtures/assets 에 썼다 — 예시와 섞여
+    `web --seed fixtures/assets` · scripts/build_ui.py · demo.py 가 함께 읽었고, 실수로 커밋하면 실제 설비 정보가 공개된다."""
+    from otai.repo import Repo
+    examples = {p.name: p.read_bytes() for p in (sandbox / "fixtures/assets").iterdir()}
+    where = _f24_ask(sandbox, monkeypatch)
+    assert where == "out/assets/my-plc-01.json", where
+    assert {p.name: p.read_bytes() for p in (sandbox / "fixtures/assets").iterdir()} == examples
+    r = Repo(str(tmp_path / "seed.db"))
+    try:
+        assert (r.import_dir(sandbox / "out/assets", AS_OF), [x["asset_id"] for x in r.list()]) == (1, ["my-plc-01"])
+    finally:
+        r.close()
+
+
+def test_f24_no_default_in_otai_points_into_the_examples():
+    """기본값은 두 군데에 있었다 — 명령의 --out 과 ask 서버의 STATE. 명령의 기본값은 out/assets 이고, otai/ 의 어느 곳도
+    fixtures/assets 로 시작하는 경로를 글자 상수로 적어 두지 않는다(소스 검사)."""
+    found = []
+    for path in sorted((REPO / "otai").glob("*.py")):
+        for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.replace("\\", "/").startswith("fixtures/assets"):
+                found.append((path.name, n.lineno))
+    assert (_parse("ask", "--as-of", AS_OF).out.as_posix(), found) == ("out/assets", [])
+
+
+def test_f24_the_default_folder_has_its_own_line_in_gitignore():
+    """기본 자리는 `.gitignore` 에 제 줄이 있고, 그 아래를 다시 들이는 줄(!)이 없다 — `out/` 규칙을 풀더라도 남는다.
+    git 을 부르지 않는다(사본이 git 저장소가 아니어도 돈다). git 이 실제로 무시하는지는 계획의 손 확인 단계(git check-ignore)가 본다."""
+    default = _parse("ask", "--as-of", AS_OF).out.as_posix().rstrip("/")
+    lines = [ln.strip() for ln in (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()]
+    reincluded = [ln for ln in lines if ln.startswith("!") and ln[1:].lstrip("/").startswith(default.split("/")[0])]
+    assert (default + "/" in lines, reincluded) == (True, []), default
+
+
+def test_f24_help_and_readme_say_where_ask_saves():
+    """`ask --help` 와 README 의 ask 절이 저장하는 자리(명령의 기본값)를 말한다 — 기본값이 다시 바뀌면 이 테스트가 먼저 안다."""
+    default = _parse("ask", "--as-of", AS_OF).out.as_posix()
+    help_text = run_cli("ask", "--help").out
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("### 장치 하나를 직접 넣어보기"):]
+    section = section[:section.index("<details>")]
+    assert (default in help_text, default in section, "git" in section) == (True, True, True), (default, section[-400:])
+
+
+def test_f24_control_ask_out_still_saves_where_it_is_told(sandbox, monkeypatch):
+    """대조군: --out 을 주면 그 폴더에 쓴다 — 고치기 전에도 그랬다."""
+    assert _f24_ask(sandbox, monkeypatch, "--out", "mine/devices") == "mine/devices/my-plc-01.json"

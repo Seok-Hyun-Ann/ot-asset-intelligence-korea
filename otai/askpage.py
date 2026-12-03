@@ -211,7 +211,7 @@ async function save(){
   const d=await r.json();
   $('#saved').innerHTML=d.error?`<span style="color:var(--stamp)">${esc(d.error)}</span>`
     :`저장했습니다 — <span style="font-family:var(--mono)">${esc(d.path)}</span><br>
-      이제 <span style="font-family:var(--mono)">otai queue</span> 와 테스트에서 그대로 쓰입니다.`;
+      이 폴더를 <span style="font-family:var(--mono)">otai web --seed</span> · <span style="font-family:var(--mono)">otai queue --assets</span> 에 주면 그대로 쓰입니다.`;
 }
 
 judge();
