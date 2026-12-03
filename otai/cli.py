@@ -1334,8 +1334,13 @@ def _cmd_web(args) -> int:
     if args.seed:
         from .repo import Repo
         r = Repo(args.db)
-        n = sum(r.import_dir(d, args.as_of) for d in args.seed)
-        r.close()
+        # 준 폴더 전부를 먼저 읽는다 — 없는 폴더 · 읽지 못하는 파일 · 겹치는 asset_id 가 하나라도 있으면
+        # 아무것도 넣지 않고 한 줄로 멈춘다 (ADR-052 F17 · F17b). 폴더를 하나씩 넣으면 뒤 폴더가 멈춰도
+        # 앞 폴더는 들어가 있다.
+        try:
+            n = r.import_dirs(args.seed, args.as_of)
+        finally:
+            r.close()
         sys.stdout.write("자산 %d건을 %s 에서 불러왔습니다\n"
                          % (n, ", ".join(str(d) for d in args.seed)))
         sys.stdout.flush()
@@ -1667,7 +1672,8 @@ def build_parser() -> argparse.ArgumentParser:
                    default=Path("fixtures/topology/purdue-62443-reference.json"))
     w.add_argument("--kev", type=Path, default=None)
     w.add_argument("--seed", type=Path, nargs="+", default=None,
-                   help="이 디렉터리들의 자산 JSON 을 처음에 불러온다")
+                   help="이 디렉터리들의 자산 JSON 을 처음에 불러온다. 없는 폴더 · 읽지 못하는 파일 · "
+                        "같은 asset_id 를 가진 파일이 있으면 아무것도 넣지 않고 멈춘다")
     w.add_argument("--no-open", action="store_true")
     w.add_argument("--data", type=Path, default=None,
                    help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다 — 띄워 둔 채 "

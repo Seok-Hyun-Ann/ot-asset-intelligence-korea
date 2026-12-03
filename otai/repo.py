@@ -156,48 +156,90 @@ class Repo:
         return (cur.rowcount or 0) > 0
 
     def import_dir(self, directory, as_of: str) -> int:
-        """폴더의 `*.json` 을 전부 자산으로 넣는다. **하나라도 읽지 못하면 아무것도 넣지 않고 멈춘다.**
+        """폴더 하나의 `*.json` 을 전부 자산으로 넣는다 — `import_dirs([directory], as_of)` 와 같다."""
+        return self.import_dirs([directory], as_of)
+
+    def import_dirs(self, directories, as_of: str) -> int:
+        """폴더들의 `*.json` 을 전부 자산으로 넣는다 (`web --seed 폴더…`). **문제가 하나라도 있으면 아무것도 넣지 않고 멈춘다.**
 
         그전에는 깨진 파일 · 객체가 아닌 JSON · 넣지 못한 자산을 말없이 건너뛰었고 건너뛴 수도
         남기지 않았다 — 그 장비는 행동 큐에서 조용히 사라진다 (ADR-052 F17). 자산 폴더에 자산이
         아닌 `*.json` 이 놓일 까닭은 없다(이 도구가 쓰는 폴더는 전부 자산 파일뿐이다 — 실측).
 
-        먼저 전부 읽어 보고(파싱 · 자산 본문인가 · method · 엔진이 읽는가), 읽지 못한 파일을
-        **전부** 이유와 함께 한 줄로 말한다. 그 뒤에 넣는다.
+        먼저 **준 폴더 전부를** 읽어 보고(파싱 · 자산 본문인가 · method · 엔진이 읽는가) 문제를 **전부**
+        한 줄로 말한다. 그 뒤에 넣는다. 멈추는 문제는 셋이다 (뒤의 둘은 ADR-052 F17b):
+
+        - 읽지 못하는 파일 (F17)
+        - **없는 폴더** — 그전에는 '자산 0건' 으로 지나가 빈 저장소로 서버가 떴다. 빈 행동 큐는 '할 일 없음' 으로 읽힌다
+        - **같은 `asset_id` 를 가진 파일이 둘 이상** (한 폴더 안이든 폴더 사이든) — 그전에는 뒤 파일이 앞 파일을 말없이
+          덮었다. 어느 쪽이 맞는지 도구는 모른다
+
+        같은 폴더를 두 번 주면 한 번만 읽는다(같은 파일이다 — 겹침이 아니다). 이미 저장소에 있는 id 를 다시
+        넣는 것도 겹침이 아니다 — 고쳐 넣기다. 넣는 일 전체가 한 묶음이라 저장 단계에서 실패해도 반만 든
+        저장소가 남지 않는다.
         """
-        directory = Path(directory)
-        bodies, problems = [], []
-        for p in sorted(directory.glob("*.json")):
-            try:
-                body = bounded_json_load(p)
-                if not isinstance(body, dict):
-                    raise ValueError("JSON 객체가 아닙니다 (%s)" % type(body).__name__)
-                if not isinstance(body.get("asset_id"), str) or not body["asset_id"]:
-                    raise ValueError("asset_id 가 없습니다")
-                if not isinstance(body.get("location") or {}, dict):
-                    raise ValueError("location 이 객체가 아닙니다")
-                try:
-                    asset_from_dict(body)         # 모르는 method(F12) 도 여기서 걸린다
-                    self._row(body, body["asset_id"], "", "")     # 목록 화면이 읽는 모양
-                except ValueError:
-                    raise
-                except Exception as exc:          # 저장은 되지만 읽을 때마다 전수 계산을 세우는 본문
-                    raise ValueError("자산 %s 의 본문을 읽지 못합니다 (%s)" % (body["asset_id"], _why(exc)))
-            except Exception as exc:
-                problems.append("%s: %s" % (p.name, _why(exc)))
+        folders, seen = [], set()
+        for d in directories:
+            d = Path(d)
+            key = str(d.resolve())
+            if key not in seen:
+                seen.add(key)
+                folders.append(d)
+        bodies, sentences = [], []
+        for directory in folders:
+            if not directory.exists():
+                sentences.append("자산 폴더 %s 이(가) 없습니다 — 경로를 확인해 주세요" % directory)
                 continue
-            bodies.append((p, body))
-        if problems:
-            shown = problems[:10]
-            more = " · 외 %d개" % (len(problems) - len(shown)) if len(problems) > len(shown) else ""
-            raise SeedError("자산 폴더 %s 에 읽지 못하는 파일이 %d개 있어 아무것도 넣지 않았습니다 — %s%s"
-                            % (directory, len(problems), " · ".join(shown), more))
-        for n, (p, body) in enumerate(bodies):
-            try:
-                self.put(body, as_of)
-            except Exception as exc:
-                raise SeedError("자산 폴더 %s 의 %s 을(를) 저장소에 넣지 못했습니다 (앞의 %d개는 들어갔습니다) — %s"
-                                % (directory, p.name, n, _why(exc))) from exc
+            if not directory.is_dir():
+                sentences.append("자산 폴더 %s 은(는) 폴더가 아닙니다 — 자산 JSON 이 든 폴더를 주세요" % directory)
+                continue
+            problems = []
+            for p in sorted(directory.glob("*.json")):
+                try:
+                    body = bounded_json_load(p)
+                    if not isinstance(body, dict):
+                        raise ValueError("JSON 객체가 아닙니다 (%s)" % type(body).__name__)
+                    if not isinstance(body.get("asset_id"), str) or not body["asset_id"]:
+                        raise ValueError("asset_id 가 없습니다")
+                    if not isinstance(body.get("location") or {}, dict):
+                        raise ValueError("location 이 객체가 아닙니다")
+                    try:
+                        asset_from_dict(body)         # 모르는 method(F12) 도 여기서 걸린다
+                        self._row(body, body["asset_id"], "", "")     # 목록 화면이 읽는 모양
+                    except ValueError:
+                        raise
+                    except Exception as exc:          # 저장은 되지만 읽을 때마다 전수 계산을 세우는 본문
+                        raise ValueError("자산 %s 의 본문을 읽지 못합니다 (%s)" % (body["asset_id"], _why(exc)))
+                except Exception as exc:
+                    problems.append("%s: %s" % (p.name, _why(exc)))
+                    continue
+                bodies.append((directory, p, body))
+            if problems:
+                shown = problems[:10]
+                more = " · 외 %d개" % (len(problems) - len(shown)) if len(problems) > len(shown) else ""
+                sentences.append("자산 폴더 %s 에 읽지 못하는 파일이 %d개 있습니다 — %s%s"
+                                 % (directory, len(problems), " · ".join(shown), more))
+        by_id: Dict[str, List[Path]] = {}
+        for directory, p, body in bodies:
+            by_id.setdefault(body["asset_id"], []).append(directory / p.name)
+        dups = ["%s: %s" % (aid, " · ".join(str(f) for f in files))
+                for aid, files in sorted(by_id.items()) if len(files) > 1]
+        if dups:
+            shown = dups[:10]
+            more = " / 외 %d개" % (len(dups) - len(shown)) if len(dups) > len(shown) else ""
+            sentences.append("같은 asset_id 를 가진 파일이 둘 이상입니다(어느 것이 맞는지 알 수 없습니다) — %s%s"
+                             % (" / ".join(shown), more))
+        if sentences:
+            raise SeedError("%s — 아무것도 넣지 않았습니다" % " // ".join(sentences))
+        at = None
+        try:
+            with self.conn.atomic():                  # 전부 들어가거나 하나도 들어가지 않는다
+                for directory, p, body in bodies:
+                    at = directory / p.name
+                    self.put(body, as_of)
+        except Exception as exc:
+            raise SeedError("%s 을(를) 저장소에 넣지 못했습니다 (%s) — 아무것도 넣지 않았습니다"
+                            % (at, _why(exc))) from exc
         return len(bodies)
 
     # ---- 읽기 -------------------------------------------------------------

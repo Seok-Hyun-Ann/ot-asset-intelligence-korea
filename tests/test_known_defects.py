@@ -4068,3 +4068,144 @@ def test_f15c_control_no_other_module_commits_or_writes_outside_a_bundle():
                 if n.func.attr == "commit" or (n.func.attr == "execute" and id(n) not in bundled):
                     odd.append((path.name, n.lineno, n.func.attr))
     assert odd == [], odd
+
+
+# ── F17b · --seed 가 같은 asset_id 를 말없이 덮어쓰고 · 없는 폴더를 '자산 0건' 으로 지나간다 (ADR-052)
+def _f17b_folder(tmp_path: Path, name: str, **files) -> Path:
+    """files = {파일 이름(확장자 없이): (asset_id, asset_type)} 인 자산 폴더."""
+    d = tmp_path / name
+    d.mkdir()
+    for stem, (asset_id, asset_type) in files.items():
+        body = support.load_body(asset_path(FW48))
+        body["asset_id"], body["asset_type"] = asset_id, asset_type
+        (d / f"{stem}.json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return d
+
+
+def _f17b_web_seed(sandbox: Path, tmp_path: Path, monkeypatch, *seeds):
+    """`otai web --seed <폴더…>` 를 실제 명령으로 돌린다 (서버는 띄우지 않는다).
+    (종료 코드 또는 종료 문장, 표준 출력, 서버를 띄우려 한 횟수, 그 뒤 저장소에 든 자산 {id: asset_type})."""
+    pytest.importorskip("fastapi")
+    uvicorn = pytest.importorskip("uvicorn")
+    from otai import api
+    from otai.repo import Repo
+    monkeypatch.setattr(api, "find_bundle", lambda *a, **k: None)
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: started.append(1))
+    try:
+        r = run_cli("web", "--advisory", A1, "--db", tmp_path / "w.db", "--topology", TOPOLOGY, "--kev", KEV,
+                    "--seed", *seeds, "--as-of", AS_OF, "--no-open")
+    except ValueError as exc:
+        raise AssertionError(f"입력 오류가 명령 밖으로 예외로 나왔습니다: {exc}") from exc
+    finally:
+        for t in _sweep_threads():
+            t.join(20)
+        for key in ("repo", "store"):
+            if api.CTX.get(key) is not None:
+                api.CTX[key].close()
+                api.CTX[key] = None
+    repo = Repo(str(tmp_path / "w.db"))
+    try:
+        stored = {x["asset_id"]: x["asset_type"] for x in repo.list()}
+    finally:
+        repo.close()
+    return r.rc, r.out, len(started), stored
+
+
+def _f17b_stopped(result, *words) -> None:
+    """한 줄로 멈췄다: 종료 문장 한 줄에 words 가 전부 있고 · 서버를 띄우지 않았고 · 표준 출력이 비었고 · 저장소가 비었다."""
+    rc, out, started, stored = result
+    assert isinstance(rc, str) and chr(10) not in rc and [w for w in words if w not in rc] == [], rc
+    assert (out, started, stored) == ("", 0, {}), (out, started, stored)
+
+
+def test_f17b_two_files_with_the_same_asset_id_in_one_folder_stop_the_seed(sandbox, tmp_path, monkeypatch):
+    """한 폴더의 두 파일이 같은 asset_id 다. 고치기 전: 뒤 파일이 앞 파일을 말없이 덮고 '자산 3건' 이라고 했다 — 저장된 것은 2대다."""
+    d = _f17b_folder(tmp_path, "seed", a=("t-dup", "plc"), b=("t-dup", "hmi"), c=("t-ok", "plc"))
+    _f17b_stopped(_f17b_web_seed(sandbox, tmp_path, monkeypatch, d), "t-dup", "a.json", "b.json", "아무것도 넣지 않았습니다")
+
+
+def test_f17b_the_same_asset_id_in_two_folders_stops_the_seed(sandbox, tmp_path, monkeypatch):
+    """`--seed 폴더1 폴더2` 의 두 폴더에 같은 asset_id 가 있다 — 어느 폴더의 어느 파일인지 말하고 멈춘다."""
+    d1 = _f17b_folder(tmp_path, "line1", a=("t-dup", "plc"), c=("t-ok", "plc"))
+    d2 = _f17b_folder(tmp_path, "line2", b=("t-dup", "hmi"))
+    _f17b_stopped(_f17b_web_seed(sandbox, tmp_path, monkeypatch, d1, d2),
+                  "t-dup", str(Path("line1") / "a.json"), str(Path("line2") / "b.json"))
+
+
+@pytest.mark.parametrize("what", ["missing", "a-file"])
+def test_f17b_a_seed_folder_that_does_not_exist_stops_the_seed(sandbox, tmp_path, monkeypatch, what):
+    """경로를 잘못 쳤다. 고치기 전: '자산 0건을 … 에서 불러왔습니다' 라고 하고 빈 저장소로 서버가 떴다 — 빈 행동 큐는 '할 일 없음' 으로 읽힌다."""
+    good = _f17b_folder(tmp_path, "good", c=("t-ok", "plc"))
+    wrong = tmp_path / "no-such-folder" if what == "missing" else good / "c.json"
+    _f17b_stopped(_f17b_web_seed(sandbox, tmp_path, monkeypatch, good, wrong), wrong.name,
+                  "없습니다" if what == "missing" else "폴더가 아닙니다")
+
+
+def test_f17b_a_bad_file_in_the_second_folder_keeps_the_first_folder_out_too(sandbox, tmp_path, monkeypatch):
+    """'아무것도 넣지 않는다' 는 한 번의 --seed 전체다. 고치기 전: 폴더를 하나씩 넣어 뒤 폴더가 멈춰도 앞 폴더는 들어가 있었다 (F17 의 한계)."""
+    d1 = _f17b_folder(tmp_path, "line1", c=("t-ok", "plc"))
+    d2 = _f17b_folder(tmp_path, "line2", d=("t-ok2", "plc"))
+    (d2 / "broken.json").write_text("{", encoding="utf-8")
+    _f17b_stopped(_f17b_web_seed(sandbox, tmp_path, monkeypatch, d1, d2), "broken.json", "읽지 못하는 파일이 1개")
+
+
+def test_f17b_every_problem_is_named_at_once(sandbox, tmp_path, monkeypatch):
+    """없는 폴더 · 읽지 못하는 파일 · 겹치는 id 를 한 번에 전부 말한다 — 하나 고치고 다시 돌리기를 시키지 않는다 (F17 과 같다)."""
+    d1 = _f17b_folder(tmp_path, "line1", a=("t-dup", "plc"), b=("t-dup", "hmi"))
+    (d1 / "broken.json").write_text("{", encoding="utf-8")
+    _f17b_stopped(_f17b_web_seed(sandbox, tmp_path, monkeypatch, d1, tmp_path / "no-such-folder"),
+                  "no-such-folder", "broken.json", "t-dup", "a.json", "b.json")
+
+
+def test_f17b_the_same_folder_given_twice_is_read_once(sandbox, tmp_path, monkeypatch):
+    """`--seed a a` 는 같은 파일을 두 번 가리킬 뿐이다 — 겹치는 id 가 아니고, 불러온 수도 두 배가 아니다."""
+    d = _f17b_folder(tmp_path, "seed", a=("t-a", "plc"), b=("t-b", "hmi"))
+    rc, out, started, stored = _f17b_web_seed(sandbox, tmp_path, monkeypatch, d, d)
+    assert (rc, started, stored) == (0, 1, {"t-a": "plc", "t-b": "hmi"}) and "자산 2건" in out, (rc, out)
+
+
+def test_f17b_a_store_failure_in_the_middle_leaves_nothing_behind(tmp_path, monkeypatch):
+    """저장 단계에서 DB 가 실패해도 반만 든 저장소가 남지 않는다 — 넣기 전체가 한 묶음이다. 고치기 전: 앞의 파일들은 들어가 있었다."""
+    from otai.repo import Repo
+    d = _f17b_folder(tmp_path, "seed", a=("t-a", "plc"), b=("t-b", "hmi"), c=("t-c", "plc"))
+    r = Repo(str(tmp_path / "r.db"))
+    real, calls = r.put, []
+
+    def put(body, as_of):
+        calls.append(body["asset_id"])
+        if len(calls) == 2:
+            raise RuntimeError("심은 저장 실패")
+        return real(body, as_of)
+
+    monkeypatch.setattr(r, "put", put)
+    try:
+        msg = _rejection(r.import_dir, d, AS_OF)
+        assert "b.json" in msg and "심은 저장 실패" in msg and "아무것도 넣지 않았습니다" in msg and chr(10) not in msg, msg
+        assert (r.count(), r.changes) == (0, 0)
+    finally:
+        r.close()
+
+
+def test_f17b_control_two_folders_with_different_ids_load_everything(sandbox, tmp_path, monkeypatch):
+    """대조군: 겹치지 않는 두 폴더는 전부 들어가고 몇 건인지 말한다."""
+    d1 = _f17b_folder(tmp_path, "line1", a=("t-a", "plc"))
+    d2 = _f17b_folder(tmp_path, "line2", b=("t-b", "hmi"), c=("t-c", "plc"))
+    rc, out, started, stored = _f17b_web_seed(sandbox, tmp_path, monkeypatch, d1, d2)
+    assert (rc, started, sorted(stored)) == (0, 1, ["t-a", "t-b", "t-c"]) and "자산 3건" in out, (rc, out)
+
+
+def test_f17b_control_seeding_again_updates_what_is_already_stored(sandbox, tmp_path, monkeypatch):
+    """대조군: 이미 저장소에 있는 id 를 다시 넣는 것은 겹침이 아니다 — README 의 `web --seed` 를 다시 돌리는 평소의 길이다."""
+    d = _f17b_folder(tmp_path, "seed", a=("t-a", "plc"))
+    first = _f17b_web_seed(sandbox, tmp_path, monkeypatch, d)
+    (d / "a.json").write_text((d / "a.json").read_text(encoding="utf-8").replace('"plc"', '"hmi"'), encoding="utf-8")
+    again = _f17b_web_seed(sandbox, tmp_path, monkeypatch, d)
+    assert (first[0], first[3], again[0], again[3]) == (0, {"t-a": "plc"}, 0, {"t-a": "hmi"})
+
+
+def test_f17b_control_an_empty_folder_still_loads_nothing_and_says_so(sandbox, tmp_path, monkeypatch):
+    """대조군: 있는 폴더가 비어 있으면 예전처럼 '자산 0건' 이라고 말하고 뜬다 — 이번에 바꾸지 않았다 (조각의 '새로 찾은 것')."""
+    (tmp_path / "empty-seed").mkdir()
+    rc, out, started, stored = _f17b_web_seed(sandbox, tmp_path, monkeypatch, tmp_path / "empty-seed")
+    assert (rc, started, stored) == (0, 1, {}) and "자산 0건" in out, (rc, out)
