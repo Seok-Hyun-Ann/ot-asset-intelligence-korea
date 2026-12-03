@@ -43,6 +43,16 @@ MAX_XML_ELEMENTS = 2_000_000
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
+class InputError(ValueError):
+    """**입력이 틀렸다** — 프로그램의 결함이 아니다 (ADR-052 O9).
+
+    사람이 준 파일 · 값을 읽다가 '이 값은 받을 수 없다' 고 멈출 때 쓴다. 명령줄은 이 갈래(와
+    `UnsafeInput`)만 한 줄로 바꿔 말한다. 그냥 `ValueError` 는 잡지 않는다 — 엔진 안의 결함이
+    한 줄짜리 '입력 오류' 로 둔갑하면 안 된다. `ValueError` 의 아래 갈래라서, 전부터 있던
+    `except ValueError` 와 `pytest.raises(ValueError)` 는 그대로 돈다.
+    """
+
+
 class UnsafeInput(Exception):
     """거부 사유를 반드시 들고 다닌다 — 감사 로그가 이 문자열을 기록한다."""
 
@@ -199,7 +209,7 @@ def json_bool(obj: dict, key: str, where: str, source: str) -> bool:
     value = obj[key]
     if value is True or value is False:
         return value
-    raise ValueError(
+    raise InputError(
         "%s 의 %s 는 true 또는 false 여야 합니다 (받은 것: %r) — 따옴표 없이 적거나 "
         "키를 지워 주세요 (%s)" % (where, key, value, source))
 

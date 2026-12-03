@@ -10,7 +10,7 @@ as_of 규칙 (설계 원칙 P7): 특정 과거 시점으로 조회하면 그 시
 from __future__ import annotations
 
 import json
-from .safeio import bounded_json_load
+from .safeio import InputError, bounded_json_load
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -45,7 +45,7 @@ CLAIMED_METHODS = ("project_file", "project")
 KNOWN_METHODS = OBSERVED_METHODS + CLAIMED_METHODS
 
 
-class UnknownMethod(ValueError):
+class UnknownMethod(InputError):
     """자산 본문에 모르는 `method` 가 있다. `ValueError` 다 — 웹이 이것만 골라 이유를 전하려고 이름을 붙였다."""
 
 

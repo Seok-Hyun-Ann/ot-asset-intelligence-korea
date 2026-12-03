@@ -2489,15 +2489,16 @@ def _web_seed(sandbox: Path, tmp_path: Path, monkeypatch, seed: Path):
 
 
 def test_f17_web_seed_stops_before_the_server_starts(sandbox, tmp_path, monkeypatch):
-    """`web --seed` 가 읽지 못한 파일을 만나면 서버를 띄우지 않는다. 지금 모양은 F12 의 모르는 method 와 같다 —
-    명령 밖으로 나가는 ValueError 한 줄이다(명령줄의 오류 모양을 맞추는 것은 O9)."""
-    started = []
+    """`web --seed` 가 읽지 못한 파일을 만나면 서버를 띄우지 않고 **이유 한 줄로 멈춘다** (종료 문장 = 그 한 줄).
 
-    def run():
-        started.extend(_web_seed(sandbox, tmp_path, monkeypatch, _seed_dir(tmp_path, "broken.json"))[1])
-
-    msg = _rejection(run)
-    assert "broken.json" in msg and "\n" not in msg and started == [], (msg, started)
+    F17 때는 같은 문장이 명령 밖으로 나가는 ValueError 였다 — 명령줄의 오류 모양은 O9 가 맞췄다.
+    """
+    try:
+        r, started = _web_seed(sandbox, tmp_path, monkeypatch, _seed_dir(tmp_path, "broken.json"))
+    except ValueError as exc:
+        raise AssertionError(f"입력 오류가 명령 밖으로 예외로 나왔습니다: {exc}") from exc
+    assert isinstance(r.rc, str) and "broken.json" in r.rc and chr(10) not in r.rc and started == [], (r.rc, started)
+    assert r.out == ""
 
 
 def test_f17_control_web_seed_says_how_many_it_loaded(sandbox, tmp_path, monkeypatch):
@@ -3277,3 +3278,109 @@ def test_f19_control_the_hash_is_still_the_inputs_only():
     if (FW48, item.advisory_id) not in want:
         pytest.fail("전제 깨짐: 골든에 fw48 항목이 없습니다")
     assert item.priority_input_hash == want[(FW48, item.advisory_id)]
+
+
+# ── O9 · 명령줄이 입력 오류를 파이썬 추적 출력으로 낸다 — 문장은 맞지만 끝에 묻힌다
+def _o9_process(sandbox: Path, *argv):
+    """실제 프로세스로 `python -m otai …` 를 돌린다 — 종료 코드와 표준 오류에 찍히는 것을 그대로 본다."""
+    import os
+    import subprocess
+    import sys
+    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
+    p = subprocess.run([sys.executable, "-X", "utf8", "-m", "otai", *[str(a) for a in argv]],
+                       cwd=sandbox, env=env, capture_output=True, timeout=120)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+
+
+def _o9_site_with_string_boolean(sandbox: Path):
+    doc = support.load_body(support.SITE)
+    doc["site"]["conduits_complete"] = "false"
+    (sandbox / "o9-site.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return ["topology", "--assets", "fixtures/assets", "--site", "o9-site.json", "--as-of", AS_OF, "--out", "out/o9.json"]
+
+
+def _o9_asset_with_unknown_method(sandbox: Path):
+    doc = support.load_body(asset_path(FW48))
+    doc["components"][0]["method"] = "pcap"
+    (sandbox / "o9-asset.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return ["decide", "--asset", "o9-asset.json", "--advisory", A1, "--as-of", AS_OF, "--data", "empty"]
+
+
+def _o9_seed_folder_with_a_broken_file(sandbox: Path):
+    (sandbox / "o9-seed").mkdir()
+    (sandbox / "o9-seed" / "broken.json").write_text("{not json", encoding="utf-8")
+    return ["web", "--seed", "o9-seed", "--db", "o9.db", "--advisory", A1, "--as-of", AS_OF]
+
+
+def _o9_json_nested_too_deep(sandbox: Path):
+    (sandbox / "o9-deep.json").write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+    return ["decide", "--asset", "o9-deep.json", "--advisory", A1, "--as-of", AS_OF, "--data", "empty"]
+
+
+def _o9_approved_policy_below_the_safety_floor(sandbox: Path):
+    _stuck_policy_dir(sandbox)
+    return ["decide", "--asset", asset_path(FW48), "--advisory", A1, "--as-of", AS_OF, "--data", "pol"]
+
+
+O9_FAMILIES = {
+    # 입력 오류의 갈래 → (입력을 만들고 명령을 돌려주는 함수, 한 줄에 있어야 하는 말)
+    "F1-string-boolean": (_o9_site_with_string_boolean, "true 또는 false 여야 합니다"),
+    "F12-unknown-method": (_o9_asset_with_unknown_method, "method 값 'pcap' 을(를) 모릅니다"),
+    "F17-seed-stop": (_o9_seed_folder_with_a_broken_file, "읽지 못하는 파일이 1개"),
+    "safeio-unsafe-input": (_o9_json_nested_too_deep, "JSON 중첩 깊이"),
+}
+
+
+def _o9_one_line(sandbox, make):
+    rc, out, err = _o9_process(sandbox, *make(sandbox))
+    return rc, out, [ln for ln in err.splitlines() if ln.strip()]
+
+
+@pytest.mark.parametrize("family", sorted(O9_FAMILIES))
+def test_o9_an_input_error_is_one_line_and_exit_code_1(sandbox, family):
+    """입력 오류는 표준 오류에 **한 줄** · 종료 코드 1 · 표준 출력은 비어 있다 — 추적 출력이 아니다."""
+    make, want = O9_FAMILIES[family]
+    rc, out, lines = _o9_one_line(sandbox, make)
+    assert rc == 1 and out == "" and len(lines) == 1 and want in lines[0], (rc, lines[-3:])
+    assert "Traceback" not in lines[0] and "Error:" not in lines[0].split(" ")[0]
+
+
+def test_o9_control_a_policy_below_the_safety_floor_is_already_that_shape(sandbox):
+    """대조군: 안전 하한을 어기는 승인된 정책(F3 · F14 의 `SystemExit("<이유>")`)은 원래 한 줄 · 종료 코드 1 이다 — 맞출 모양이 이것이다."""
+    rc, out, lines = _o9_one_line(sandbox, _o9_approved_policy_below_the_safety_floor)
+    assert rc == 1 and out == "" and len(lines) == 1 and "승인된 정책" in lines[0], (rc, lines[-3:])
+
+
+def test_o9_control_a_flag_the_policy_refuses_is_a_usage_error_with_exit_code_2(sandbox):
+    """대조군: 플래그 값이 틀린 것(F14 의 --freshness-days)은 사용법 오류다 — argparse 와 같은 한 줄 · 종료 코드 2."""
+    rc, out, err = _o9_process(sandbox, "decide", "--asset", asset_path(FW48), "--advisory", A1, "--as-of", AS_OF,
+                               "--data", "empty", "--freshness-days", "9999")
+    lines = [ln for ln in err.splitlines() if ln.strip()]
+    assert rc == 2 and len(lines) == 1 and lines[0].startswith("otai decide: error: "), (rc, lines[-3:])
+
+
+def test_o9_control_a_bug_inside_the_engine_still_shows_its_traceback(sandbox, monkeypatch):
+    """대조군: 입력 오류가 아닌 ValueError(엔진 안에 심은 결함)는 삼키지 않는다 — 그대로 올라와 추적 출력이 된다."""
+    from otai import cli
+
+    def planted(*a, **k):
+        raise ValueError("심은 결함")
+
+    monkeypatch.setattr(cli, "decide_applicability", planted)
+    with pytest.raises(ValueError, match="심은 결함"):
+        run_cli("decide", "--asset", asset_path(FW48), "--advisory", A1, "--as-of", AS_OF, "--data", "empty")
+
+
+def test_o9_input_errors_are_one_class_and_still_value_errors():
+    """입력 오류는 한 갈래(`safeio.InputError`)이고 여전히 ValueError 다 — 기존의 `except ValueError` · 테스트가 그대로 돈다."""
+    from otai import model, repo, safeio
+    base = getattr(safeio, "InputError", None)
+    assert base is not None and issubclass(base, ValueError)
+    assert issubclass(model.UnknownMethod, base) and issubclass(repo.SeedError, base)
+    assert not issubclass(safeio.UnsafeInput, ValueError)      # 위험 입력 거부는 따로다 — `except ValueError` 에 삼켜지지 않는다
+
+
+def test_o9_help_documents_the_exit_codes():
+    """`otai --help` 가 종료 코드 셋(0 · 1 · 2)의 뜻을 적는다."""
+    r = run_cli("--help")
+    assert r.rc == 0 and "종료 코드: 0 성공 · 1 입력" in r.out and "2 명령줄 사용법 오류" in r.out, r.out[-300:]

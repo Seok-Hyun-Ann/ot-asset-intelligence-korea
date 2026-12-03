@@ -21,7 +21,7 @@ from .attack import find_bundle, load_attack
 from .bundle import (apply_bundle, export_bundle, generate_keypair,
                      read_current, rollback, verify_bundle)
 from .csvimport import apply_report, build_report
-from .safeio import UnsafeInput, bounded_json_load
+from .safeio import InputError, UnsafeInput, bounded_json_load
 from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve, effective_freshness,
                      load_policy, preview as policy_preview,
                      rollback as policy_rollback, save_policy)
@@ -1355,7 +1355,11 @@ def _cmd_web(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="otai", description="OT 자산 적용성 판정 커널")
+    p = argparse.ArgumentParser(
+        prog="otai", description="OT 자산 적용성 판정 커널",
+        # 종료 코드는 여기 한 곳에 적는다 — main() 이 지킨다 (ADR-052 O9)
+        epilog="종료 코드: 0 성공 · 1 입력(파일 · 값 · 승인된 정책)을 받을 수 없어 멈춤 — 표준 오류에 "
+               "이유 한 줄 · 2 명령줄 사용법 오류")
     sub = p.add_subparsers(dest="command", required=True)
 
     d = sub.add_parser("decide", help="자산 1건 + 권고 1건 → 적용성 판정 카드")
@@ -1660,4 +1664,14 @@ def main(argv=None) -> int:
     if hasattr(sys.stdout, "buffer"):
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (InputError, UnsafeInput) as exc:
+        # **입력 오류는 추적 출력이 아니라 한 줄이다** (ADR-052 O9). 모양은 이 파일의 다른
+        # `SystemExit("<이유>")` 들과 같다: 표준 오류에 한 줄 · 종료 코드 1.
+        #   0  성공
+        #   1  입력(파일 · 값 · 승인된 정책)을 받을 수 없어 멈춤 — 이유 한 줄
+        #   2  명령줄 사용법이 틀림 (argparse 의 `otai <명령>: error: …` 한 줄)
+        # 잡는 것은 입력 오류 두 갈래뿐이다. 그 밖의 예외(그냥 ValueError 포함)는 프로그램의
+        # 결함이므로 잡지 않는다 — 추적 출력이 그대로 나와야 고칠 수 있다.
+        raise SystemExit(" ".join(str(exc).split())) from None

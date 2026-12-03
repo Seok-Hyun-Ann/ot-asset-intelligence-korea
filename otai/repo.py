@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .safeio import bounded_json_load
+from .safeio import InputError, bounded_json_load
 from .db import Conn, translate_ddl
 from .model import Asset, asset_from_dict, check_component_methods
 
@@ -62,7 +62,7 @@ LEVELS = [
 ]
 
 
-class SeedError(ValueError):
+class SeedError(InputError):
     """자산 폴더(`web --seed`)에 읽지 못하는 파일이 있다. `ValueError` 다 — 한 줄로 파일과 이유를 말한다."""
 
 
