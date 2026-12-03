@@ -2992,3 +2992,31 @@ def test_f18_control_reference_path_counts_are_pinned():
     count = lambda t, h: len(find_paths(topo, t, as_of=AS_OF, max_hops=h))        # noqa: E731
     assert {t: (count(t, 5), count(t, 8)) for t in ("cell-press", "plc-fw48", "plc-r08pcpu", "hmi-l2-003")} == {
         "cell-press": (2, 10), "plc-fw48": (6, 6), "plc-r08pcpu": (4, 4), "hmi-l2-003": (4, 4)}
+
+
+# ── F20 · 외부 진입점이 추론 엣지로만 닿는데 H03 이 '진입점이 모두 내부'(아니오)라고 한다
+def _f20_topology(tmp_path, outside_level, status):
+    """내부 진입점 ENG(L3)는 확인 경로 1홉(제어 쓰기 근거 없음), 다른 진입점 OUT 은 2홉 — 첫 엣지의 상태를 바꿔 본다."""
+    return _f18_load(tmp_path, [("ENG", "T", {"grants": ["network"]}), ("OUT", "A", {"status": status}), ("A", "T")],
+                     entries=("ENG", "OUT"), levels={"ENG": 3.0, "OUT": outside_level})
+
+
+@pytest.mark.parametrize("status", ["inferred", "unknown"])
+@pytest.mark.parametrize("level", [5.0, 4.0, None], ids=["L5", "L4", "level-unknown"])
+def test_f20_h03_is_pending_when_an_outside_entry_reaches_over_unconfirmed_edges(tmp_path, level, status):
+    """외부(또는 레벨 미상) 진입점이 상한 안에서 추론·미상 엣지로 닿으면 H03 은 '아니오' 가 아니라 보류다 (ADR-014)."""
+    item = _f18_item(_f20_topology(tmp_path, level, status))
+    assert _f18_rules(item) == ([], ["H02", "H03"])
+    h03 = [p for p in item.pending_escalations if p.rule_id == "H03"][0]
+    assert h03.missing == ["외부 상위 Zone 도달"] and h03.floor_if_confirmed in ("P0", "P1")
+
+
+def test_f20_control_h03_fires_when_the_outside_route_is_observed(tmp_path):
+    """대조군: 같은 길이 전부 관측 엣지면 H03 은 발화한다."""
+    assert "H03" in _f18_rules(_f18_item(_f20_topology(tmp_path, 5.0, "observed")))[0]
+
+
+@pytest.mark.parametrize("status", ["inferred", "unknown"])
+def test_f20_control_an_unconfirmed_route_from_an_internal_entry_does_not_hold_h03(tmp_path, status):
+    """대조군: 추론 엣지로 닿는 진입점이 **내부**(L3)면 H03 은 여전히 '아니오' 다 — 보류로 부풀리지 않는다."""
+    assert _f18_rules(_f18_item(_f20_topology(tmp_path, 3.0, status))) == ([], ["H02"])
