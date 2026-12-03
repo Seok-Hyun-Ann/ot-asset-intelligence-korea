@@ -5141,3 +5141,80 @@ def test_f22_every_field_of_a_node_and_an_edge_is_in_the_digest(tmp_path):
             missed.append("Edge." + f.name)
     assert missed == []
     assert digest(dict(topo.nodes), topo.edges) == base       # 바꾸지 않으면 같다
+
+
+# ── F19b · 우선순위 출력 셋이 엔진의 판을 싣지 않는다 — 시점 비교 · 할 일 CSV · 정적 화면(build_ui)
+F19B_CSV_HEAD = ["등급", "자산", "구역", "공장", "식별 완성도", "권고문", "판정", "강제규칙", "KEV", "확정 시 최소", "기준 시점"]
+
+
+def test_f19b_the_timeline_diff_carries_the_engine_version(client):
+    """`/api/timeline/diff` 는 등급의 변화를 말한다 — 정책의 판 옆에 엔진의 판을 싣는다."""
+    body = client.get("/api/timeline/diff?before=2026-02-01").json()
+    if not body.get("policy_version", "").startswith("policy/"):
+        pytest.fail(f"전제 깨짐: 정책의 판이 없습니다 {sorted(body)}")
+    assert body.get(ENGINE_KEY) == _f19_engine_version() is not None
+
+
+def _f19b_csv(client):
+    r = client.get("/api/actions.csv")
+    if r.status_code != 200:
+        pytest.fail(f"전제 깨짐: actions.csv {r.status_code}")
+    rows = list(csv.reader(io.StringIO(r.content.decode("utf-8-sig"))))
+    return rows[0], rows[1:]
+
+
+def test_f19b_the_actions_csv_carries_the_policy_and_engine_versions(client):
+    """`/api/actions.csv` 의 모든 행이 정책의 판과 엔진의 판을 싣는다 — 내려받은 파일만 보고도 무엇으로 매긴 등급인지 안다."""
+    head, rows = _f19b_csv(client)
+    policy = client.get("/api/context").json()["policy"]
+    assert head[-2:] == ["정책 버전", "우선순위 엔진"], head
+    assert rows and all(r[-2:] == [policy, _f19_engine_version()] for r in rows), rows[:2]
+
+
+def test_f19b_control_the_actions_csv_keeps_its_columns_and_rows(client):
+    """대조군: 전부터 있던 열 11개는 이름 · 순서 그대로 앞에 있고, 행 수는 행동 큐의 항목 수와 같다."""
+    head, rows = _f19b_csv(client)
+    items = client.get("/api/actions").json()["items"]
+    assert head[:len(F19B_CSV_HEAD)] == F19B_CSV_HEAD
+    assert [(r[0], r[1], r[5]) for r in rows] == [(i["bucket"], i["asset_id"], i["advisory_id"]) for i in items]
+
+
+def _f19b_static_page(tmp_path, monkeypatch):
+    """`scripts/build_ui.py` 를 그대로 돌린다 (출력 폴더만 tmp 로 돌린다). 돌려주는 것: (HTML, 그 안의 DATA)."""
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location("build_ui_script", REPO / "scripts" / "build_ui.py")
+    mod = importlib.util.module_from_spec(spec)
+    path_before = list(sys.path)
+    try:
+        # 이 스크립트는 읽히는 순간 sys.stdout 을 UTF-8 로 다시 감싼다 — StringIO 로 돌려 두면 감싸지 않는다
+        with contextlib.redirect_stdout(io.StringIO()):
+            spec.loader.exec_module(mod)
+            monkeypatch.setattr(mod, "OUT", tmp_path / "ui")
+            monkeypatch.setattr(sys, "argv", ["build_ui.py"])
+            rc = mod.main()
+    finally:
+        sys.path[:] = path_before
+    if rc != 0:
+        pytest.fail(f"전제 깨짐: build_ui 실행 실패 {rc}")
+    html = (tmp_path / "ui" / "index.html").read_text(encoding="utf-8")
+    m = re.search(r"<script>const DATA=(\{.*\});</script>", html)
+    if not m:
+        pytest.fail("전제 깨짐: 정적 화면에서 DATA 를 찾지 못했습니다")
+    return html, json.loads(m.group(1))
+
+
+def test_f19b_control_the_static_page_names_the_rule_and_policy_versions(tmp_path, monkeypatch):
+    """대조군: 정적 화면은 규칙의 판과 정책의 판을 도장에 적는다 (전부터)."""
+    html, data = _f19b_static_page(tmp_path, monkeypatch)
+    assert data["rule_version"], sorted(data)
+    assert data["policy_version"].startswith("policy/") and "정책 ${D.policy_version}" in html and data["records"]
+
+
+def test_f19b_the_static_page_carries_the_engine_version(tmp_path, monkeypatch):
+    """`scripts/build_ui.py` 의 정적 화면도 엔진의 판을 싣는다 — 기록마다, 그리고 도장에."""
+    html, data = _f19b_static_page(tmp_path, monkeypatch)
+    version = _f19_engine_version()
+    assert data.get(ENGINE_KEY) == version is not None
+    assert all(r.get("engine") == version for r in data["records"])
+    assert "엔진 ${D.priority_engine_version}" in html

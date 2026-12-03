@@ -38,6 +38,7 @@ from .paths import blocking_candidates, evaluate_reachability, find_paths, searc
 from .policy import DEFAULT_POLICY, active_policy, preview as policy_preview
 from .model import UnknownMethod
 from .priority import BUCKET_ORDER, BUCKET_PHRASES, LENS_PRESETS, evaluate_priority, sort_queue
+from .priority import PRIORITY_ENGINE_VERSION
 from .repo import Repo, completeness
 from .safeio import (MAX_CAPTURE_BYTES, MAX_CSV_BYTES, MAX_JSON_BYTES,
                      MAX_XML_BYTES, UnsafeInput, check_json_bounds)
@@ -989,6 +990,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                       "것' 입니다.",
             "seconds": round(_t.perf_counter() - t0, 1),
             "policy_version": CTX["policy"].version,
+            # 등급의 변화를 말하는 출력이다 — 엔진의 판을 정책의 판 옆에 싣는다 (ADR-052 F19 · F19b)
+            "priority_engine_version": PRIORITY_ENGINE_VERSION,
         }
         _diff_cache[key] = out
         return out
@@ -1045,8 +1048,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         payload = actions(bucket=bucket, lens=lens, zone=zone)
         buf = _io.StringIO()
         w = _csv.writer(buf)
+        # 끝의 두 열은 무엇으로 매긴 등급인지다 — 앞의 열 11개는 이름 · 순서 그대로 둔다 (ADR-052 F19b)
         w.writerow(["등급", "자산", "구역", "공장", "식별 완성도", "권고문",
-                    "판정", "강제규칙", "KEV", "확정 시 최소", "기준 시점"])
+                    "판정", "강제규칙", "KEV", "확정 시 최소", "기준 시점",
+                    "정책 버전", "우선순위 엔진"])
         from .safeio import sanitize_csv_row
         for it in payload["items"]:
             # 수식으로 읽힐 수 있는 칸을 무해화한다 — 보고서 CSV 와 같은 규칙 (ADR-052 F4)
@@ -1057,7 +1062,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                  it.get("status_ko") or it.get("status", ""),
                  ", ".join(it.get("fired_rules") or ()),
                  ", ".join((it.get("kev_cves") or ())[:3]),
-                 it.get("floor_if_confirmed") or "", CTX["as_of"]]))
+                 it.get("floor_if_confirmed") or "", CTX["as_of"],
+                 it.get("policy_version") or "", it.get("priority_engine_version") or ""]))
         body = "﻿" + buf.getvalue()
         name = "otai-actions-%s.csv" % CTX["as_of"]
         return Response(content=body.encode("utf-8"),

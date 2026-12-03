@@ -38,7 +38,8 @@ from otai.timeline import kev_at                                 # noqa: E402
 from otai.model import load_asset                                 # noqa: E402
 from otai.paths import blocking_candidates, find_paths            # noqa: E402
 from otai.priority import (BUCKET_ORDER, BUCKET_PHRASES,          # noqa: E402
-                           LENS_DIMENSIONS, LENS_PRESETS, evaluate_priority)
+                           LENS_DIMENSIONS, LENS_PRESETS, PRIORITY_ENGINE_VERSION,
+                           evaluate_priority)
 from otai.render import render_svg                                # noqa: E402
 from otai.sources import (compare_products, link_advisories,      # noqa: E402
                           provenance_table)
@@ -178,6 +179,7 @@ def build_records(assets, advisories, topo, kev):
                         "advisory_sha": str(d.evidence.get("advisory_sha256"))[:16],
                         "input_hash": d.input_hash[:16],
                         "policy": it.policy_version,
+                        "engine": it.priority_engine_version,
                         "rule_version": d.rule_version,
                     })
     return records
@@ -614,7 +616,7 @@ function render(){
     el.addEventListener('input',e=>{W[d]=+e.target.value;render();});
   });
   const c=ctl();
-  $('#stamp').innerHTML=`규칙 ${D.rule_version} · 정책 ${D.policy_version}<br>KEV ${D.kev||'미로드'} · 경로 ${c.topo?'반영':'미반영'}`;
+  $('#stamp').innerHTML=`규칙 ${D.rule_version} · 정책 ${D.policy_version} · 엔진 ${D.priority_engine_version}<br>KEV ${D.kev||'미로드'} · 경로 ${c.topo?'반영':'미반영'}`;
 }
 function preset(n){W=Object.assign({},D.lens_presets[n]);render();}
 window.addEventListener('DOMContentLoaded',()=>{
@@ -664,6 +666,8 @@ def main() -> int:
         "bucket_short": BUCKET_SHORT,
         "rule_version": records[0]["rule_version"] if records else "-",
         "policy_version": records[0]["policy"] if records else "-",
+        # 등급을 매긴 엔진의 판 — 정책의 판 옆에 싣는다 (ADR-052 F19 · F19b)
+        "priority_engine_version": PRIORITY_ENGINE_VERSION,
         "phrases": PHRASES,
     }
 
