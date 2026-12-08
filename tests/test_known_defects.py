@@ -1714,7 +1714,9 @@ def test_f77_control_an_apply_that_succeeds_writes_every_file(sandbox, command):
 
 
 # ── F78 · import 가 출력 폴더의 목록을 읽지 못하면 '이미 있는 자산이 없다' 로 읽고 덮어쓴다
-@known_defect("F78")
+# strict 가 아니다: Python 3.11(Windows · Ubuntu)에서는 재현되지만 GitHub 의 Ubuntu · Python 3.13 에서는 통과했다 — 3.13 의
+# Path.glob 은 구현이 바뀌어 이 시험의 방아쇠(목록 읽기 실패)가 같은 자리를 지나지 않는다. 결함은 3.11 에서 그대로다.
+@known_defect("F78", strict=False)
 def test_f78_an_output_folder_that_cannot_be_listed_is_not_read_as_empty(sandbox, monkeypatch):
     """`import --apply` 는 출력 폴더에 이미 있는 자산을 '중복' 으로 건너뛴다(덮어쓰지 않는다). 그 폴더의 목록을 읽지 못하면(권한 등)
     '이미 있는 것이 없다' 가 아니다 — 멈추고 이유를 말해야 한다(`--seed` 는 F46 이 그렇게 했다).

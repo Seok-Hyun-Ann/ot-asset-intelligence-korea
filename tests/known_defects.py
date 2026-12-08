@@ -94,7 +94,7 @@ KNOWN_DEFECTS = {
 
 def known_defect(fid: str, *, condition: bool = True, strict: bool = True):
     """올바른 동작을 검사하는 테스트에 붙인다. AssertionError 로 실패할 때만 '알려진 결함' 으로 친다.
-    `strict=False` 는 결함을 재현하는 때가 실행 환경의 속도에 달린 테스트에만 쓴다(F80) — 재현되지 않은 환경에서 통과해도
+    `strict=False` 는 결함의 재현이 실행 환경(속도 — F80, Python 판 — F78)에 달린 테스트에만 쓴다 — 재현되지 않은 환경에서 통과해도
     실패로 알리지 않는다. 그래서 그 결함을 고쳐도 테스트가 알려 주지 않는다 — 고칠 때 표시와 표 항목을 손으로 지운다."""
     return pytest.mark.xfail(condition, reason=f"{fid}: {KNOWN_DEFECTS[fid]} — 반드시 고친다",
                              strict=strict, raises=AssertionError)
