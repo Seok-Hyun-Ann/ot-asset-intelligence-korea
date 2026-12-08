@@ -5945,3 +5945,129 @@ def test_f42_usage_examples_give_as_of():
     from otai import cli, server
     examples = [ln for ln in (cli.PG_DOWN + "\n" + server.__doc__).splitlines() if "python -m otai " in ln]
     assert len(examples) == 2 and all("--as-of 2026-09-11" in ln for ln in examples), examples
+
+
+# ── F43 · 기준 시점 뒤의 관측을 되돌릴 때 확인 방법(method)은 남겼다 — 그 시점에 아는 것이 같은데 지문과 카드가 달랐다
+F43_PAST = "2026-08-01"          # fw48 의 펌웨어 관측(2026-08-20)보다 앞
+F43_METHODS = {"manual": "manual", "import": "import", "capture": "capture", "project_file": "project_file",
+               "project": "project", "null": None, "absent": support.ABSENT}
+F43_METHOD_WORDS = ("확인 방법", "설정된")      # 확인 방법을 말하는 두 문장의 낱말
+
+
+def _f43_asset(tmp_path: Path, method, **component):
+    """fw48 의 펌웨어 부품에서 확인 방법만 바꾼 사본. `component` 로 그 부품의 다른 칸도 바꾼다(None 이면 그 키를 뺀다)."""
+    from otai.model import load_asset
+    body = support.load_body(asset_path(FW48))
+    [comp] = body["components"]
+    comp.pop("method", None)
+    if method is not support.ABSENT:
+        comp["method"] = method
+    for key, value in component.items():
+        comp.pop(key, None)
+        if value is not None:
+            comp[key] = value
+    p = tmp_path / "f43-asset.json"
+    p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return load_asset(p)
+
+
+def _f43_decide(asset, as_of=F43_PAST):
+    from otai.applicability import decide_applicability
+    from otai.csaf import load_advisory
+    return decide_applicability(asset, load_advisory(REPO / A1), as_of)
+
+
+def _f43_card(d) -> str:
+    """지문을 뺀 카드 — 판정 · 문구 · 조건 · 맞은/어긋난/빠진 칸 · 다음 질문 · 식별 수준 · 마지막 확인 판정."""
+    return json.dumps([d.status, d.phrase_ko, d.decisive_conditions, d.fields, d.next_best_question, d.identity_level,
+                       d.last_confirmed_status, list(d.cves)], ensure_ascii=False, sort_keys=True)
+
+
+def test_f43_control_the_verdict_at_a_past_as_of_never_depended_on_the_later_method(tmp_path):
+    """대조군: 기준 시점 뒤에 관측한 버전은 그 시점 판정에 쓰이지 않는다 — 나중에 어떻게 확인했든 판정은 '정보 부족' 이다
+    (고치기 전에도 그랬다). 달랐던 것은 아래의 지문과 카드 문장이다."""
+    assert {name: _f43_decide(_f43_asset(tmp_path, m)).status for name, m in F43_METHODS.items()} == \
+        {name: "insufficient_information" for name in F43_METHODS}
+
+
+def test_f43_the_same_knowledge_at_as_of_gives_the_same_fingerprint_and_card(tmp_path):
+    """그 시점에 아는 것이 같으면 지문(`input_hash`)도 카드도 같다 — 버전을 **나중에** 어떻게 확인했는지는 그 시점의 지식이
+    아니다. 고치기 전: 되돌린 부품에 `method` 가 남아 지문이 확인 방법마다 달랐고(여섯 가지), 나중에 프로젝트 파일로 확인한
+    자산의 과거 카드에만 '설정된 값' 문장이 붙었다."""
+    got = {name: _f43_decide(_f43_asset(tmp_path, m)) for name, m in F43_METHODS.items()}
+    assert len({d.input_hash for d in got.values()}) == 1, sorted({d.input_hash[:12] for d in got.values()})
+    assert len({_f43_card(d) for d in got.values()}) == 1
+
+
+def _f43_projected(tmp_path, method):
+    from datetime import date
+    [comp] = _f43_asset(tmp_path, F43_METHODS[method]).as_of(date(2026, 8, 1)).components
+    return comp.type, comp.version_raw, comp.version_state, comp.observed_at, comp.evidence_id, comp.method
+
+
+@pytest.mark.parametrize("method", ["manual", "import", "capture", "project_file", "project"])
+def test_f43_the_projection_returns_the_method_of_a_later_observation_to_unknown(tmp_path, method):
+    """`Asset.as_of` 는 기준 시점 뒤의 관측에 딸린 것을 전부 되돌린다 — 버전 · 관측 시각 · 근거 id, 그리고 확인 방법."""
+    assert _f43_projected(tmp_path, method) == ("controller_firmware", None, "unknown", None, None, None)
+
+
+@pytest.mark.parametrize("method", ["null", "absent"])
+def test_f43_control_a_later_observation_without_a_method_was_already_returned_whole(tmp_path, method):
+    """대조군: 확인 방법이 원래 비어 있던 관측은 전부터 그 모양으로 되돌려졌다 — 고친 뒤에는 모든 관측이 이 모양이 된다."""
+    assert _f43_projected(tmp_path, method) == ("controller_firmware", None, "unknown", None, None, None)
+
+
+def test_f43_a_projected_asset_is_judged_like_one_that_never_had_the_observation(tmp_path):
+    """되돌린 자산은 그 관측이 처음부터 없던 자산(같은 부품 · 버전 미상 · 관측 시각과 확인 방법 없음)과 지문도 카드도 같다 —
+    같은 지문이면 같은 카드다. 고치기 전: 지문이 달랐다(되돌린 쪽에 `method` 가 남았다)."""
+    never = _f43_decide(_f43_asset(tmp_path, support.ABSENT, version=None, observed_at=None, evidence_id=None))
+    later = _f43_decide(_f43_asset(tmp_path, "manual"))
+    assert never.status == later.status == "insufficient_information"
+    assert (never.input_hash, _f43_card(never)) == (later.input_hash, _f43_card(later))
+
+
+def _f43_method_sentences(tmp_path, method) -> dict:
+    """버전이 없는 두 카드 — 기준 시점 뒤의 관측을 되돌린 것(과거)과 버전을 아예 모르는 자산의 것(지금) — 이 확인 방법을
+    말하는 문장. 둘 다 '정보 부족' 이고 '버전을 확인할 수 없어 …' 로 이유를 말해야 한다(아니면 전제가 깨진 것이다)."""
+    cards = {"past": _f43_decide(_f43_asset(tmp_path, F43_METHODS[method])),
+             "now": _f43_decide(_f43_asset(tmp_path, F43_METHODS[method], version=None), AS_OF)}
+    for d in cards.values():
+        if d.status != "insufficient_information" or not any("버전을 확인할 수 없어" in c for c in d.decisive_conditions):
+            pytest.fail("전제 깨짐: 버전 없는 카드가 달라졌습니다 %s %s" % (d.status, d.decisive_conditions))
+    return {when: [c for c in d.decisive_conditions if any(w in c for w in F43_METHOD_WORDS)] for when, d in cards.items()}
+
+
+@pytest.mark.parametrize("method", ["project_file", "project", "null", "absent"])
+def test_f43_a_card_without_a_version_does_not_say_how_the_version_was_confirmed(tmp_path, method):
+    """확인 방법의 문장('이 버전은 … 설정된 값' · '이 버전을 어떻게 확인했는지 …')은 적힌 버전에 대한 말이다. 버전이 없는
+    카드에는 붙지 않는다 — 가리킬 버전이 없다. 고치기 전: 나중에 프로젝트 파일로 확인한(또는 확인 방법을 적지 않은) 자산은
+    버전이 되돌려진 과거 카드에도, 버전을 아예 모르는 지금 카드에도 그 문장이 붙었다."""
+    assert _f43_method_sentences(tmp_path, method) == {"past": [], "now": []}
+
+
+@pytest.mark.parametrize("method", ["manual", "import", "capture"])
+def test_f43_control_a_card_without_a_version_never_spoke_of_an_observed_method(tmp_path, method):
+    """대조군: 관측값(manual · import · capture)의 카드에는 전부터 확인 방법의 문장이 없었다."""
+    assert _f43_method_sentences(tmp_path, method) == {"past": [], "now": []}
+
+
+def test_f43_control_at_or_after_the_observation_the_method_still_decides(tmp_path):
+    """대조군: 관측한 날부터는 확인 방법이 전처럼 판정 · 카드 · 지문을 가른다(F11 · F12) — 관측값은 '적용 확인', 설정값과
+    빈칸은 '적용 가능성 높음' 이고 각자의 문장이 붙는다. 관측한 그날(2026-08-20)도 되돌리지 않는다."""
+    for as_of in ("2026-08-20", AS_OF):
+        got = {name: _f43_decide(_f43_asset(tmp_path, m), as_of) for name, m in F43_METHODS.items()}
+        assert {n: d.status for n, d in got.items()} == {
+            "manual": "affected_confirmed", "import": "affected_confirmed", "capture": "affected_confirmed",
+            "project_file": "affected_likely", "project": "affected_likely", "null": "affected_likely",
+            "absent": "affected_likely"}, as_of
+        assert len({d.input_hash for d in got.values()}) == 6          # null 과 absent 는 같은 입력이다
+        assert any("설정된** 값" in c for c in got["project_file"].decisive_conditions)
+        assert any("확인 방법)가 적혀 있지 않습니다" in c for c in got["null"].decisive_conditions)
+        assert not any(w in c for c in got["manual"].decisive_conditions for w in F43_METHOD_WORDS)
+
+
+def test_f43_control_an_observation_before_as_of_keeps_its_method(tmp_path):
+    """대조군: 기준 시점 **전**의 관측은 그대로 둔다 — 확인 방법도."""
+    from datetime import date
+    [comp] = _f43_asset(tmp_path, "project_file").as_of(date(2026, 9, 11)).components
+    assert (comp.version_raw, comp.observed_at, comp.method) == ("48", "2026-08-20T09:00:00Z", "project_file")

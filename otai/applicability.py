@@ -39,6 +39,9 @@ from .versions import above_upper_end, in_range, parse_range
 #   · F10 영향 범위 밖이지만 수정 버전보다 낮은 버전은 '비영향 확인'·'수정 확인' 이 아니라 '정보 부족'
 #   · F11 input_hash 에 부품의 method 를 넣는다 — 판정은 그대로이고 카드의 지문이 바뀐다
 #   · F12 모르는 method 는 관측값이 아니다 — 오타는 거부, 빈칸은 미확인(확정에 가지 않는다)
+# 1.2.0 은 이 가지 밖으로 나간 적이 없다(공개된 판은 1.1.0 이다). 그래서 같은 판에 담는다 (ADR-052 F43):
+#   · F43 기준 시점 뒤의 관측을 되돌릴 때 method 도 되돌린다 — 과거 시점 카드의 지문이 바뀐다. 버전이 없는
+#         카드는 확인 방법의 문장('설정된 값' · '확인 방법이 적혀 있지 않습니다')을 붙이지 않는다 — 판정은 그대로다
 RULE_VERSION = "applicability/1.2.0"
 
 # 부록 B 한국어 문구 — UI 문자열의 정본
@@ -410,12 +413,16 @@ def decide_applicability(
     claimed = is_claimed(deciding)
     # 확인 방법이 비어 있는 것은 '프로젝트 파일' 이 아니라 '모른다' 다 — 없는 출처를 지어내지 않는다 (F12).
     from_project = claimed and deciding.method in CLAIMED_METHODS
-    if from_project:
+    # 확인 방법의 문장은 **적힌 버전**에 대한 말이다('이 버전은 …'). 버전이 없으면 — 미상이거나, 기준 시점 뒤의 관측이라
+    # 되돌려졌으면(`Asset.as_of`) — 가리킬 버전이 없으므로 말하지 않는다 (ADR-052 F43). 판정은 그대로다:
+    # 버전이 없으면 확인 방법이 무엇이든 '정보 부족' 이고, 아래의 '대조하지 못했습니다' 가 그 이유다.
+    has_version = deciding is not None and deciding.version_raw not in (None, "")
+    if from_project and has_version:
         conditions.append(
             "이 버전은 엔지니어링 프로젝트 파일에 **설정된** 값입니다. 장비에서 읽은 "
             "값이 아니므로 확정 근거로 쓰지 않습니다."
         )
-    elif claimed:
+    elif claimed and has_version:
         conditions.append(
             "이 버전을 **어떻게 확인했는지(확인 방법)가 적혀 있지 않습니다.** 장비에서 "
             "읽은 값인지 알 수 없으므로 확정 근거로 쓰지 않습니다."

@@ -219,13 +219,18 @@ class Asset:
         이후에 관측된 값은 미상으로 되돌린다. 관측을 삭제하지 않고 **미상으로
         낮추는** 이유는, 그 부품이 존재한다는 사실 자체는 as_of 이전 정보일 수
         있기 때문이다.
+
+        **그 관측에 딸린 것은 전부 되돌린다** — 버전 · 관측 시각 · 근거 id, 그리고 확인 방법(`method`)
+        (ADR-052 F43). 확인 방법은 '이 버전을 어떻게 알았나' 라서 관측의 일부다. 남겨 두면 그 시점에
+        아는 것이 같은 두 자산이 **나중에** 어떻게 확인했느냐에 따라 다른 지문(`input_hash` 에 `method` 가
+        들어간다 — F11)과 다른 카드를 받는다.
         """
         projected = []
         for c in self.components:
             od = c.observed_date
             if od is not None and od > as_of_date:
                 projected.append(replace(c, version_raw=None, version_state="unknown",
-                                         observed_at=None, evidence_id=None))
+                                         observed_at=None, evidence_id=None, method=None))
             else:
                 projected.append(c)
         rem = tuple(
