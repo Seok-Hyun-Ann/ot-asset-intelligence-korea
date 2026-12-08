@@ -1001,8 +1001,9 @@ def test_f8_render_and_topology_files_use_lf(sandbox):
 
 
 # ── F8 (나머지) · 다른 쓰기 명령의 파일도 OS 와 무관하게 LF 다 (ADR-052)
-# 저장소에 견본 입력이 있어 돌려 볼 수 있는 것만 여기서 돌린다. capture · zeek · project 는 견본이 없어
-# 소스 검사(test_invariants.py 의 6b)만 지킨다.
+# 저장소에 견본 입력이 있는 것은 그것으로 돌린다. `capture` 의 토폴로지 · 구역 서식과 `zeek` 의 토폴로지는 견본이 없어
+# 테스트가 만든 작은 입력(pcap 머리 24바이트 · 패킷 하나 · conn.log 한 줄)으로 돌린다 — 이 절의 끝. `capture --apply-addresses` 와
+# `project --apply` 가 쓰는 자산 파일은 여기서 돌리지 않는다 — 소스 검사(test_invariants.py 의 6b)만 지킨다.
 def _cr_files(root: Path) -> list:
     """root 아래에서 CR 문자가 든 파일 — 하나도 없어야 한다. 파일이 하나도 없으면 전제가 깨진 것이다."""
     files = [p for p in sorted(root.rglob("*")) if p.is_file()]
@@ -1064,6 +1065,40 @@ def test_f8_asset_saved_by_ask_is_lf(tmp_path, monkeypatch):
     monkeypatch.setitem(server.STATE, "outdir", tmp_path / "saved")
     server.save_asset(load_asset(REPO / asset_path("melsec-iqr-fw48")))
     assert _cr_files(tmp_path / "saved") == []
+
+
+F8_EMPTY_PCAP = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)      # pcap 머리 24바이트 — 패킷이 하나도 없는 캡처
+
+
+@pytest.mark.parametrize("packets", ["none", "one"])
+def test_f8_capture_files_are_lf_and_their_parent_dirs_are_created(sandbox, packets):
+    """`capture --out` 의 토폴로지와 `--zones-template` 의 서식 — 둘 다 아직 없는 폴더에 쓰이고(F9) CR 이 없다(F8).
+    저장소에 캡처 견본이 없어 0.5단계에서는 코드만 고치고 소스 검사로만 지켰다. 패킷이 없는 캡처(머리 24바이트)도, 패킷 하나짜리도 돈다."""
+    if packets == "none":
+        (sandbox / "f8.pcap").write_bytes(F8_EMPTY_PCAP)
+    else:
+        _f41_pcap(sandbox / "f8.pcap")
+    try:
+        r = run_cli("capture", "--file", "f8.pcap", "--zones-template", "new/zt/zones.json", "--out", "new/co/capture.json",
+                    "--as-of", AS_OF)
+    except FileNotFoundError as exc:
+        raise AssertionError(f"부모 폴더가 없어 쓰지 못했습니다: {exc}") from exc
+    assert r.rc == 0, (r.rc, r.err[-300:])
+    assert (_cr_files(sandbox / "new/zt"), _cr_files(sandbox / "new/co")) == ([], [])
+    template = json.loads((sandbox / "new/zt/zones.json").read_text(encoding="utf-8"))
+    topology = json.loads((sandbox / "new/co/capture.json").read_text(encoding="utf-8"))
+    assert (len(topology["nodes"]), bool(template["zones"])) == ((0, False) if packets == "none" else (2, True)), template
+
+
+def test_f8_zeek_topology_file_is_lf_and_its_parent_dir_is_created(sandbox):
+    """`zeek --out` 의 토폴로지도 같다 — conn.log 한 줄을 만들어 돌린다."""
+    (sandbox / "f8-logs").mkdir()
+    (sandbox / "f8-logs" / "conn.log").write_bytes((json.dumps(
+        {"ts": 1757500000.0, "id.orig_h": "10.0.0.9", "id.orig_p": 50000, "id.resp_h": "10.0.0.5", "id.resp_p": 502,
+         "proto": "tcp", "service": "modbus"}) + "\n").encode("utf-8"))
+    r = run_cli("zeek", "--logs", "f8-logs", "--out", "new/zk/zeek.json", "--as-of", AS_OF)
+    assert r.rc == 0, (r.rc, r.err[-300:])
+    assert _cr_files(sandbox / "new/zk") == [] and len(json.loads((sandbox / "new/zk/zeek.json").read_text(encoding="utf-8"))["nodes"]) == 2
 
 
 # ── F9 · render 도 --out 의 부모 폴더를 만든다 — 다른 쓰기 명령과 같다 (ADR-052)
@@ -3224,6 +3259,40 @@ def test_f19_the_engine_version_is_declared_once_and_was_bumped():
     assert not hasattr(priority, "POLICY_VERSION")       # 정책의 판이 아니다 — 헷갈리는 이름을 남기지 않는다
 
 
+def test_f19_the_engine_version_is_assigned_in_exactly_one_place():
+    """판의 값은 `priority.py` 의 한 줄에서만 정한다 — `otai/` · `scripts/` 의 다른 곳은 그 이름을 가져다 쓰고, `priority/1.2.3`
+    모양의 글자를 따로 적어 두지 않는다(적어 두면 판을 올릴 때 한 곳이 남는다). 위의 테스트는 '있다' 만 본다."""
+    assigned, literals = [], []
+    for path in sorted((REPO / "otai").glob("*.py")) + sorted((REPO / "scripts").glob("*.py")):
+        for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign)) else []
+            if any(getattr(t, "id", None) == "PRIORITY_ENGINE_VERSION" for t in targets):
+                assigned.append(path.name)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(r"priority/\d+\.\d+\.\d+", n.value):
+                literals.append(path.name)
+    assert (assigned, literals) == (["priority.py"], ["priority.py"])
+
+
+def test_f19_control_changing_only_the_engine_version_does_not_move_the_hash(monkeypatch):
+    """대조군: 지문은 입력의 지문이다 — 엔진의 판을 읽지 않는다. 판을 `priority/9.9.9` 로 바꿔 놓고 다시 매겨도 지문이 같다
+    (판을 지문에 넣는 코드는 그 이름을 읽으므로 여기서 걸린다). 골든에 적힌 값과 견주는 아래 대조군은 골든을 고치면 같이 움직인다."""
+    from otai import priority
+    before = priority_item(FW48, with_topology=True).priority_input_hash
+    monkeypatch.setattr(priority, "PRIORITY_ENGINE_VERSION", "priority/9.9.9")
+    assert priority_item(FW48, with_topology=True).priority_input_hash == before
+
+
+def test_f19_the_report_csv_names_the_engine_version_in_its_own_column(sandbox):
+    """보고서 CSV: '우선순위 엔진' 열의 **모든 행**이 엔진의 판이다 — 파일 어딘가에 그 글자가 있는 것만으로는 모자라다."""
+    r = run_cli("report", "--assets", "fixtures/assets", "--advisory", A1, "--kev", KEV, "--topology", TOPOLOGY,
+                "--data", "empty", "--as-of", AS_OF, "--out", "out/f19-col.csv")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: report 실행 실패 {r.rc} {r.err}")
+    rows = list(csv.reader(io.StringIO((sandbox / "out/f19-col.csv").read_text(encoding="utf-8-sig"))))
+    col = rows[0].index("우선순위 엔진")
+    assert len(rows) > 1 and {row[col] for row in rows[1:]} == {_f19_engine_version()}
+
+
 def test_f19_queue_json_carries_the_engine_version_beside_the_hash(sandbox):
     """`queue --json` 의 모든 항목이 지문 바로 옆에 엔진 판을 싣는다."""
     rows = list(_queue_json(topo=True).values())
@@ -3304,7 +3373,8 @@ def _o9_asset_with_unknown_method(sandbox: Path):
 def _o9_seed_folder_with_a_broken_file(sandbox: Path):
     (sandbox / "o9-seed").mkdir()
     (sandbox / "o9-seed" / "broken.json").write_text("{not json", encoding="utf-8")
-    return ["web", "--seed", "o9-seed", "--db", "o9.db", "--advisory", A1, "--as-of", AS_OF]
+    # --no-open: 이 거부가 사라지면 명령은 서버를 띄운다 — 그때 브라우저까지 열지는 않게 (테스트는 시간 제한으로 실패한다)
+    return ["web", "--seed", "o9-seed", "--db", "o9.db", "--advisory", A1, "--as-of", AS_OF, "--no-open"]
 
 
 def _o9_json_nested_too_deep(sandbox: Path):
@@ -3375,10 +3445,15 @@ def test_o9_input_errors_are_one_class_and_still_value_errors():
     assert not issubclass(safeio.UnsafeInput, ValueError)      # 위험 입력 거부는 따로다 — `except ValueError` 에 삼켜지지 않는다
 
 
-def test_o9_help_documents_the_exit_codes():
-    """`otai --help` 가 종료 코드 셋(0 · 1 · 2)의 뜻을 적는다."""
+@pytest.mark.parametrize("columns", ["40", "72", "80", "200"])
+def test_o9_help_documents_the_exit_codes(monkeypatch, columns):
+    """`otai --help` 가 종료 코드 셋(0 · 1 · 2)의 뜻을 적는다 — 터미널 폭이 얼마든. argparse 는 도움말을 폭(COLUMNS)에 맞춰
+    줄을 나눈다: 처음 판은 한 줄에 있는 글자를 찾아, 폭 70~75 의 터미널에서 '2' 와 '명령줄' 사이가 갈려 실패했다. 줄바꿈을 공백으로
+    보고 같은 글자를 찾는다."""
+    monkeypatch.setenv("COLUMNS", columns)
     r = run_cli("--help")
-    assert r.rc == 0 and "종료 코드: 0 성공 · 1 입력" in r.out and "2 명령줄 사용법 오류" in r.out, r.out[-300:]
+    text = " ".join(r.out.split())
+    assert r.rc == 0 and "종료 코드: 0 성공 · 1 입력" in text and "2 명령줄 사용법 오류" in text, r.out[-300:]
 
 
 # ── O10 · 기획서(SPEC) 표의 관측 방법 어휘가 코드 · ADR 과 다르다
@@ -4470,15 +4545,37 @@ def test_f24_ask_saves_a_device_outside_the_committed_examples_by_default(sandbo
         r.close()
 
 
+def _f24_in_the_examples(value: str) -> bool:
+    """그 글자가 커밋된 예시 폴더(`fixtures/assets`) 자체이거나 그 안의 경로인가."""
+    v = value.replace("\\", "/")
+    v = v[2:] if v.startswith("./") else v
+    return v.rstrip("/") == "fixtures/assets" or v.startswith("fixtures/assets/")
+
+
 def test_f24_no_default_in_otai_points_into_the_examples():
     """기본값은 두 군데에 있었다 — 명령의 --out 과 ask 서버의 STATE. 명령의 기본값은 out/assets 이고, otai/ 의 어느 곳도
     fixtures/assets 로 시작하는 경로를 글자 상수로 적어 두지 않는다(소스 검사)."""
     found = []
     for path in sorted((REPO / "otai").glob("*.py")):
         for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.replace("\\", "/").startswith("fixtures/assets"):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and _f24_in_the_examples(n.value):
                 found.append((path.name, n.lineno))
     assert (_parse("ask", "--as-of", AS_OF).out.as_posix(), found) == ("out/assets", [])
+
+
+def test_f24_the_two_defaults_are_the_same_folder():
+    """기본 자리는 두 군데에 적혀 있다 — 명령의 `--out`(cli.py)과 서버의 `STATE["outdir"]`(server.py). 명령은 늘 자기 값을 서버에
+    넘기지만, 서버를 코드에서 바로 쓰면 서버의 값이 쓰인다. 둘이 어긋나면 여기서 안다(위의 소스 검사는 '예시 폴더가 아니다' 만 본다)."""
+    from otai import server
+    assert Path(server.STATE["outdir"]).as_posix() == _parse("ask", "--as-of", AS_OF).out.as_posix() == "out/assets"
+
+
+def test_f24_control_the_examples_check_reads_that_folder_and_nothing_else():
+    """대조군: 소스 검사가 가리는 것 — 예시 폴더와 그 안은 잡고, 이름이 그렇게 시작할 뿐인 다른 폴더(`fixtures/assets-scale`)는
+    잡지 않는다(처음 판은 접두어만 봐서 그것도 잡았다)."""
+    inside = ["fixtures/assets", "fixtures/assets/", "fixtures/assets/a.json", "fixtures\\assets\\a.json", "./fixtures/assets"]
+    outside = ["fixtures/assets-scale", "fixtures/assets_2/a.json", "out/assets", "fixtures/topology/x.json", "my/fixtures/assets"]
+    assert [v for v in inside if not _f24_in_the_examples(v)] == [] and [v for v in outside if _f24_in_the_examples(v)] == []
 
 
 def test_f24_the_default_folder_has_its_own_line_in_gitignore():
@@ -4486,8 +4583,26 @@ def test_f24_the_default_folder_has_its_own_line_in_gitignore():
     git 을 부르지 않는다(사본이 git 저장소가 아니어도 돈다). git 이 실제로 무시하는지는 계획의 손 확인 단계(git check-ignore)가 본다."""
     default = _parse("ask", "--as-of", AS_OF).out.as_posix().rstrip("/")
     lines = [ln.strip() for ln in (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()]
-    reincluded = [ln for ln in lines if ln.startswith("!") and ln[1:].lstrip("/").startswith(default.split("/")[0])]
+    reincluded = [ln for ln in lines if _f24_reincludes(ln, default)]
     assert (default + "/" in lines, reincluded) == (True, []), default
+
+
+def _f24_reincludes(line: str, default: str) -> bool:
+    """`.gitignore` 의 그 줄이 기본 자리(또는 그 위 폴더)를 다시 들이는 줄인가 — `!out/` · `!/out/assets` · `!**/out/` · `!**/assets/`."""
+    if not line.startswith("!"):
+        return False
+    pattern = line[1:].strip().lstrip("/")
+    while pattern.startswith("**/"):
+        pattern = pattern[3:]
+    first = pattern.rstrip("/").split("/")[0]
+    return first in default.split("/") or first in ("*", "**")
+
+
+def test_f24_control_the_gitignore_check_reads_every_spelling_of_a_reinclude():
+    """대조군: 다시 들이는 줄의 여러 표기를 다 읽고(처음 판은 `!out…` 으로 시작하는 줄만 봤다), 상관없는 줄은 읽지 않는다."""
+    hit = ["!out/", "!/out/", "!out/assets/", "!/out/assets", "!**/out/", "!**/assets/", "!*"]
+    miss = ["out/", "out/assets/", "!data/csaf/", "!fixtures/", "# !out/", "!outline/"]
+    assert [ln for ln in hit if not _f24_reincludes(ln, "out/assets")] == [] and [ln for ln in miss if _f24_reincludes(ln, "out/assets")] == []
 
 
 def test_f24_help_and_readme_say_where_ask_saves():
@@ -4497,7 +4612,18 @@ def test_f24_help_and_readme_say_where_ask_saves():
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     section = readme[readme.index("### 장치 하나를 직접 넣어보기"):]
     section = section[:section.index("<details>")]
-    assert (default in help_text, default in section, "git" in section) == (True, True, True), (default, section[-400:])
+    # 'git' 은 낱말로 찾는다 — 'github' 주소가 있는 것으로 통과하지 않게
+    says_git = re.search(r"(?<![A-Za-z])git(?![A-Za-z])", section) is not None
+    assert (default in help_text, default in section, says_git) == (True, True, True), (default, section[-400:])
+
+
+def test_f24_the_ask_page_says_what_to_do_with_the_saved_folder():
+    """저장한 뒤 화면이 그 폴더를 어디에 주는지 말한다(`otai web --seed` · `otai queue --assets`) — 저장 자리를 옮긴 까닭이
+    '예시와 섞이지 않게' 이므로, 그 폴더를 쓰는 길을 화면이 안내해야 한다. 글은 화면의 소스에 있다."""
+    from otai import askpage
+    source = Path(askpage.__file__).read_text(encoding="utf-8")
+    saved = source[source.index("저장했습니다"):][:400]
+    assert "d.path" in source[source.index("저장했습니다") - 200:][:600] and "otai web --seed" in saved and "otai queue --assets" in saved
 
 
 def test_f24_control_ask_out_still_saves_where_it_is_told(sandbox, monkeypatch):
@@ -5087,6 +5213,68 @@ def test_f22_the_topology_carries_a_digest_of_its_content(tmp_path):
     assert getattr(made, "sha256", None) == digest
 
 
+def test_f22_a_copy_made_with_replace_does_not_inherit_the_digest(tmp_path):
+    """`dataclasses.replace` 로 만든 사본은 옛 지문을 물려받지 않는다 — 지문을 이미 계산한 객체에서 엣지를 뺀 사본의 지문이 다르다.
+    (`_sha256` 은 생성자가 받지 않는 칸이다. 받게 바꾸면 사본이 원본의 지문을 들고 다닌다.)"""
+    import dataclasses
+    from otai.topology import load_topology
+    topo = load_topology(_f18_topology(tmp_path, F18_SHORT_ONLY))
+    digest = topo.sha256
+    copy = dataclasses.replace(topo, edges=topo.edges[1:])
+    assert copy.sha256 != digest and copy.sha256 == topo.without(topo.edges[0].key).sha256
+    assert dataclasses.replace(topo).sha256 == digest
+
+
+def test_f22_the_digest_covers_every_content_field_of_the_topology():
+    """`Topology` 의 칸은 내용 셋(`nodes` · `edges` · `provenance`)과 내용이 아닌 넷(파일 이름 · 인접 인덱스 둘 · 지문 자신)이다.
+    칸을 더하면 이 테스트가 먼저 실패한다 — 더한 칸이 내용이면 지문에 넣고(아래의 칸별 테스트는 Node · Edge 만 센다), 아니면 여기에 적는다."""
+    import dataclasses
+    from otai.topology import Topology
+    assert sorted(f.name for f in dataclasses.fields(Topology)) == sorted(
+        ["nodes", "edges", "provenance"] + ["source_path", "_out", "_in", "_sha256"])
+
+
+def test_f22_a_value_that_is_not_json_stops_the_digest_instead_of_being_guessed(tmp_path):
+    """지문의 재료는 JSON 으로 적을 수 있는 값이다. 아닌 값(객체 · 집합)은 글자로 바꿔 넣지 않고 `TypeError` 로 멈춘다 —
+    처음 판은 `default=str` 로 바꿔 넣어, 실행마다 글자가 달라지는 값(객체의 주소)이면 같은 내용이 다른 지문을 받았다.
+    파일에서 읽은 토폴로지에는 그런 값이 없다(JSON 에서 왔다)."""
+    import dataclasses
+    from otai.topology import Topology, load_topology
+    topo = load_topology(_f18_topology(tmp_path, F18_SHORT_ONLY))
+    got = []
+    for odd in (object(), {"a", "b"}):
+        edge = dataclasses.replace(topo.edges[0], evidence={**topo.edges[0].evidence, "odd": odd})
+        made = Topology(nodes=dict(topo.nodes), edges=(edge,) + topo.edges[1:], provenance=dict(topo.provenance))
+        try:
+            got.append(made.sha256)
+        except TypeError:
+            got.append("TypeError")
+    assert got == ["TypeError", "TypeError"], got
+
+
+def test_f22_control_order_moves_neither_the_digest_nor_the_bucket_and_twin_edges_are_order_free(tmp_path):
+    """대조군: 노드 · 엣지를 적은 순서를 뒤집어도 지문만이 아니라 **등급과 발화한 규칙**도 같다(지문이 같다고 한 두 입력이다).
+    양 끝과 관계가 같고 내용이 다른 엣지 둘(같은 `key`)은 어느 쪽을 먼저 적든 지문이 같고, 하나를 다른 하나로 바꾸면 다르다."""
+    import dataclasses
+    from otai.topology import Topology, load_topology
+    doc = _f22_doc()
+    base = _f22_item(tmp_path / "a", doc)
+    doc["nodes"].reverse()
+    doc["edges"].reverse()
+    flipped = _f22_item(tmp_path / "b", doc)
+    assert (flipped.priority_input_hash, flipped.bucket, flipped.fired_rules) == (base.priority_input_hash, base.bucket, base.fired_rules)
+    topo = load_topology(tmp_path / "a" / "site.json")
+    one = topo.edges[0]
+    twin = dataclasses.replace(one, protocol="다른-프로토콜")
+    if one.key != twin.key:
+        pytest.fail("전제 깨짐: 두 엣지의 key 가 다릅니다")
+
+    def digest(*head):
+        return Topology(nodes=dict(topo.nodes), edges=tuple(head) + topo.edges[1:], provenance=dict(topo.provenance)).sha256
+
+    assert digest(one, twin) == digest(twin, one) and len({digest(one, twin), digest(one, one), digest(twin, twin)}) == 3
+
+
 def _f22_other(value):
     """같은 칸에 넣을 **다른** 값."""
     if isinstance(value, bool):
@@ -5165,10 +5353,25 @@ def test_f19b_control_the_actions_csv_keeps_its_columns_and_rows(client):
     assert [(r[0], r[1], r[5]) for r in rows] == [(i["bucket"], i["asset_id"], i["advisory_id"]) for i in items]
 
 
+def test_f19b_control_every_one_of_the_eleven_old_columns_still_holds_its_value(client):
+    """대조군: 앞의 열 11개가 **값까지** 그대로다 — 위의 대조군은 그 가운데 셋(등급 · 자산 · 권고문)만 본다. 행동 큐의 항목에서
+    열마다의 값을 다시 만들어 견준다(예시 자산의 값에는 수식으로 읽힐 글자가 없어 무해화가 값을 바꾸지 않는다)."""
+    head, rows = _f19b_csv(client)
+    items = client.get("/api/actions").json()["items"]
+    want = [[i.get("bucket", ""), i.get("asset_id", ""), i.get("zone", "") or "", i.get("factory", "") or "", i.get("level", "") or "",
+             i.get("advisory_id", ""), i.get("status_ko") or i.get("status", ""), ", ".join(i.get("fired_rules") or ()),
+             ", ".join((i.get("kev_cves") or ())[:3]), i.get("floor_if_confirmed") or "", AS_OF] for i in items]
+    assert len(F19B_CSV_HEAD) == 11 and rows and [r[:11] for r in rows] == want
+    assert len({tuple(r[:11]) for r in rows}) > 1 and all(r[2] and r[3] and r[4] for r in rows)      # 값이 실제로 차 있다
+
+
 def _f19b_static_page(tmp_path, monkeypatch):
-    """`scripts/build_ui.py` 를 그대로 돌린다 (출력 폴더만 tmp 로 돌린다). 돌려주는 것: (HTML, 그 안의 DATA)."""
+    """`scripts/build_ui.py` 를 돌린다 — **커밋된 입력만 담은 사본**을 읽고 tmp 에 쓴다. 돌려주는 것: (HTML, 그 안의 DATA).
+    저장소의 `data/csaf` · `data/kev` 를 그대로 읽으면, 권고문을 더 받아 둔 작업 폴더(`scripts/fetch_advisories.py`)에서는 다른
+    입력으로 돌게 된다(느려지고 결과가 달라진다)."""
     import importlib.util
     import sys
+    inputs = support.make_sandbox(tmp_path / "ui-inputs")
     spec = importlib.util.spec_from_file_location("build_ui_script", REPO / "scripts" / "build_ui.py")
     mod = importlib.util.module_from_spec(spec)
     path_before = list(sys.path)
@@ -5177,6 +5380,10 @@ def _f19b_static_page(tmp_path, monkeypatch):
         with contextlib.redirect_stdout(io.StringIO()):
             spec.loader.exec_module(mod)
             monkeypatch.setattr(mod, "OUT", tmp_path / "ui")
+            monkeypatch.setattr(mod, "ROOT", inputs)
+            monkeypatch.setattr(mod, "ASSETS", inputs / "fixtures" / "assets")
+            monkeypatch.setattr(mod, "CSAF", inputs / "data" / "csaf")
+            monkeypatch.setattr(mod, "TOPO", inputs / TOPOLOGY)
             monkeypatch.setattr(sys, "argv", ["build_ui.py"])
             rc = mod.main()
     finally:
@@ -5202,8 +5409,15 @@ def test_f19b_the_static_page_carries_the_engine_version(tmp_path, monkeypatch):
     html, data = _f19b_static_page(tmp_path, monkeypatch)
     version = _f19_engine_version()
     assert data.get(ENGINE_KEY) == version is not None
-    assert all(r.get("engine") == version for r in data["records"])
+    assert data["records"] and all(r.get("engine") == version for r in data["records"])      # 빈 목록에 통과하지 않는다
     assert "엔진 ${D.priority_engine_version}" in html
+
+
+def test_f19b_control_the_static_page_test_reads_only_committed_inputs(tmp_path, monkeypatch):
+    """대조군: 정적 화면 테스트는 커밋된 입력만 읽는다 — 권고문 둘 · 예시 자산 열둘. 작업 폴더에 더 받아 둔 권고문이 있어도 같다."""
+    _html, data = _f19b_static_page(tmp_path, monkeypatch)
+    assert ({r["advisory"] for r in data["records"]}, len({r["asset"] for r in data["records"]})) == \
+        ({"ICSA-26-036-02", "ICSA-26-071-04"}, len(ASSET_IDS))
 
 
 # ── F41 · 읽는 곳이 Purdue 레벨이 아닌 값을 레벨로 받아 H03 을 껐고, 구역 선언의 '안전 중요' · 레벨 0 을 버렸다 (false safe)

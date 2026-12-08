@@ -115,8 +115,11 @@ class Topology:
           · 출처(`provenance`) 전부 — '연결 목록이 전부가 아니다' 같은 선언이 '아니오' 를 '모름' 으로 바꾼다
 
         파일의 바이트가 아니라 읽은 값으로 만든다. 그래서 노드 · 엣지를 적은 순서, 들여쓰기,
-        엔진이 읽지 않는 키(`_설명` 등)는 지문을 움직이지 않고, 코드로 만든 토폴로지(`without()` 의
-        사본 포함)에도 지문이 있다. 엣지는 내용 순으로 정렬한다 — 같은 엣지를 두 번 적으면 두 번 센다.
+        읽을 때 버려지는 키(최상위의 `_설명` 등 — `load_topology` 가 싣지 않는 것)는 지문을 움직이지 않고,
+        코드로 만든 토폴로지(`without()` 의 사본 포함)에도 지문이 있다. 엣지는 내용 순으로 정렬한다 — 같은
+        엣지를 두 번 적으면 두 번 세고, 양 끝과 관계가 같은 엣지 둘은 적은 순서와 무관하다. 근거(`evidence`) ·
+        출처(`provenance`)는 사전을 **통째로** 넣는다 — 엔진이 읽지 않는 키가 그 안에 있어도 지문이 움직인다.
+        값은 JSON 으로 적을 수 있는 것이어야 한다(아니면 `TypeError` — 글자로 바꿔 넣지 않는다).
 
         한 번 계산해 기억한다. 이 객체의 노드 · 엣지는 만든 뒤에 바꾸지 않는다(`without()` 은 새 객체를
         만든다) — 바꾸는 코드를 넣으면 이 값도 다시 계산하게 해야 한다.
@@ -132,10 +135,12 @@ class Topology:
                             "protocol": e.protocol, "port": e.port, "requires": list(e.requires),
                             "grants": list(e.grants), "controls": list(e.controls),
                             "legitimate": e.legitimate, "evidence": e.evidence},
-                           ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 for e in self.edges)
+            # `default=str` 을 주지 않는다 — JSON 이 아닌 값(객체 · 날짜 · 집합)을 글자로 바꿔 지문을 만들면, 그 글자가
+            # 실행마다 다른 값(메모리 주소 · 집합의 순서)일 때 같은 내용이 다른 지문을 받는다. 그런 값은 TypeError 로 멈춘다.
             blob = json.dumps({"nodes": nodes, "edges": edges, "provenance": self.provenance},
-                              ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+                              ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             self._sha256 = hashlib.sha256(blob.encode("utf-8")).hexdigest()
         return self._sha256
 
