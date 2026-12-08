@@ -44,6 +44,35 @@ def test_known_defect_registry_matches_markers():
     assert marked == set(KNOWN_DEFECTS)
 
 
+def _adr_open_list() -> str:
+    text = (REPO / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
+    start = text.index("### 남은 알려진 결함")
+    return text[start:text.index("#### 테스트로 올리지 못한 열린 것", start)]
+
+
+def test_the_documents_name_exactly_the_open_defects():
+    """문서가 표와 어긋나지 않는다 — ADR-052 '남은 알려진 결함' 의 항목(`- **Fnn**`)이 표의 번호와 **같고**, 그 절 · README ·
+    docs/VERIFICATION.md 가 말하는 열린 결함의 수가 표의 크기와 같다. 결함을 고쳐 표에서 지우면 문서도 같은 커밋에서 고친다
+    (0.5단계의 문서는 '열린 결함 16개(F25~F40)' 라고 적은 채 그 뒤의 변화를 따라가지 못했다)."""
+    section = _adr_open_list()
+    assert set(re.findall(r"(?m)^- \*\*(F\d+)\*\*", section)) == set(KNOWN_DEFECTS)
+    says = "열린 결함은 **%d개**" % len(KNOWN_DEFECTS)
+    assert says in section, says
+    for doc in ("README.md", "docs/VERIFICATION.md"):
+        text = (REPO / doc).read_text(encoding="utf-8")
+        assert "열린 결함은 %d개" % len(KNOWN_DEFECTS) in text.replace("*", ""), doc
+        assert "16개" not in text and "이 표가 빈 뒤에" not in text, doc
+
+
+def test_the_stage_1_gate_names_both_conditions():
+    """1단계를 시작하는 조건을 적는 곳마다 조건 **둘**을 적는다 — 표가 비는 것과, 테스트로 올리지 못한 열린 것 (가) 가 닫히는 것."""
+    import known_defects
+    for name, text in (("known_defects.py", known_defects.__doc__), ("ADR-052", _adr_open_list()),
+                       ("README.md", (REPO / "README.md").read_text(encoding="utf-8")),
+                       ("docs/VERIFICATION.md", (REPO / "docs/VERIFICATION.md").read_text(encoding="utf-8"))):
+        assert "1단계" in text and "테스트로 올리지 못한 열린 것" in text and "(가)" in text, name
+
+
 def _script(sandbox: Path, path: Path, *argv) -> tuple:
     """scripts/ 의 스크립트 하나를 실제 프로세스로 돌린다(작업 폴더 = sandbox · 패키지 = 이 저장소). (종료 코드, 표준 출력, 표준 오류)."""
     import os

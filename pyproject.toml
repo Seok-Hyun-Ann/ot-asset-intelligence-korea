@@ -15,8 +15,9 @@ web = ["fastapi>=0.110", "uvicorn>=0.29", "psycopg[binary]>=3.1"]
 # 플랫폼 wheel 이 필요하지 않다. CSV 만 쓰면 없어도 된다.
 xlsx = ["openpyxl>=3.1"]
 # 개발·검증. 테스트는 `python -m pytest`, 검증 표는 `scripts/verify_matrix.py` 다.
-# playwright 는 브라우저 화면 검사용이다(`playwright install chromium` 필요) — 그 검사 스크립트
-# (`scripts/check_web.py`)는 2026-12 테스트 개편 전 이름이고 지금 저장소에는 없다.
+# playwright 는 브라우저 화면 검사용이다(`playwright install chromium` 필요). **지금 그것을 쓰는 테스트 · 스크립트는
+# 없다** — 검사 스크립트(`scripts/check_web.py`)는 2026-12 테스트 개편 전 것이고 저장소에 없다. 화면 검사를 다시 만들 때
+# (1단계)를 위해 남겨 둔다: 지금은 설치하지 않아도 테스트가 전부 돈다.
 dev = ["pytest>=8.0", "hypothesis>=6.100", "playwright>=1.44", "httpx>=0.27", "httpx2>=2.0",
        "openpyxl>=3.1",
        "fastapi>=0.110", "uvicorn>=0.29", "psycopg[binary]>=3.1"]

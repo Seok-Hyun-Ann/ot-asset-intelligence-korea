@@ -1059,7 +1059,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         before, aft = _when(before, "before", required=True), _when(after, "after")
         if before > aft:
             raise HTTPException(400, "앞 시점이 뒤 시점보다 늦습니다")
-        # 이 요청의 `_sync` 가 방금 DB 에서 읽어 견준 수다 (F15b) — 여기서 다시 읽지 않는다
+        # 이 요청의 `_sync` 가 방금 DB 에서 읽어 견준 수다 (F15b) — 여기서 다시 읽지 않는다. 정책의 판은 잠금 밖에서 읽고
+        # 아래 계산은 줄마다 `CTX["policy"]` 를 다시 읽는다 — 계산 도중에 정책이 바뀌면 섞인다 (알려진 결함 F80).
         key = (before, aft, CTX["policy"].version, live["sweep"]["changes"])
         hit = _diff_cache.get(key)
         if hit is not None:

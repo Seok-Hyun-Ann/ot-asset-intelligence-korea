@@ -18,7 +18,7 @@ KNOWN_DEFECTS = {
            "통신 정보, source_conflict · lifecycle 인자만 바꾸면 지문은 같은데 등급이 바뀐다 (priority._priority_hash)",
     "F26": "웹의 행동 큐 · 자산별 판정이 우선순위 지문을 싣지 않는다 — 엔진의 판만 싣는다 "
            "(/api/actions · /api/assets/{id}/findings)",
-    "F27": "감사 기록이 입력을 내용으로 적지 않는다 — 명령줄 import 는 원본 경로만, zeek 는 로그 폴더 경로만, "
+    "F27": "감사 기록이 입력을 내용으로 적지 않는다 — 명령줄 import 는 원본 경로만, zeek 는 로그 폴더 경로와 행 수만, "
            "controls 는 토폴로지를 있다/없다로만 (cli._audit)",
     "F28": "보고서(HTML · CSV · XLSX)가 정책의 판을 '규칙 버전' 이라고 적고 규칙의 판(RULE_VERSION)은 싣지 않는다 "
            "(report_html · report_xlsx)",

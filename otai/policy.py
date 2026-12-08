@@ -4,7 +4,7 @@
 **규칙 DSL 을 만들지 않는다.** 대신 이미 매개변수인 것들을 파일로 빼고,
 파일 내용 해시로 버전을 만든다. 규칙의 *구조*는 코드가, *임계값*은 정책이 쥔다.
 
-  POLICY_VERSION = "policy/<sha256[:12]>"
+  `Policy.version` = "policy/<sha256[:12]>"   (등급을 매기는 코드의 판 `priority.PRIORITY_ENGINE_VERSION` 과 다른 것이다)
 
 승인·롤백은 번들의 `current` 포인터 패턴을 그대로 쓴다 (ADR-018).
 영향 미리보기는 "같은 입력을 정책 A·B 로 돌려 diff" 다 — 지금 구조(`input_hash`,

@@ -1,6 +1,6 @@
 """고친 결함의 회귀 테스트 — **올바른 동작**을 검사한다 (ADR-052).
 
-0단계 · 0.5단계에서 찾은 결함 F1~F24(F10 은 test_invariants.py 의 3b 절)와 같이 고친 항목(O9 · O9b · O10~O13)의
+0단계 · 0.5단계와 그 뒤에 찾아 고친 결함 F1~F24 · F30 · F36 · F37 · F41~F52(F10 은 test_invariants.py 의 3b 절)와 같이 고친 항목(O9 · O9b · O10~O13)의
 테스트다. 고치기 전 코드에서 실패하는 것을 보고 고쳤고, 대부분은 그동안 strict xfail('알려진 결함')로 세워 두었다가
 고친 커밋에서 표시를 뗐다. 같은 결함이 되돌아오면 실패로 알린다. 지금 열린 결함은 test_known_defects.py 에 있다.
 
@@ -3454,6 +3454,8 @@ def test_o9_help_documents_the_exit_codes(monkeypatch, columns):
     r = run_cli("--help")
     text = " ".join(r.out.split())
     assert r.rc == 0 and "종료 코드: 0 성공 · 1 입력" in text and "2 명령줄 사용법 오류" in text, r.out[-300:]
+    # `policy` 명령은 정책 · 고른 것을 받아들이지 않을 때 1 이 아니라 2 다(F52) — 도움말이 그 예외를 적는다
+    assert re.search(r"policy 명령.*2", text[text.index("2 명령줄 사용법 오류"):]), r.out[-300:]
 
 
 # ── O10 · 기획서(SPEC) 표의 관측 방법 어휘가 코드 · ADR 과 다르다
@@ -3472,6 +3474,33 @@ def test_o10_the_spec_row_points_to_the_vocabulary_in_force():
     assert "ADR-052 F12" in row and "ADR-042" in row
     assert [m for m in KNOWN_METHODS if "`%s`" % m not in row] == []
     assert "빈칸" in row and "거부" in row
+
+
+def _o10_methods_the_row_says_are_accepted(row: str) -> set:
+    """그 행의 안내가 '지금 받는 값' 으로 적은 것 — "그 밖의 값" 앞에 백틱으로 적힌 낱말들."""
+    head = row.split("그 밖의 값")[0]
+    return set(re.findall(r"`([a-z_]+)`", head))
+
+
+def test_o10_the_spec_row_lists_exactly_the_known_methods_and_says_what_it_covers():
+    """안내가 받는다고 적은 값과 코드의 `KNOWN_METHODS` 가 **두 방향으로** 같다(행에만 있는 값도, 코드에만 있는 값도 없다).
+    그리고 안내가 무엇에 대한 말인지 적는다: 부품 버전의 확인 방법(`components[].method` — ADR-038 · F12)이고, 주소의 출처
+    (`network.addresses[].method` — ADR-042)는 검사하지 않는다. 처음 판은 한 방향만 봤고, 범위를 말하지 않은 채 주소의 ADR 을 가리켰다."""
+    from otai.model import KNOWN_METHODS
+    row = [ln for ln in (REPO / "docs/SPEC_v1.0.md").read_text(encoding="utf-8").splitlines()
+           if ln.startswith("| observation_method |")][0]
+    assert _o10_methods_the_row_says_are_accepted(row) == set(KNOWN_METHODS)
+    assert "components[].method" in row and "ADR-038" in row
+    assert "network.addresses[].method" in row and "검사하지 않는다" in row
+
+
+def test_o10_control_the_two_way_check_sees_a_value_on_either_side_only():
+    """대조군: 그 견줌은 행에만 있는 값과 코드에만 있는 값을 둘 다 잡는다."""
+    from otai.model import KNOWN_METHODS
+    row = "| observation_method | … `manual` · `import` · `capture` · `project_file` · `project` 이고, 그 밖의 값(`OCR`)은 거부 |"
+    assert _o10_methods_the_row_says_are_accepted(row) == set(KNOWN_METHODS)
+    assert _o10_methods_the_row_says_are_accepted(row.replace("`project` 이고", "`project` · `query` 이고")) != set(KNOWN_METHODS)
+    assert _o10_methods_the_row_says_are_accepted(row.replace("`capture` · ", "")) != set(KNOWN_METHODS)
 
 
 # ── F14c · web 과 policy show · preview 가 승인된 정책을 다른 자리에서 찾는다 — 승인한 정책이 띄워 둔 웹에 닿지 않는다

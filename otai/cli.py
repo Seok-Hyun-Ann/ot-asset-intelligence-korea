@@ -1470,7 +1470,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="otai", description="OT 자산 적용성 판정 커널",
         # 종료 코드는 여기 한 곳에 적는다 — main() 이 지킨다 (ADR-052 O9)
         epilog="종료 코드: 0 성공 · 1 입력(파일 · 값 · 승인된 정책)을 받을 수 없어 멈춤 — 표준 오류에 "
-               "이유 한 줄 · 2 명령줄 사용법 오류")
+               "이유 한 줄 · 2 명령줄 사용법 오류 (policy 명령이 정책이나 --candidate · --to 를 받아들이지 않을 때도 2)")
     sub = p.add_subparsers(dest="command", required=True)
 
     d = sub.add_parser("decide", help="자산 1건 + 권고 1건 → 적용성 판정 카드")
