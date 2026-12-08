@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .safeio import InputError, bounded_json_load
-from .db import Conn, translate_ddl
+from .db import Conn, StoreReadError, translate_ddl
 from .model import Asset, asset_from_dict
 
 SCHEMA = """
@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS repo_change (
 # PostgreSQL 에 서버 둘)를 웹이 몰랐다. 두 엔진에 같은 SQL 이다.
 CHANGE_SEED = "INSERT INTO repo_change (name, n) VALUES ('asset_row', 0) ON CONFLICT (name) DO NOTHING"
 CHANGE_BUMP = "UPDATE repo_change SET n = n + 1 WHERE name = 'asset_row'"
+# 그 행이 없을 때(다른 도구가 지웠다) 쓰기가 되살린다 (ADR-052 F44). 같은 때 다른 연결이 먼저 되살렸으면 그 수에 더한다.
+CHANGE_RESTORE = ("INSERT INTO repo_change (name, n) VALUES ('asset_row', 1)"
+                  " ON CONFLICT (name) DO UPDATE SET n = repo_change.n + 1")
 CHANGE_READ = "SELECT n FROM repo_change WHERE name = 'asset_row'"
 
 # 식별 완성도 L0~L5 (표 8) — 자산 목록의 핵심 열이다
@@ -155,9 +158,22 @@ class Repo:
         쓰는 문이 put · delete 둘뿐이고 둘 다 자산 행과 **같은 트랜잭션**에서 이 수를 올린다 — 행만
         들어가고 수는 그대로인 쓰기는 없다. 부를 때마다 DB 에서 읽는다(작은 SELECT 하나).
         이 문을 거치지 않고 표를 직접 고친 것(다른 도구의 SQL)은 잡히지 않는다.
+
+        **그 행이 없으면 0 이 아니라 '읽지 못했다'(`StoreReadError`)다** (ADR-052 F44) — 0 으로 읽으면 몇 번을 써도 0 이다.
+        이 객체를 열 때 행을 만들므로(`CHANGE_SEED`) 없다면 그 뒤에 누가 지운 것이다. 다음 쓰기(`_bump`)가 되살린다.
         """
         row = self.conn.one(CHANGE_READ)
-        return int(row["n"]) if row else 0
+        if row is None:
+            raise StoreReadError("변경 횟수 행(repo_change 의 'asset_row')이 없습니다 — 다음 쓰기나 다시 시작이 되살립니다")
+        return int(row["n"])
+
+    def _bump(self) -> None:
+        """변경 횟수를 하나 올린다 — 자산 행을 쓰는 묶음 안에서 부른다(여기서 연 묶음은 그 묶음에 합쳐진다).
+        행이 없으면 **말없이 지나가지 않고 되살린다** — `UPDATE` 가 0행을 고치면 그 쓰기를 웹이 끝내 모른다 (ADR-052 F44)."""
+        with self.conn.atomic():
+            cur = self.conn.execute(CHANGE_BUMP)
+            if not cur.rowcount:
+                self.conn.execute(CHANGE_RESTORE)
 
     # ---- 쓰기 -------------------------------------------------------------
     def put(self, body: dict, as_of: str) -> str:
@@ -184,13 +200,13 @@ class Repo:
                     "INSERT INTO zone (zone_id, factory, name) VALUES (?,?,?)"
                     " ON CONFLICT (zone_id) DO NOTHING",
                     (loc["zone"], loc.get("factory") or "", loc["zone"]))
-            self.conn.execute(CHANGE_BUMP)
+            self._bump()
         return aid
 
     def delete(self, asset_id: str) -> bool:
         with self.conn.atomic():
             cur = self.conn.execute("DELETE FROM asset_row WHERE asset_id=?", (asset_id,))
-            self.conn.execute(CHANGE_BUMP)
+            self._bump()
         return (cur.rowcount or 0) > 0
 
     def import_dir(self, directory, as_of: str) -> int:

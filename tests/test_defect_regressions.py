@@ -3760,6 +3760,7 @@ class _FakePg:
 
 class _FakePgCursor:
     rowcount = 1
+    description = ()                    # 행을 돌려주는 문장인 척한다 — `Conn.query` 가 이 칸을 본다 (ADR-052 F44)
 
     def __init__(self, conn):
         self.conn, self.sql = conn, ""
@@ -3880,6 +3881,10 @@ class _WatchedCursor:
     @property
     def lastrowid(self):
         return self.cur.lastrowid
+
+    @property
+    def description(self):                  # `Conn.query` 가 '행을 돌려주는 문장인가' 를 이 칸으로 본다 (ADR-052 F44)
+        return self.cur.description
 
 
 def _f15c_race(first, second, watch) -> list:
@@ -4008,12 +4013,11 @@ def test_f15c_concurrent_writers_and_readers_end_in_the_right_state(tmp_path):
         except Exception as exc:
             errors.append("%s: %s" % (type(exc).__name__, exc))
 
-    threads = [threading.Thread(target=worker, args=(k,)) for k in range(4)]
+    threads = [threading.Thread(target=worker, args=(k,), name=f"f15c-load-{k}", daemon=True) for k in range(4)]
     try:
         for t in threads:
             t.start()
-        for t in threads:
-            t.join(60)
+        _f44_join(threads, 60)                  # 끝나지 않은 스레드가 있으면 여기서 실패한다 — 아래 수를 세지 않는다 (교착은 '틀린 수' 가 아니다)
         assert errors == []
         assert sorted(x["asset_id"] for x in r.list()) == sorted(f"t-{k}-{i}" for k in range(4) for i in range(0, rounds, 2))
         assert (r.changes, len(s.events())) == (4 * rounds + 4 * rounds // 2, 4 * rounds)
@@ -6215,3 +6219,393 @@ def test_f49_scripts_judge_only_with_advisories_known_at_their_as_of(script):
     names = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "otai.timeline"
              for a in n.names if a.name in ("known_at", "advisories_at", "visible_at")}
     assert imported & {"known_at", "advisories_at", "visible_at"} and names & called, (sorted(imported), sorted(names))
+
+
+# ── F44 · 저장소를 읽다가 난 오류가 '0행' 으로 읽혔다 — 전수 계산이 자산 없이 '완료' 였다 (ADR-052 · false safe)
+F44_UNREADABLE = ASSET_IDS[1]        # 이 행의 본문 칸을 UTF-8 이 아닌 바이트로 바꾼다 — SQLite 가 그 행을 돌려주다가 실패한다
+
+
+def _f44_row_sqlite_cannot_return(r) -> None:
+    """다른 도구가 표에 직접 쓴 행 — 본문 칸이 UTF-8 이 아니다. `SELECT … FROM asset_row` 가 그 행을 돌려주다가
+    `OperationalError: Could not decode to UTF-8 column 'body_json'` 로 실패한다(실측). 흉내가 아니라 SQLite 자신의 오류다."""
+    r.conn.execute("UPDATE asset_row SET body_json = CAST(? AS TEXT) WHERE asset_id = ?",
+                   (b'{"asset_id": "\xff\xfe"}', F44_UNREADABLE))
+    r.conn.commit()
+
+
+class _F44Reads:
+    """sqlite3 연결을 감싸 **needle 이 든 SELECT 의 결과를 받는 순간**(fetchall)만 실패하게 한다 — `on` 이 참인 동안.
+    다른 프로세스가 DB 를 잠갔거나 디스크가 읽히지 않는 때와 같은 자리다. 나머지는 진짜 연결 그대로다."""
+
+    def __init__(self, real, needle: str):
+        self.real, self.needle, self.on = real, needle, True
+
+    def cursor(self):
+        return _F44Cursor(self, self.real.cursor())
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+class _F44Cursor:
+    def __init__(self, owner, cur):
+        self.owner, self.cur, self.sql = owner, cur, ""
+
+    def execute(self, sql, args=()):
+        self.sql = sql
+        return self.cur.execute(sql, args)
+
+    def fetchall(self):
+        import sqlite3
+        if self.owner.on and self.owner.needle in self.sql:
+            raise sqlite3.OperationalError("database is locked")
+        return self.cur.fetchall()
+
+    def __getattr__(self, name):
+        return getattr(self.cur, name)
+
+
+def _f44_fail_reads(needle: str) -> _F44Reads:
+    """웹이 쓰는 저장소 연결의 읽기를 실패하게 한다. 연결을 바꿔 끼우는 동안 계산 스레드가 끼어들지 않게 잠금을 쥔다."""
+    from otai import api
+    conn = api.CTX["repo"].conn
+    with conn._lock:
+        conn._c = proxy = _F44Reads(conn._c, needle)
+    return proxy
+
+
+def _f44_store_says(resp) -> bool:
+    """503 이고, 저장소를 읽지 못했다고 말하고, '그 자산을 고쳐 넣으라' 는 틀린 안내를 하지 않는다."""
+    return resp.status_code == 503 and "저장소" in resp.text and "읽지 못" in resp.text and "고쳐 넣" not in resp.text
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_f44_a_store_read_that_fails_is_not_answered_as_an_empty_store(web, reader):
+    """저장소가 자산 행을 돌려주다가 실패하면 전수 계산은 '완료' 가 아니라 '실패' 다 — 읽는 곳 넷 모두 이유를 말하는 503.
+    고치기 전: `Conn.query` 가 그 오류를 삼키고 0행을 돌려줘, 자산 12대가 든 저장소의 행동 큐 · 노출 목록이 빈 채로 200 이었다."""
+    c = web(prepare=_f44_row_sqlite_cannot_return)
+    resp = _read(c, reader)
+    assert _f44_store_says(resp) and "body_json" in resp.text, (resp.status_code, resp.text[:240])
+    assert "전수 계산이 저장소를 읽지 못해 멈췄습니다" in resp.text      # '실패' 로 끝난 계산만 이 문장을 낸다
+
+
+F44_ROUTES = {
+    # 저장소의 자산 행을 읽는 나머지 길 — 고치기 전의 답 (전부 실측)
+    "asset-list": lambda c: c.get("/api/assets"),                                           # 200 · 0건 (12대가 사라졌다)
+    "first-screen": lambda c: c.get("/api/context"),                                        # 200 · 예시 자산 0건
+    "time-comparison": lambda c: c.get("/api/timeline/diff?before=2026-02-01"),             # 200 · 판정 0행
+    "asset-body": lambda c: c.get(f"/api/assets/{F44_UNREADABLE}"),                         # 404 '자산을 찾지 못했습니다'
+    "asset-findings": lambda c: c.get(f"/api/assets/{F44_UNREADABLE}/findings"),            # 404
+    "asset-mindmap": lambda c: c.get(f"/api/assets/{F44_UNREADABLE}/mindmap"),              # 404
+    "csv-preview": lambda c: c.post("/api/assets/import", json={"csv": F44_CSV}),           # 200 · 있는 자산을 '생성' 으로
+    "csv-apply": lambda c: c.post("/api/assets/import", json={"csv": F44_CSV, "apply": True}),   # 200 · 있는 자산을 덮어썼다
+}
+F44_CSV = f"asset_id,model\n{FW48},OVERWRITTEN\n"
+
+
+@pytest.mark.parametrize("route", sorted(F44_ROUTES))
+def test_f44_no_route_reads_a_failed_store_read_as_no_assets(web, tmp_path, route):
+    """자산 행을 읽는 다른 길도 같다 — 읽지 못한 것을 '없다' 로 답하지 않는다. 자산대장 가져오기는 '이미 있는 자산' 을 그 읽기로
+    가리므로, 읽지 못한 채 적용하면 있는 자산을 새 자산으로 보고 **덮어쓴다**(실측). 고친 뒤: 전부 저장소를 말하는 503 이고 아무것도 쓰지 않는다."""
+    from otai.repo import Repo
+    c = web(prepare=_f44_row_sqlite_cannot_return)
+    resp = F44_ROUTES[route](c)
+    assert _f44_store_says(resp), (resp.status_code, resp.text[:240])
+    c.delete(f"/api/assets/{F44_UNREADABLE}")        # 그 행을 지우면 다시 읽힌다 — 덮어쓰지 않았는지 본다
+    kept = c.get(f"/api/assets/{FW48}")
+    assert kept.status_code == 200 and kept.json()["body"] == support.load_body(asset_path(FW48))
+
+
+def test_f44_deleting_the_row_the_store_cannot_return_brings_the_readers_back(web):
+    """복구 길: 읽히지 않는 행을 지우면(지우기는 그 행을 읽지 않는다) 나머지 11대로 다시 계산해 답한다."""
+    c = web(prepare=_f44_row_sqlite_cannot_return)
+    assert _f44_store_says(c.get("/api/actions"))
+    if c.delete(f"/api/assets/{F44_UNREADABLE}").status_code != 200:
+        pytest.fail("전제 깨짐: 지우기 실패")
+    resp = c.get("/api/actions")
+    assert resp.status_code == 200 and resp.json()["scanned"]["assets"] == 11, (resp.status_code, resp.text[:200])
+    assert c.get("/api/assets").json()["total"] == 11
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_f44_a_read_failure_that_passes_is_read_again_on_the_next_request(web, tmp_path, reader):
+    """잠깐의 읽기 실패(다른 프로세스가 DB 를 잠갔다) 뒤에는 **다음 요청이 다시 읽고 다시 계산한다** — 쓰기가 없어도.
+    고치기 전: 실패한 읽기가 0행이어서 그 요청이 빈 목록 200 이었다. 실패한 계산을 그대로 들고 있으면 누가 쓸 때까지 503 이다."""
+    c = web()
+    before = _lines(_read(c, reader), reader)
+    if not before:
+        pytest.fail("전제 깨짐: 처음 읽기가 비었습니다")
+    proxy = _f44_fail_reads("SELECT * FROM asset_row")      # 목록 읽기만 — 변경 횟수는 읽힌다
+    _f15b_other_connection(tmp_path, "put")                 # 다른 연결의 쓰기 → 다음 요청이 다시 계산을 시작한다
+    failed = _read(c, reader)
+    assert _f44_store_says(failed) and "database is locked" in failed.text, (failed.status_code, failed.text[:240])
+    proxy.on = False
+    again = _read(c, reader)
+    assert again.status_code == 200 and set(before) <= set(_lines(again, reader)), (again.status_code, again.text[:200])
+
+
+def test_f44_a_database_error_while_reading_one_asset_is_not_blamed_on_the_asset(web, monkeypatch):
+    """자산 하나를 읽다가 난 **DB 오류**는 그 자산의 본문 탓이 아니다 — '그 자산을 고쳐 넣거나 지워 주세요' 라고 하지 않는다.
+    고치기 전: `_stored_asset` 이 모든 예외를 본문 탓으로 돌렸다(문장을 보내는 단계의 오류는 삼켜지지 않고 여기까지 왔다)."""
+    import sqlite3
+    from otai import api
+    c = web()
+    _f15b_fail_on(monkeypatch, api.CTX["repo"], "SELECT body_json FROM asset_row WHERE", sqlite3.OperationalError("disk I/O error"))
+    seen = {u: c.get(f"/api/assets/{FW48}/{u}") for u in ("findings", "mindmap")}
+    assert {u: (_f44_store_says(r), "disk I/O error" in r.text) for u, r in seen.items()} == dict.fromkeys(seen, (True, True)), \
+        {u: r.text[:200] for u, r in seen.items()}
+
+
+def test_f44_control_a_stored_body_the_engine_cannot_read_is_still_blamed_on_the_asset(web):
+    """대조군(F23): 본문 탓인 것은 여전히 그 자산과 고치는 길을 말한다 — DB 오류만 갈랐다."""
+    r = web([FW48, FW49], prepare=_stored_unreadable_row).get(f"/api/assets/{FW49}/findings")
+    assert r.status_code == 503 and FW49 in r.text and "고쳐 넣거나 지워 주세요" in r.text
+
+
+def test_f44_control_a_statement_without_rows_still_reads_as_no_rows(tmp_path):
+    """대조군: 행을 돌려주지 않는 문장(DDL · 쓰기)을 `query` 로 보내면 예전처럼 빈 목록이다 — 삼키던 예외 가운데 이것만 오류가
+    아니다(PostgreSQL 의 psycopg 는 그런 문장의 fetchall 에 예외를 낸다 — tests/test_postgres.py 가 본다)."""
+    from otai.db import Conn
+    conn = Conn(str(tmp_path / "c.db"))
+    try:
+        assert conn.query("CREATE TABLE t (a INTEGER)") == [] and conn.one("INSERT INTO t (a) VALUES (1)") is None
+        conn.commit()
+        assert [r["a"] for r in conn.query("SELECT a FROM t")] == [1]
+    finally:
+        conn.close()
+
+
+def _f44_reader_holds_the_file(db: str):
+    """다른 연결이 그 SQLite 파일을 **읽는 트랜잭션 안에** 있다 — 그동안 쓰는 연결의 COMMIT 은 `database is locked` 다
+    (읽는 쪽의 잠금이 풀려야 파일에 쓴다). 흉내가 아니라 SQLite 자신의 실패다."""
+    import sqlite3
+    other = sqlite3.connect(db, isolation_level=None)
+    other.execute("BEGIN")
+    if other.execute("SELECT COUNT(*) FROM asset_row").fetchone()[0] < 1:
+        pytest.fail("전제 깨짐: 읽을 행이 없습니다")
+    return other
+
+
+def test_f44_a_commit_that_fails_leaves_nothing_pending_on_the_connection(tmp_path):
+    """COMMIT 이 실패한 묶음은 **되돌린다.** 고치기 전: 실패한 묶음의 문장이 연결에 열린 채 남아, 호출자는 예외를 받았는데
+    같은 연결의 다음 쓰기가 commit 할 때 함께 올라갔다 — 그 사이 같은 연결의 읽기(전수 계산)는 저장되지 않은 자산을 봤다."""
+    import sqlite3
+    from otai.repo import Repo
+    db = str(tmp_path / "r.db")
+    r = Repo(db)
+    try:
+        r.put(_real_copy("t-seed"), AS_OF)
+        r.conn.execute("PRAGMA busy_timeout = 50")           # 잠긴 파일을 5초 기다리지 않는다
+        other = _f44_reader_holds_the_file(db)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):      # 전제: COMMIT 이 잠김으로 실패한다
+                r.put(_real_copy("t-failed"), AS_OF)
+        finally:
+            other.close()
+        seen_by_the_same_connection = sorted(x["asset_id"] for x in r.list())
+        r.put(_real_copy("t-next"), AS_OF)
+        fresh = Repo(db)
+        try:
+            durable, count = sorted(x["asset_id"] for x in fresh.list()), fresh.changes
+        finally:
+            fresh.close()
+        assert (seen_by_the_same_connection, durable, count) == (["t-seed"], ["t-next", "t-seed"], 2)
+    finally:
+        r.close()
+
+
+def test_f44_control_a_commit_that_succeeds_keeps_the_bundle(tmp_path):
+    """대조군: 읽는 연결이 없으면 같은 쓰기가 그대로 들어간다."""
+    from otai.repo import Repo
+    db = str(tmp_path / "r.db")
+    r = Repo(db)
+    try:
+        r.put(_real_copy("t-seed"), AS_OF)
+        r.conn.execute("PRAGMA busy_timeout = 50")
+        r.put(_real_copy("t-kept"), AS_OF)
+        assert (sorted(x["asset_id"] for x in r.list()), r.changes) == (["t-kept", "t-seed"], 2)
+    finally:
+        r.close()
+
+
+def _f44_drop_the_count_row(r) -> None:
+    """다른 도구가 변경 횟수 행을 지웠다(표를 비우고 자산만 되살렸다 등)."""
+    r.conn.execute("DELETE FROM repo_change")
+    r.conn.commit()
+
+
+@pytest.mark.parametrize("write", ["put", "delete"])
+def test_f44_a_write_restores_a_missing_change_count_row(tmp_path, write):
+    """변경 횟수 행이 없어도 쓰기는 수를 **올린다** — 고치기 전: `UPDATE … WHERE name=…` 가 0행을 고치고 말없이 지나가,
+    그 뒤의 쓰기를 웹이 끝내 몰랐다(읽는 쪽은 없는 행을 0 으로 읽었다 — 늘 0 이다)."""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        r.put(_real_copy("t-a"), AS_OF)
+        _f44_drop_the_count_row(r)
+        r.put(_real_copy("t-b"), AS_OF) if write == "put" else r.delete("t-a")
+        first = r.conn.one("SELECT n FROM repo_change WHERE name = 'asset_row'")
+        r.put(_real_copy("t-c"), AS_OF)
+        assert (first and first["n"], r.changes) == (1, 2)
+    finally:
+        r.close()
+
+
+def test_f44_a_missing_change_count_row_is_not_read_as_zero(web):
+    """행이 없으면 '0번 바뀌었다' 가 아니라 **모른다** — 웹은 이유를 말하는 503 이고, 다음 쓰기가 행을 되살리면 다시 답한다.
+    고치기 전: 0 으로 읽어 200 이었다."""
+    from otai import api
+    c = web()
+    if c.get("/api/actions").status_code != 200:
+        pytest.fail("전제 깨짐: 행동 큐가 답하지 않습니다")
+    _f44_drop_the_count_row(api.CTX["repo"])
+    resp = c.get("/api/actions")
+    assert resp.status_code == 503 and "변경 횟수" in resp.text, (resp.status_code, resp.text[:200])
+    posted = c.post("/api/assets", json=_real_copy("t-new"))      # 쓰는 요청도 앞에서 수를 읽는다 — 저장소에 직접 쓴다
+    assert posted.status_code == 503
+    api.CTX["repo"].put(_real_copy("t-new"), AS_OF)
+    again = c.get("/api/actions")
+    assert again.status_code == 200 and "t-new" in _lines(again, "actions"), (again.status_code, again.text[:200])
+
+
+def test_f44_control_with_the_row_in_place_a_write_counts_once(tmp_path):
+    """대조군: 행이 있으면 쓰기 한 번에 정확히 1 이 오른다 — 되살리는 문장이 한 번 더 올리지 않는다."""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        seen = [r.changes]
+        r.put(_real_copy("t-a"), AS_OF)
+        seen.append(r.changes)
+        r.delete("t-a")
+        seen.append(r.changes)
+        assert seen == [0, 1, 2]
+    finally:
+        r.close()
+
+
+def _f44_join(threads, seconds: float = 20.0) -> None:
+    """스레드가 끝나기를 기다리되 **끝없이 기다리지 않는다.** 남아 있으면 그 이름을 말하며 실패한다(스레드는 daemon 이라
+    테스트 프로세스를 붙잡지 않는다)."""
+    for t in threads:
+        t.join(seconds)
+    stuck = [t.name for t in threads if t.is_alive()]
+    assert stuck == [], f"끝나지 않은 스레드: {stuck}"
+
+
+def test_f44_control_a_writer_that_fails_inside_its_bundle_undoes_only_its_own_work(tmp_path):
+    """Task 29 · 30 검토의 시나리오: 연결 하나를 두 스레드가 쓴다. A 는 자산 행을 넣고 변경 횟수를 올리기 직전에 서 있고,
+    그때 B 의 쓰기가 **묶음 안에서** 실패한다. 잠금이 없던 때는 B 의 rollback 이 A 의 넣은 행을 지웠다(A 는 성공을 돌려줬는데
+    자산은 남지 않았고 수만 올랐다 — 실측 `durable ['seed'] · 1 -> 2`). 지금: B 는 A 가 끝날 때까지 연결을 만지지 못하고,
+    A 의 자산과 수는 남고 B 의 것은 하나도 남지 않는다."""
+    import sqlite3
+    import threading
+    from otai.repo import Repo
+    db = str(tmp_path / "r.db")
+    r = Repo(db)
+    r.put(_real_copy("t-seed"), AS_OF)
+    at_hold, release, log, out = threading.Event(), threading.Event(), [], {}
+    real = r.conn.execute
+
+    def execute(sql, args=()):
+        me = threading.current_thread().name
+        log.append((me, " ".join(sql.split()[:3])))
+        if "repo_change SET" in sql:
+            if me == "f44-A" and not at_hold.is_set():
+                at_hold.set()                    # A: 자산 행은 보냈고 수와 commit 은 아직이다
+                release.wait(20)
+            if me == "f44-B":
+                raise sqlite3.OperationalError("심은 실패")     # B: 자산 행을 보낸 뒤 묶음 안에서 실패한다
+        return real(sql, args)
+
+    r.conn.execute = execute
+
+    def write(name, asset_id):
+        try:
+            out[name] = "returned %s" % r.put(_real_copy(asset_id), AS_OF)
+        except Exception as exc:
+            out[name] = "raised %s: %s" % (type(exc).__name__, exc)
+
+    a = threading.Thread(target=write, args=("A", "t-A"), name="f44-A", daemon=True)
+    b = threading.Thread(target=write, args=("B", "t-B"), name="f44-B", daemon=True)
+    try:
+        a.start()
+        if not at_hold.wait(10):
+            pytest.fail("전제 깨짐: A 가 묶음 한가운데에 오지 않았습니다")
+        b.start()
+        b.join(0.5)
+        b_waited, b_touched = b.is_alive(), [what for who, what in log if who == "f44-B"]
+        release.set()
+        _f44_join([a, b])
+    finally:
+        release.set()
+        del r.conn.execute
+        r.close()
+    fresh = Repo(db)
+    try:
+        durable, count = sorted(x["asset_id"] for x in fresh.list()), fresh.changes
+    finally:
+        fresh.close()
+    assert (b_waited, b_touched) == (True, []), "B 가 A 의 묶음 한가운데에서 연결을 만졌습니다"
+    assert out == {"A": "returned t-A", "B": "raised OperationalError: 심은 실패"}
+    assert (durable, count) == (["t-A", "t-seed"], 2)
+    assert [what for who, what in log if who == "f44-B"][:2] == ["SELECT created_as_of FROM", "INSERT INTO asset_row"]
+
+
+def test_f44_control_a_policy_read_before_an_approval_cannot_put_the_old_policy_back(web, sandbox, monkeypatch):
+    """Task 29 검토의 경쟁: T1 이 승인 **전의** 정책 파일을 읽고 견주기 직전에 서 있다. 그 사이 새 정책이 승인되고 T2 가 요청한다.
+    읽고 견주는 일이 한 번에 한 요청이 아니던 때는 T2 가 새 정책으로 계산을 시작한 뒤 T1 이 옛 정책을 되돌려 놓아, T2 가 옛 정책으로
+    만든 200 을 받았다(실측). 지금: T2 는 T1 이 견줄 때까지 기다리고, 새 정책의 답(FW49 = P3 · stale)을 받는다."""
+    import threading
+    from otai import api
+    c = web()
+    first = c.get("/api/actions")
+    if first.status_code != 200:
+        pytest.fail("전제 깨짐: 행동 큐가 답하지 않습니다")
+    before, old = _lines(first, "actions").get(FW49), api.CTX["policy"].version
+    real_policy, real_find = api.active_policy, api.find_exposure
+    state = {"hold_policy": False, "hold_sweep": False}
+    t1_read, t1_go, sweep_held, sweep_go = (threading.Event() for _ in range(4))
+
+    def slow_policy(path):
+        p = real_policy(path)
+        if state["hold_policy"]:
+            state["hold_policy"] = False
+            t1_read.set()
+            t1_go.wait(30)
+        return p
+
+    def held_find(asset, **kw):
+        if state["hold_sweep"]:
+            state["hold_sweep"] = False
+            sweep_held.set()
+            sweep_go.wait(30)
+        return real_find(asset, **kw)
+
+    monkeypatch.setattr(api, "active_policy", slow_policy)
+    monkeypatch.setattr(api, "find_exposure", held_find)
+    web.gates.extend([t1_go, sweep_go])
+    out = {}
+    t1 = threading.Thread(target=lambda: out.__setitem__("t1", c.get("/api/actions")), name="f44-t1", daemon=True)
+    t2 = threading.Thread(target=lambda: out.__setitem__("t2", c.get("/api/actions")), name="f44-t2", daemon=True)
+    try:
+        state["hold_policy"] = True
+        t1.start()
+        if not t1_read.wait(10):
+            pytest.fail("전제 깨짐: T1 이 정책 읽기에 오지 않았습니다")
+        _approve(sandbox, "data", freshness_days=SHORT)
+        new = real_policy(sandbox / "data").version
+        if new == old:
+            pytest.fail("전제 깨짐: 승인이 정책 버전을 바꾸지 않았습니다")
+        state["hold_sweep"] = True
+        t2.start()
+        t2_swept_while_t1_held = sweep_held.wait(1.0)
+        t1_go.set()
+        sweep_go.set()
+        _f44_join([t1, t2], 60)
+    finally:
+        t1_go.set()
+        sweep_go.set()
+    got_t2 = _lines(out["t2"], "actions").get(FW49)
+    assert before == [("P4", "not_affected_confirmed")] and not t2_swept_while_t1_held
+    assert (out["t2"].status_code, got_t2, api.CTX["policy"].version) == (200, [("P3", "stale")], new)
+    assert _lines(c.get("/api/actions"), "actions").get(FW49) == [("P3", "stale")]

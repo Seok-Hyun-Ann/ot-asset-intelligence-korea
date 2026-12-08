@@ -27,6 +27,15 @@ def is_postgres(dsn: str) -> bool:
     return str(dsn).startswith(PG_PREFIXES)
 
 
+class StoreReadError(RuntimeError):
+    """저장소에서 읽다가 실패했다 — **읽은 것이 전부인지 알 수 없다** (ADR-052 F44).
+
+    DB 가 낸 오류(다른 프로세스의 잠금 · 디스크 · 돌려주지 못하는 행)를 `Conn.query` 가 이 하나로 바꿔 올린다. 그전에는
+    그 오류를 삼키고 빈 목록을 돌려줬다 — 자산 12대가 든 저장소가 '자산 0대' 로 읽혔고 빈 행동 큐가 200 으로 나갔다.
+    `ValueError` 가 아니다: 입력 오류가 아니고(웹의 400 이 아니다), 그 자산의 본문 탓도 아니다('고쳐 넣으라' 가 아니다).
+    """
+
+
 class Row(dict):
     """sqlite3.Row 와 psycopg dict_row 를 같은 모양으로 쓴다."""
     def __getitem__(self, k):
@@ -87,12 +96,17 @@ class Conn:
             return cur
 
     def query(self, sql: str, args: Sequence = ()) -> List[Row]:
+        """읽는 문장 하나. **읽다가 난 DB 오류는 `StoreReadError` 로 올린다 — 빈 목록으로 바꾸지 않는다** (ADR-052 F44).
+        행을 돌려주지 않는 문장(DDL · 쓰기)만 빈 목록이다 — 그런 문장에는 커서의 `description` 이 없다(두 엔진 같다).
+        psycopg 는 그런 문장의 `fetchall()` 에 예외를 낸다; 그전에는 그 하나를 넘기려고 모든 예외를 삼켰다."""
         with self._lock:                      # 보내고 받는 것까지 한 번에 — 그 사이에 다른 문장이 끼지 않는다
-            cur = self.execute(sql, args)
             try:
+                cur = self.execute(sql, args)
+                if cur.description is None:
+                    return []
                 rows = cur.fetchall()
-            except Exception:
-                return []
+            except self.driver_error as exc:
+                raise StoreReadError("%s: %s" % (type(exc).__name__, " ".join(str(exc).split())[:200])) from exc
         return [Row(r) if self.pg else Row({k: r[k] for k in r.keys()}) for r in rows]
 
     def one(self, sql: str, args: Sequence = ()) -> Optional[Row]:
@@ -118,16 +132,35 @@ class Conn:
             self.commit()
 
     def commit(self):
-        """SQLite 의 commit. 묶음(`atomic`) 안에서는 아무것도 하지 않는다 — 묶음이 끝날 때 한 번 올린다."""
+        """SQLite 의 commit. 묶음(`atomic`) 안에서는 아무것도 하지 않는다 — 묶음이 끝날 때 한 번 올린다.
+        commit 이 실패하면 되돌린다 (`_commit_or_roll_back`)."""
         with self._lock:
             if not self.pg and self._depth == 0:
+                self._commit_or_roll_back()
+
+    def _commit_or_roll_back(self):
+        """SQLite: commit 하고, **실패하면 되돌린 뒤** 그 예외를 올린다 (ADR-052 F44).
+
+        commit 이 실패해도(`database is locked` — 다른 연결이 읽는 중) SQLite 의 트랜잭션은 열린 채 남는다. 되돌리지
+        않으면 호출자는 예외를 받았는데 그 문장들이 같은 연결의 다음 commit 에 함께 올라가고, 그 사이 이 연결의 읽기는
+        저장되지 않은 행을 본다. 되돌리기까지 실패하면 그 예외는 버리고 commit 의 예외를 올린다.
+        """
+        with self._lock:
+            try:
                 self._c.commit()
+            except BaseException:
+                try:
+                    self._c.rollback()
+                except Exception:             # noqa: BLE001 — 올릴 것은 commit 의 예외다
+                    pass
+                raise
 
     @contextmanager
     def atomic(self):
         """여러 문장을 **한 묶음**으로 쓴다 — 전부 들어가거나 하나도 들어가지 않는다 (ADR-052 F15b).
 
-        SQLite 는 블록이 끝날 때 commit, 예외로 나가면 rollback 이다. PostgreSQL 연결은
+        SQLite 는 블록이 끝날 때 commit, 예외로 나가면 rollback 이다 — **commit 이 실패해도 rollback 이다** (ADR-052
+        F44). PostgreSQL 연결은
         `autocommit=True` 라 문장마다 따로 커밋된다 — 그래서 여기서는 명시적인 트랜잭션 블록
         (`BEGIN … COMMIT`)을 연다.
 
@@ -149,7 +182,7 @@ class Conn:
                     except BaseException:
                         self._c.rollback()
                         raise
-                    self._c.commit()
+                    self._commit_or_roll_back()
             finally:
                 self._depth -= 1
 
@@ -165,6 +198,14 @@ class Conn:
             import psycopg
             return (psycopg.errors.RaiseException, psycopg.errors.IntegrityError)
         return (sqlite3.IntegrityError,)
+
+    @property
+    def driver_error(self):
+        """이 엔진의 드라이버가 내는 오류의 뿌리 — `query` 가 이것만 `StoreReadError` 로 바꾼다."""
+        if self.pg:
+            import psycopg
+            return (psycopg.Error,)
+        return (sqlite3.Error,)
 
 
 # --------------------------------------------------------------------------

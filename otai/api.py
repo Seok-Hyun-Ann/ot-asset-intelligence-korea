@@ -26,7 +26,7 @@ from .ask import apply_answer, next_question
 from .attack import EDGE_TYPE_TECHNIQUES, find_bundle, load_attack
 from .csaf import load_advisory
 from .csvimport import apply_report, build_report
-from .db import is_postgres
+from .db import StoreReadError, is_postgres
 from .exposure import find as find_exposure
 from .identity import could_match, index_advisory
 from .kev import find_snapshot, load_kev
@@ -247,6 +247,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             "gen": gen, "policy": policy, "changes": changes,
             "state": "계산 중", "done": 0, "total": 0, "pairs": 0, "skipped": 0,
             "evaluated": 0, "no_match": 0, "rows": [], "error": None, "seconds": 0.0,
+            # 실패의 까닭이 '저장소를 읽지 못했다' 인가 (ADR-052 F44) — 그 자산을 고칠 일이 아니고, 다음 요청이 다시 읽는다
+            "store_unread": False,
             # 표 4: 노출·구성 위험은 자산 단위이고 권고문과 무관하다
             "exposures": [], "questions": [],
         }
@@ -323,10 +325,16 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 cond.notify_all()
         except Exception as exc:                      # 실패해도 서버는 살아 있어야 한다
             why = str(exc)
-            if at is not None and str(at) not in why:     # 모르는 method 는 스스로 자산을 말한다 (F12)
+            unread = isinstance(exc, StoreReadError)
+            if unread:
+                # 저장소가 행을 돌려주지 못했다 (ADR-052 F44). 그전에는 그 읽기가 0행이어서 여기 오지 않고 '완료' 였다 —
+                # 자산 없이. 그 자산의 본문 탓이 아니므로 '고쳐 넣으라' 고 하지 않는다.
+                if at is not None:
+                    why = "%s (자산 %s 을(를) 읽던 중)" % (why, at)
+            elif at is not None and str(at) not in why:   # 모르는 method 는 스스로 자산을 말한다 (F12)
                 why = "자산 %s 을(를) 읽거나 판정하지 못했습니다 (%s: %s)" % (at, type(exc).__name__, why)
             with cond:
-                rec.update(state="실패", error=why[:300])
+                rec.update(state="실패", error=why[:300], store_unread=unread)
                 cond.notify_all()
 
     def _worker() -> None:
@@ -379,6 +387,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         띄워 둔 채 `otai policy approve` · `rollback` 한 것이 다음 요청부터 닿는다. 저장소는
         **DB 의 변경 횟수를 다시 읽어** 견준다: 다른 프로세스 · 다른 연결이 넣거나 지운 것도 다음
         요청부터 닿는다 (ADR-052 F15b). 읽지 못하면 '바뀌지 않았다' 로 치지 않는다 — `StoreUnread`.
+
+        **저장소를 읽지 못해 실패한 계산은 다음 요청이 다시 시작한다** (ADR-052 F44 · 요청의 앞에서만). 그 실패는 저장소나
+        정책이 바뀌어야 풀리는 것이 아니다 — 잠깐의 잠금이면 다시 읽으면 된다. 들고 있으면 누가 쓸 때까지 503 이다.
         """
         with sync_lock:
             try:
@@ -395,7 +406,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 rec = live["sweep"]
                 if pol.version != CTX["policy"].version:
                     CTX["policy"] = pol
-                if rec["policy"].version != pol.version or rec["changes"] != changes:
+                read_again = rec["state"] == "실패" and rec["store_unread"] and not quiet
+                if rec["policy"].version != pol.version or rec["changes"] != changes or read_again:
                     _start_generation(changes)
 
     def _in_step(request: Request):
@@ -435,6 +447,11 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         with cond:
             cond.wait_for(lambda: live["sweep"]["state"] != "계산 중", timeout=SWEEP_WAIT_SECONDS)
             rec = live["sweep"]
+        if rec["state"] == "실패" and rec["store_unread"]:
+            # 읽지 못한 자산을 빼고 답하지 않는다 (ADR-052 F44). 다음 요청의 `_sync` 가 다시 계산을 시작한다.
+            raise HTTPException(
+                503, "전수 계산이 저장소를 읽지 못해 멈췄습니다: %s — 읽지 못한 자산을 빼고 답하지 않습니다. "
+                     "다시 요청하면 다시 읽고 계산합니다" % rec["error"])
         if rec["state"] == "실패":
             raise HTTPException(
                 503, "전수 계산에 실패했습니다: %s — 원인을 고치면(그 자산을 고쳐 넣거나 지우면) "
@@ -460,6 +477,14 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         return JSONResponse(status_code=503,
                             content={"detail": "저장된 자산을 읽지 못했습니다: %s" % exc})
 
+    @app.exception_handler(StoreReadError)
+    async def _store_unread(_request, exc):
+        # 저장소가 행을 돌려주지 못했다 (ADR-052 F44). 읽은 것만으로 답하면 읽지 못한 자산이 '없는 자산' 이 된다 —
+        # 목록에서 사라지고, 가져오기는 있는 자산을 새 자산으로 보고 덮어쓴다. 이유 없는 500 도 아니다.
+        return JSONResponse(status_code=503, content={
+            "detail": "저장소를 읽지 못했습니다 (%s) — 읽은 것이 전부인지 알 수 없어 답하지 않습니다. "
+                      "다시 요청하면 다시 읽습니다" % exc})
+
     # ---------------------------------------------------------------- 공통
     def _adv(advisory_id: str):
         for a in advisories:
@@ -471,8 +496,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         """저장된 자산을 엔진이 읽는 모양으로. 없으면 None. 읽지 못하면 이유 없는 500 이 아니라 자산을 말하는 503 (ADR-052 F23)."""
         try:
             return repo.asset(asset_id)
-        except UnknownMethod:
-            raise                               # 위의 처리기가 자산과 값을 말하는 503 으로 바꾼다 (F12)
+        except (UnknownMethod, StoreReadError):
+            # 위의 처리기들이 503 으로 바꾼다 — 모르는 method 는 자산과 값을(F12), DB 오류는 저장소를 말한다(F44).
+            # DB 오류를 아래로 보내면 '그 자산을 고쳐 넣거나 지워 주세요' 라는 틀린 안내가 나간다.
+            raise
         except Exception as exc:
             # 검사가 생기기 전에 들어온, 엔진이 읽지 못하는 행 — 고쳐 넣거나 지우면 풀린다
             raise HTTPException(

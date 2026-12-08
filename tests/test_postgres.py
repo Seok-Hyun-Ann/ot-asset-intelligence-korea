@@ -92,3 +92,193 @@ def test_pg_web_app_serves_actions(pg_dsn, sandbox, monkeypatch):
         for key in ("repo", "store"):
             if api.CTX.get(key) is not None:
                 api.CTX[key].close()
+
+
+# ── 아래는 **실제 PostgreSQL** 에서만 볼 수 있는 것 — 트랜잭션 · 잠금 · 변경 횟수 (ADR-052 F15b · F15c · F44).
+#    0.5단계에서는 서버 없이 흉내 연결로 문장의 순서만 봤다.
+@pytest.fixture
+def pg_private(pg_dsn):
+    """이 테스트만 쓰는 스키마의 DSN. 표가 전부 그 안에 생기고 끝나면 스키마째 지운다 — 같은 DB 를 쓰는 다른 테스트
+    (`test_pg_web_app_serves_actions` 는 자산이 정확히 12대여야 한다)와 섞이지 않고, 변경 횟수를 정확한 수로 볼 수 있다."""
+    import psycopg
+    schema = "t_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(pg_dsn, autocommit=True) as c:
+        c.execute(f'CREATE SCHEMA "{schema}"')
+    try:
+        yield pg_dsn + ("&" if "?" in pg_dsn else "?") + "options=-csearch_path%3D" + schema
+    finally:
+        with psycopg.connect(pg_dsn, autocommit=True) as c:
+            c.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+def _pg_body(asset_id: str) -> dict:
+    return {"asset_id": asset_id, "asset_type": "plc", "location": {"factory": "f1", "zone": "z1"}}
+
+
+def _pg_ids(repo) -> list:
+    return sorted(r["asset_id"] for r in repo.list())
+
+
+def _pg_fresh(dsn: str) -> tuple:
+    """다른 연결(다른 프로세스 · 다시 시작한 서버)이 보는 것 — (자산 id, 변경 횟수)."""
+    from otai.repo import Repo
+    other = Repo(dsn)
+    try:
+        return _pg_ids(other), other.changes
+    finally:
+        other.close()
+
+
+def test_pg_control_a_statement_without_rows_reads_as_no_rows(pg_private):
+    """행을 돌려주지 않는 문장을 `query` 로 보내면 빈 목록이다. psycopg 는 그런 문장의 `fetchall()` 에
+    `ProgrammingError: the last operation didn't produce records` 를 낸다 — `Conn.query` 가 삼키던 예외의 원래 까닭이다."""
+    from otai.db import Conn
+    conn = Conn(pg_private)
+    try:
+        assert conn.query("CREATE TABLE t (a INTEGER)") == [] and conn.one("INSERT INTO t (a) VALUES (1)") is None
+        assert [r["a"] for r in conn.query("SELECT a FROM t")] == [1]
+    finally:
+        conn.close()
+
+
+def test_pg_a_read_that_fails_is_a_store_read_error(pg_private):
+    """읽다가 난 DB 오류는 엔진과 무관하게 `StoreReadError` 하나다 — 웹이 그것을 '저장소를 읽지 못했습니다' 503 으로 답한다.
+    PostgreSQL 에서는 오류가 문장을 보내는 순간 나서 삼켜지지 않았다(빈 목록이 되지 않았다) — 다만 종류가 드라이버의 것이라
+    웹이 가려내지 못했다. 진짜 오류를 낸다: 다른 연결이 표를 지운다."""
+    import psycopg
+    from otai.repo import Repo
+    r = Repo(pg_private)
+    try:
+        r.put(_pg_body("pg-a"), support.AS_OF)
+        with psycopg.connect(pg_private, autocommit=True) as other:
+            other.execute("DROP TABLE asset_row")
+        seen = {}
+        for name, read in (("list", r.list), ("count", r.count), ("body", lambda: r.body("pg-a"))):
+            try:
+                seen[name] = ("returned", read())
+            except Exception as exc:                # noqa: BLE001
+                seen[name] = (type(exc).__name__, "asset_row" in str(exc))
+        assert seen == dict.fromkeys(("list", "count", "body"), ("StoreReadError", True)), seen
+        assert r.changes == 1                       # 실패한 읽기 뒤에도 연결은 쓸 수 있다
+    finally:
+        r.close()
+
+
+def test_pg_control_a_commit_that_fails_rolls_the_bundle_back_and_the_connection_goes_on(pg_private):
+    """COMMIT 이 실패하는 묶음(미뤄 둔 제약이 COMMIT 때 걸린다)은 통째로 되돌려지고, 같은 연결의 다음 묶음은 그대로 들어간다.
+    SQLite 쪽은 이 일을 `Conn` 이 직접 한다(ADR-052 F44) — PostgreSQL 은 서버가 되돌리고 psycopg 가 블록을 닫는다."""
+    import psycopg
+    from otai.repo import Repo
+    r = Repo(pg_private)
+    try:
+        r.conn.script("CREATE TABLE deferred_t (k INTEGER, CONSTRAINT deferred_u UNIQUE (k) DEFERRABLE INITIALLY DEFERRED)")
+        r.put(_pg_body("pg-seed"), support.AS_OF)
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with r.conn.atomic():
+                r.put(_pg_body("pg-failed"), support.AS_OF)
+                r.conn.execute("INSERT INTO deferred_t (k) VALUES (1)")
+                r.conn.execute("INSERT INTO deferred_t (k) VALUES (1)")
+                assert _pg_ids(r) == ["pg-failed", "pg-seed"]          # 묶음 안에서는 보인다 — 실패는 COMMIT 에서 난다
+        assert (r.conn._depth, _pg_ids(r), r.changes) == (0, ["pg-seed"], 1)
+        r.put(_pg_body("pg-next"), support.AS_OF)
+        assert _pg_fresh(pg_private) == (["pg-next", "pg-seed"], 2)
+    finally:
+        r.close()
+
+
+def test_pg_control_a_bundle_inside_a_bundle_is_one_transaction(pg_private):
+    """묶음 안에서 연 묶음(`put` 안의 변경 횟수 · `import_dirs` 안의 `put`)은 바깥 묶음과 **한 트랜잭션**이다 — 바깥이
+    실패하면 안쪽이 끝낸 것도 남지 않는다. 묶음 안의 문장 하나가 서버에서 실패해도(0 으로 나누기) 같다."""
+    import psycopg
+    from otai.repo import Repo
+    r = Repo(pg_private)
+    try:
+        r.put(_pg_body("pg-seed"), support.AS_OF)
+        with pytest.raises(RuntimeError, match="바깥"):
+            with r.conn.atomic():
+                r.put(_pg_body("pg-in-1"), support.AS_OF)
+                r.put(_pg_body("pg-in-2"), support.AS_OF)
+                raise RuntimeError("바깥 묶음의 실패")
+        with pytest.raises(psycopg.errors.DivisionByZero):
+            with r.conn.atomic():
+                r.put(_pg_body("pg-in-3"), support.AS_OF)
+                r.conn.execute("SELECT 1/0")
+        assert _pg_fresh(pg_private) == (["pg-seed"], 1)
+        with r.conn.atomic():
+            r.put(_pg_body("pg-in-4"), support.AS_OF)
+            r.delete("pg-seed")
+        assert _pg_fresh(pg_private) == (["pg-in-4"], 3)
+    finally:
+        r.close()
+
+
+def test_pg_control_a_writer_that_fails_inside_its_bundle_undoes_only_its_own_work(pg_private):
+    """연결 하나를 두 스레드가 쓴다(웹의 요청 스레드들). A 는 자산 행을 보내고 변경 횟수를 올리기 직전에 서 있고, 그때 B 의
+    쓰기가 묶음 안에서 **서버의 오류로** 실패한다. psycopg 연결은 문장 하나하나만 줄 세운다 — 잠금이 없으면 B 의 문장은 A 의
+    트랜잭션 안으로 들어가고 B 의 실패가 A 의 것까지 되돌린다. 지금: B 는 A 가 끝날 때까지 기다리고, A 의 것만 남는다."""
+    import threading
+    from otai.repo import Repo
+    r = Repo(pg_private)
+    r.put(_pg_body("pg-seed"), support.AS_OF)
+    at_hold, release, log, out = threading.Event(), threading.Event(), [], {}
+    real = r.conn.execute
+
+    def execute(sql, args=()):
+        me = threading.current_thread().name
+        log.append((me, " ".join(sql.split()[:3])))
+        if "repo_change SET" in sql:
+            if me == "pg-A" and not at_hold.is_set():
+                at_hold.set()
+                release.wait(20)
+            if me == "pg-B":
+                return real("SELECT 1/0")           # B: 자산 행을 보낸 뒤 묶음 안에서 서버가 오류를 낸다
+        return real(sql, args)
+
+    r.conn.execute = execute
+
+    def write(name, asset_id):
+        try:
+            out[name] = "returned %s" % r.put(_pg_body(asset_id), support.AS_OF)
+        except Exception as exc:                    # noqa: BLE001
+            out[name] = "raised %s" % type(exc).__name__
+
+    a = threading.Thread(target=write, args=("A", "pg-A"), name="pg-A", daemon=True)
+    b = threading.Thread(target=write, args=("B", "pg-B"), name="pg-B", daemon=True)
+    try:
+        a.start()
+        assert at_hold.wait(10), "A 가 묶음 한가운데에 오지 않았습니다"
+        b.start()
+        b.join(0.5)
+        b_waited, b_touched = b.is_alive(), [what for who, what in log if who == "pg-B"]
+        release.set()
+        for t in (a, b):
+            t.join(20)
+        assert [t.name for t in (a, b) if t.is_alive()] == []
+    finally:
+        release.set()
+        del r.conn.execute
+        r.close()
+    assert (b_waited, b_touched) == (True, [])
+    assert out == {"A": "returned pg-A", "B": "raised DivisionByZero"}
+    assert _pg_fresh(pg_private) == (["pg-A", "pg-seed"], 2)
+
+
+@pytest.mark.parametrize("write", ["put", "delete"])
+def test_pg_a_write_restores_a_missing_change_count_row(pg_private, write):
+    """변경 횟수 행이 없어도 쓰기는 수를 올린다(되살린다) — 그리고 없는 행은 0 이 아니라 '읽지 못했다' 다 (ADR-052 F44)."""
+    from otai.repo import Repo
+    r = Repo(pg_private)
+    try:
+        r.put(_pg_body("pg-a"), support.AS_OF)
+        with r.conn.atomic():
+            r.conn.execute("DELETE FROM repo_change")
+        try:
+            missing = ("returned", r.changes)
+        except Exception as exc:                    # noqa: BLE001
+            missing = (type(exc).__name__, "변경 횟수" in str(exc))
+        r.put(_pg_body("pg-b"), support.AS_OF) if write == "put" else r.delete("pg-a")
+        first = r.conn.one("SELECT n FROM repo_change WHERE name = 'asset_row'")
+        r.put(_pg_body("pg-c"), support.AS_OF)
+        assert (missing, first and first["n"], _pg_fresh(pg_private)[1]) == (("StoreReadError", True), 1, 2)
+    finally:
+        r.close()
