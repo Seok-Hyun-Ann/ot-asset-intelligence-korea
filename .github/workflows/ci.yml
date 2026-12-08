@@ -29,11 +29,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[web,xlsx,dev]"
-      - name: pytest (건너뜀은 PostgreSQL 25개뿐이어야 한다 — 의존성이 빠져 조용히 건너뛰면 실패)
+      - name: pytest (건너뜀은 PostgreSQL 31개뿐이어야 한다 — 의존성이 빠져 조용히 건너뛰면 실패)
         shell: bash
         run: |
           python -m pytest -rxX | tee test.log
-          grep -qE "[ ,]25 skipped" test.log || { echo "건너뛴 테스트 수가 25 가 아닙니다"; exit 1; }
+          grep -qE "[ ,]31 skipped" test.log || { echo "건너뛴 테스트 수가 31 이 아닙니다"; exit 1; }
 
   postgres:
     runs-on: ubuntu-latest
@@ -57,11 +57,11 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install -e ".[web,dev]"
-      - name: pytest -m pg (25개 모두 통과해야 한다 — 실패·건너뜀·수집 0건이면 실패)
+      - name: pytest -m pg (26개가 통과하고 알려진 결함 F64 의 5개는 xfail 이어야 한다 — 실패·건너뜀·수집 0건이면 실패)
         shell: bash
         run: |
           python -m pytest -m pg -rs | tee pg.log
-          grep -qE "^25 passed" pg.log || { echo "PostgreSQL 테스트 25개가 모두 통과하지 않았습니다"; exit 1; }
+          grep -qE "^26 passed,.* 5 xfailed" pg.log || { echo "PostgreSQL 테스트가 26 passed, 5 xfailed 가 아닙니다"; exit 1; }
           if grep -qE "[0-9]+ skipped" pg.log; then echo "PostgreSQL 테스트가 건너뛰어졌습니다"; exit 1; fi
 
   frontend:

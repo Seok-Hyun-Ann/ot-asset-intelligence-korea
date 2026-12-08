@@ -5807,7 +5807,9 @@ def test_f41_a_device_declared_critical_with_zones_gets_h02(sandbox, source):
 @pytest.mark.parametrize("plc_rule", [{}, {"is_critical": False}], ids=["not-mentioned", "declared-not-critical"])
 def test_f41_control_a_device_not_declared_critical_does_not_get_h02(sandbox, source, plc_rule):
     """대조군: 같은 흐름에서 안전 중요를 선언하지 않았거나 '아니다' 라고 선언하면 H02 는 서지도 보류되지도 않는다 —
-    위 테스트의 H02 는 선언에서 온 것이다. (적지 않은 것을 '아니오' 로 읽는 것은 따로 올린 결함이다 — 이 과제는 바꾸지 않는다.)"""
+    위 테스트의 H02 는 선언에서 온 것이다. (적지 않은 것을 '아니오' 로 읽는 것은 따로 올린 결함이다 — 이 과제는 바꾸지 않는다.)
+    **`not-mentioned` 쪽은 지금의 동작을 적어 둔 것이다 — 알려진 결함 F55 를 고치면 그 두 매개변수가 실패한다. 그때 기대를
+    '보류'(H02 가 pending 에 남는다)로 고쳐 쓴다. `declared-not-critical` 쪽은 그대로다.**"""
     item = _f41_queue(sandbox, _f41_observe(sandbox, source, plc_rule), grants=["control_write"])
     assert "H02" not in item["fired_rules"] and [p["rule_id"] for p in item["pending_escalations"]] == []
     assert item["fired_rules"] == ["H03"] and item["bucket"] == "P1"

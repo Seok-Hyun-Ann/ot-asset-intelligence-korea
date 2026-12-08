@@ -11,6 +11,7 @@ import uuid
 import pytest
 
 import support
+from known_defects import known_defect
 
 pytestmark = pytest.mark.pg
 PG = os.environ.get("OTAI_TEST_PG", "")
@@ -355,3 +356,41 @@ def test_pg_put_many_writes_the_audit_row_inside_the_bundle(pg_private):
         r.close()
         s.close()
     assert (ids, count, events) == (["pg-m1", "pg-m2"], 2, [2])
+
+
+# ── F64 · PostgreSQL 의 TRUNCATE 는 행 단위 append-only 트리거를 건너뛴다 (알려진 결함 — ADR-052 '남은 알려진 결함')
+def _pg_rows_after(dsn: str, table: str, statement: str) -> tuple:
+    """표 다섯에 한 행씩 넣은 저장소에서 그 문장을 보낸다. (문장 전의 행 수, 뒤의 행 수, 거부한 오류의 이름 또는 None).
+    거부되면 묶음이 되돌려진다 — 행 수는 묶음 밖에서 다시 센다."""
+    s = support.store_with_rows(dsn)
+    try:
+        before = s.conn.one(f"SELECT COUNT(*) AS c FROM {table}")["c"]
+        refused = None
+        try:
+            with s.conn.atomic():
+                s.conn.execute(statement.format(t=table))
+        except s.conn.driver_error as exc:
+            refused = type(exc).__name__
+        return before, s.conn.one(f"SELECT COUNT(*) AS c FROM {table}")["c"], refused
+    finally:
+        s.close()
+
+
+@known_defect("F64")
+@pytest.mark.parametrize("table", support.APPEND_ONLY)
+def test_pg_append_only_tables_refuse_truncate(pg_private, table):
+    """append-only 는 '행을 고치거나 지울 수 없다' 다. `TRUNCATE` 는 표의 행을 전부 지우는 문장이다 — 거부돼야 하고 행이 남아야 한다.
+    지금: 옮겨 만든 트리거가 행 단위(`FOR EACH ROW` · UPDATE · DELETE)뿐이라 PostgreSQL 은 `TRUNCATE` 를 그대로 받아 표를 비운다
+    (SQLite 에는 `TRUNCATE` 가 없다). `otai/` 는 `TRUNCATE` 를 보내지 않는다 — DB 에 직접 닿는 사람 · 도구의 길이다.
+    (이 테스트만 쓰는 스키마에서 돈다 — 표가 비어도 다른 테스트의 행은 그대로다.)"""
+    before, after, refused = _pg_rows_after(pg_private, table, "TRUNCATE {t} CASCADE")
+    if before < 1:
+        pytest.fail(f"전제 깨짐: {table} 에 넣어 둔 행이 없습니다")
+    assert after == before and refused, (table, before, after, refused)
+
+
+def test_pg_control_delete_is_refused_in_the_same_harness(pg_private):
+    """대조군: 같은 방법으로 보낸 `DELETE` 는 다섯 표 모두 거부되고 행이 남는다 — 위 검사는 `TRUNCATE` 만의 구멍을 본다."""
+    for table in support.APPEND_ONLY:
+        before, after, refused = _pg_rows_after(pg_private, table, "DELETE FROM {t}")
+        assert before >= 1 and after == before and refused, (table, before, after, refused)
