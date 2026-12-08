@@ -501,6 +501,20 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
+    def _base_only(value, what: str) -> None:
+        """서버를 띄울 때의 기준 시점으로만 답하는 요청이 **다른 시점**을 받았으면 400 이다 (ADR-052 F49).
+
+        행동 큐와 렌즈 미리보기는 배경의 전수 계산(그 기준 시점 하나)을 읽는다. 예전에는 `as_of` 를 받고는
+        쓰지 않았다 — 2월을 물었는데 9월의 목록이 200 으로 나갔다. 요청마다 그 시점으로 전수 계산을 다시 하는
+        쪽(시점 비교가 그렇게 한다 — 느리다)은 고르지 않았다. 말없이 다른 시점으로 답하지 않는 것이 먼저다.
+        비워 두거나 서버의 기준 시점과 같은 값을 주면 전처럼 답한다.
+        """
+        if _when(value) != CTX["as_of"]:
+            raise HTTPException(
+                400, "%s 은(는) 서버를 띄울 때의 기준 시점(%s)으로만 답합니다 — as_of=%s 로는 답하지 않습니다. 다른 "
+                     "시점은 자산별 판정(/api/assets/<id>/findings?as_of=…)이나 시점 비교(/api/timeline/diff?before=…)"
+                     "로 보세요" % (what, CTX["as_of"], value))
+
     _at_cache: Dict[str, Tuple[list, object]] = {}
 
     def _at(as_of_v: str):
@@ -1018,7 +1032,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 as_of: str = None, topology: bool = True):
         # 적용성 판정은 스윕이 이미 끝냈다. 여기서는 관점(lens)과 경로 반영만
         # 다시 계산한다 — 그 둘은 값이 싸고 요청마다 달라진다.
-        _when(as_of)                    # 읽을 수 없는 as_of 는 여기서도 400 이다 (이 목록은 그 값을 쓰지 않는다)
+        _base_only(as_of, "행동 큐")     # 읽을 수 없는 as_of 도, 서버의 기준 시점과 다른 as_of 도 400 이다
         sweep = _sweep_now()
         items = []
         for row, asset, d, adv in sweep["rows"]:
@@ -1225,7 +1239,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     def decisions_preview(body: dict = Body(default={})):
         lens_a = body.get("lens_a", "default")
         lens_b = body.get("lens_b", "security")
-        _when(body.get("as_of"))        # 읽을 수 없는 as_of 는 400 이다 (이 미리보기는 그 값을 쓰지 않는다)
+        _base_only(body.get("as_of"), "렌즈 미리보기")
 
         # 적용성 판정은 스윕이 이미 끝냈다. 렌즈마다 다시 돌면 규모에서 18초씩 더 든다.
         # 여기서 다시 계산하는 것은 **우선순위뿐**이고, 그게 이 화면의 요점이다 —

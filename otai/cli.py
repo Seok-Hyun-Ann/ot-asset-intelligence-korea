@@ -31,7 +31,7 @@ from .paths import (ZERO_HOP_PHRASE, blocking_candidates, evaluate_reachability,
 from .priority import LENS_PRESETS, evaluate_priority, sort_queue
 from .queue_view import render_queue
 from .render import render_html
-from .timeline import check_as_of, kev_at
+from .timeline import advisories_at, check_as_of, kev_at, known_at
 from .topology import load_topology
 
 
@@ -54,6 +54,22 @@ def _kev(path, as_of):
     return kev_at(load_kev(snap), as_of) if snap else None
 
 
+def _known_advisories(advisories, as_of):
+    """**기준 시점에 이미 나와 있던 권고문만** 남긴다 (ADR-037 · ADR-052 F49). 뺀 것이 있으면 표준 오류에 한 줄로 말한다.
+
+    KEV 의 `_kev` 와 짝이다. 웹은 처음부터 `visible_at` 으로 걸렀고 명령줄은 읽은 권고문을 전부 썼다 —
+    `queue --as-of 2026-01-01` 이 2026-02-05 에 처음 나온 권고문으로 그 시점을 판정했다. 권고문을 읽어
+    판정하는 명령(`queue` · `report` · `controls` · `policy preview`)은 전부 이 함수를 거친다.
+    표준 출력에는 쓰지 않는다 — `--json` 출력과 골든이 그대로다.
+    """
+    kept, late = advisories_at(advisories, as_of)
+    if late:
+        ids = [a.advisory_id for a in late]
+        sys.stderr.write("기준 시점 %s 에는 아직 나오지 않은 권고문 %d건을 판정에 넣지 않았습니다: %s%s\n"
+                         % (as_of, len(ids), ", ".join(ids[:5]), " 외 %d건" % (len(ids) - 5) if len(ids) > 5 else ""))
+    return kept
+
+
 def _freshness(args, pol):
     """판정에 쓸 신선도(일). 못 받는 값이면 argparse 와 같은 모양의 한 줄을 쓰고 None (ADR-052 F14)."""
     try:
@@ -69,6 +85,13 @@ def _cmd_decide(args) -> int:
         return 2
     asset = load_asset(args.asset)
     advisory = load_advisory(args.advisory)
+    known = known_at(advisory, args.as_of)
+    if not known.usable:
+        # 한 쌍을 판정하라는 명령이다 — 뺄 목록이 없다. 그 시점에 없던 문서로 만든 카드를 내지 않고, 빈 출력으로
+        # '해당 없음' 처럼 보이게 하지도 않는다: 한 줄로 말하고 멈춘다 (ADR-052 F49).
+        raise InputError("권고문 %s 은(는) 기준 시점 %s 에는 아직 나오지 않은 문서입니다 (%s 공개) — 그 시점의 판정은 "
+                         "없습니다. 그 문서가 나온 뒤의 기준 시점을 주세요 (%s)"
+                         % (advisory.advisory_id, args.as_of, known.initial, Path(args.advisory).name))
     d = decide_applicability(asset, advisory, as_of=args.as_of, freshness_days=days)
     out = d.canonical_json() if args.json else render_text(d)
     sys.stdout.write(out + "\n")
@@ -102,7 +125,7 @@ def _cmd_queue(args) -> int:
     if days is None:
         return 2
     topo = load_topology(args.topology) if args.topology else None
-    advisories = [load_advisory(p) for p in args.advisory]
+    advisories = _known_advisories([load_advisory(p) for p in args.advisory], args.as_of)
     assets = []
     for pattern in args.assets:
         p = Path(pattern)
@@ -553,6 +576,7 @@ def _cmd_report(args) -> int:
         p = Path(pattern)
         for q in (sorted(p.glob("*.json")) if p.is_dir() else [p]):
             advisories.append(load_advisory(q))
+    advisories = _known_advisories(advisories, args.as_of)
 
     kev = _kev(args.kev, args.as_of)
     topo = load_topology(args.topology) if args.topology else None
@@ -635,17 +659,18 @@ def _cmd_controls(args) -> int:
     # 적용성 판정 — queue 와 같은 사전 필터를 거친다 (ADR-030)
     from .identity import could_match, index_advisory
     findings = []
+    loaded = []
     for pattern in (args.advisory or ()):
         p = Path(pattern)
-        for ap in (sorted(p.glob("*.json")) if p.is_dir() else [p]):
-            adv = load_advisory(ap)
-            if not could_match(asset, index_advisory(adv)):
-                continue              # 건너뛴 쌍은 no_known_match 로 확정이다
-            d = decide_applicability(asset, adv, as_of=args.as_of,
-                                     freshness_days=pol.freshness_days)
-            findings.append(evaluate_priority(
-                d, asset, kev=kev, max_cvss=_max_cvss(adv, d.cves),
-                topology=topo, lens="default", policy=pol))
+        loaded.extend(load_advisory(ap) for ap in (sorted(p.glob("*.json")) if p.is_dir() else [p]))
+    for adv in _known_advisories(loaded, args.as_of):
+        if not could_match(asset, index_advisory(adv)):
+            continue                  # 건너뛴 쌍은 no_known_match 로 확정이다
+        d = decide_applicability(asset, adv, as_of=args.as_of,
+                                 freshness_days=pol.freshness_days)
+        findings.append(evaluate_priority(
+            d, asset, kev=kev, max_cvss=_max_cvss(adv, d.cves),
+            topology=topo, lens="default", policy=pol))
 
     # 노출은 (발견, 질문) 튜플을 돌려준다 — 풀어서 넘긴다
     h02 = any("H02" in (f.fired_rules or ()) for f in findings)
@@ -1266,7 +1291,7 @@ def _cmd_policy(args) -> int:
         kev = _kev(None, args.as_of)
         topo = load_topology(args.topology) if args.topology else None
         rep = policy_preview(_load_assets(args.assets),
-                             [load_advisory(p) for p in args.advisory],
+                             _known_advisories([load_advisory(p) for p in args.advisory], args.as_of),
                              current, candidate, as_of=args.as_of, kev=kev, topology=topo)
         sys.stdout.write(rep.summary() + "\n")
         return 0

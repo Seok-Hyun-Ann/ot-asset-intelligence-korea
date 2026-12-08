@@ -161,6 +161,20 @@ def visible_at(advisories: Sequence, indexes: Sequence, as_of: str) -> List[Tupl
     return out
 
 
+def advisories_at(advisories: Sequence, as_of: str) -> Tuple[List, List]:
+    """권고문 목록을 (그 시점 판정에 넣을 것, 그 시점에는 아직 나오지 않은 것)으로 가른다 (ADR-052 F49).
+
+    `visible_at` 과 같은 규칙이다 — `known_at(...).usable`: **'아니오' 일 때만 뺀다.** 처음 나온 날을 모르는
+    문서는 남는다. 색인이 필요 없는 쪽(명령줄 · `ask` · 스크립트)이 쓴다. 웹은 `visible_at` 을 쓴다.
+    거르는 자리가 둘이면 한쪽을 빠뜨린다 — 명령줄이 그랬다: 웹은 걸렀고 명령줄은 기준 시점 뒤에 나온
+    권고문으로 그 시점을 판정했다.
+    """
+    kept, late = [], []
+    for adv in advisories:
+        (kept if known_at(adv, as_of).usable else late).append(adv)
+    return kept, late
+
+
 def kev_at(catalog, as_of: str):
     """그 시점까지 악용이 **알려져 있던** 항목만 남긴 KEV.
 

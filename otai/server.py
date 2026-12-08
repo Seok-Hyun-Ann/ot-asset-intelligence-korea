@@ -30,7 +30,7 @@ from .kev import find_snapshot, load_kev
 from .model import Asset, Identity
 from .policy import DEFAULT_POLICY
 from .priority import evaluate_priority
-from .timeline import kev_at
+from .timeline import advisories_at, kev_at
 from .topology import load_topology
 
 STATE = {"advisories": [], "kev": None, "topo": None, "as_of": "2026-09-11",
@@ -201,7 +201,8 @@ class Handler(BaseHTTPRequestHandler):
 def serve(advisories: List[Path], as_of: str, port: int = 8765,
           topology: Path = None, outdir: Path = None, open_browser: bool = True,
           policy=None) -> int:
-    STATE["advisories"] = [load_advisory(p) for p in advisories]
+    # 기준 시점에 이미 나와 있던 권고문만 쓴다 — 웹 API · 다른 명령과 같은 규칙 (ADR-037 · ADR-052 F49)
+    STATE["advisories"], late = advisories_at([load_advisory(p) for p in advisories], as_of)
     STATE["as_of"] = as_of
     # 띄울 때마다 다시 정한다 — 앞서 띄운 서버의 정책이 남아 있으면 안 된다.
     STATE["policy"] = policy or DEFAULT_POLICY
@@ -218,6 +219,8 @@ def serve(advisories: List[Path], as_of: str, port: int = 8765,
     sys.stdout.write("  권고문 %d건 · KEV %s · 기준 시점 %s\n"
                      % (len(STATE["advisories"]),
                         STATE["kev"].catalog_version if STATE["kev"] else "미로드", as_of))
+    if late:
+        sys.stdout.write("  기준 시점에는 아직 나오지 않은 권고문 %d건은 판정에 넣지 않습니다\n" % len(late))
     sys.stdout.write("  127.0.0.1 에만 열려 있습니다. 인증이 없으므로 외부에 노출하지 마세요.\n")
     sys.stdout.write("  멈추려면 Ctrl+C\n")
     sys.stdout.flush()

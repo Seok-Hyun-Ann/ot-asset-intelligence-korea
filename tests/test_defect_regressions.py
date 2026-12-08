@@ -6071,3 +6071,147 @@ def test_f43_control_an_observation_before_as_of_keeps_its_method(tmp_path):
     from datetime import date
     [comp] = _f43_asset(tmp_path, "project_file").as_of(date(2026, 9, 11)).components
     assert (comp.version_raw, comp.observed_at, comp.method) == ("48", "2026-08-20T09:00:00Z", "project_file")
+
+
+# ── F49 · 명령줄이 기준 시점 뒤에 나온 권고문으로 그 시점을 판정했다 · 웹의 두 목록은 받은 as_of 를 쓰지 않았다
+A2 = support.A2                       # ICSA-26-071-04 — 처음 나온 날 2026-03-10 (A1 은 2026-02-05)
+F49_BETWEEN = "2026-02-20"            # A1 은 나왔고 A2 는 아직 나오지 않은 날
+F49_S7 = "s7-1518-mfp-v316"           # A2 에 걸리는 예시 자산
+
+
+def _f49_run(sandbox: Path, *argv):
+    """실제 프로세스로 돌린다. 돌려주는 것: (종료 코드, 표준 출력, 표준 오류의 줄들)."""
+    rc, out, err = _o9_process(sandbox, *argv)
+    return rc, out, [ln for ln in err.splitlines() if ln.strip()]
+
+
+def _f49_first_dates(sandbox: Path) -> dict:
+    from otai.csaf import load_advisory
+    return {p: load_advisory(sandbox / p).initial_release_date[:10] for p in (A1, A2)}
+
+
+def test_f49_control_the_two_advisories_came_out_on_the_days_these_tests_assume(sandbox):
+    """대조군(전제): A1 은 2026-02-05, A2 는 2026-03-10 에 처음 나왔다 — 아래 테스트의 날짜가 여기에 기댄다."""
+    assert _f49_first_dates(sandbox) == {A1: "2026-02-05", A2: "2026-03-10"}
+
+
+def test_f49_queue_does_not_judge_with_an_advisory_that_was_not_out_yet(sandbox):
+    """`queue --as-of 2026-01-01` 은 2026-02-05 에 처음 나온 권고문으로 판정하지 않는다 — 목록에 그 줄이 없고, 표준 오류의
+    한 줄이 어느 문서를 뺐는지 말한다. 고치기 전: 그 권고문으로 fw48 을 판정한 줄이 나왔다(웹은 걸렀다 — ADR-037)."""
+    rc, out, lines = _f49_run(sandbox, "queue", "--assets", asset_path(FW48), "--advisory", A1, "--data", "empty",
+                              "--as-of", "2026-01-01")
+    assert rc == 0 and FW48 not in out and "ICSA-26-036-02" not in out, out[-400:]
+    assert len(lines) == 1 and "ICSA-26-036-02" in lines[0] and "2026-01-01" in lines[0] and "1건" in lines[0], lines
+
+
+def _f49_outputs(sandbox: Path, advisories) -> dict:
+    """기준 시점 2026-02-20 으로 판정하는 명령 넷의 출력(바이트). 권고문 목록만 바꿔 가며 견준다."""
+    tag = "x".join(Path(a).stem[-6:] for a in advisories)
+    got = {}
+    rc, out, _ = _f49_run(sandbox, "queue", "--assets", "fixtures/assets", "--advisory", *advisories, "--data", "empty",
+                          "--as-of", F49_BETWEEN, "--json")
+    got["queue --json"] = (rc, out)
+    rc, _, _ = _f49_run(sandbox, "report", "--assets", "fixtures/assets", "--advisory", *advisories, "--data", "empty",
+                        "--as-of", F49_BETWEEN, "--out", "out/f49-%s.csv" % tag)
+    got["report csv"] = (rc, (sandbox / ("out/f49-%s.csv" % tag)).read_bytes() if rc == 0 else b"")
+    rc, out, _ = _f49_run(sandbox, "controls", "--asset", asset_path(F49_S7), "--advisory", *advisories, "--data", "empty",
+                          "--as-of", F49_BETWEEN)
+    got["controls"] = (rc, out)
+    (sandbox / "f49-candidate.json").write_text(json.dumps({"hard_rule_floors": {"H01": "P0"}}), encoding="utf-8")
+    rc, out, _ = _f49_run(sandbox, "policy", "preview", "--candidate", "f49-candidate.json", "--assets", "fixtures/assets",
+                          "--advisory", *advisories, "--as-of", F49_BETWEEN)
+    got["policy preview"] = (rc, out)
+    if any(rc != 0 for rc, _ in got.values()):
+        pytest.fail("전제 깨짐: 명령 실패 %s" % {k: v[0] for k, v in got.items()})
+    return got
+
+
+def test_f49_a_past_as_of_gives_the_same_result_when_a_later_advisory_is_added(sandbox):
+    """**재현**: 기준 시점 2026-02-20 의 결과는 그 뒤(2026-03-10)에 나온 권고문을 더해도 같다 — `queue --json` · `report` 의
+    CSV · `controls` · `policy preview` 의 출력이 바이트까지 같다. 고치기 전: 나중에 나온 문서가 과거 시점의 목록에 줄을
+    더했고, `controls` 는 그 문서를 '권고문 1건 대조' 로 세어 점검 항목의 근거로 썼다."""
+    then, later = _f49_outputs(sandbox, [A1]), _f49_outputs(sandbox, [A1, A2])
+    assert [name for name in then if then[name] != later[name]] == []
+
+
+def test_f49_control_an_advisory_counts_from_the_day_it_came_out(sandbox):
+    """대조군: 그 권고문이 나온 날(2026-03-10)부터는 판정에 들어간다 — 같은 명령의 출력에 그 문서의 줄이 생기고,
+    표준 오류에 뺐다는 말이 없다. 위 테스트의 '같다' 가 그 문서를 언제나 빼서 나온 것이 아니다."""
+    argv = ["queue", "--assets", "fixtures/assets", "--advisory", A1, A2, "--data", "empty", "--json", "--as-of"]
+    rc, out, lines = _f49_run(sandbox, *argv, "2026-03-10")
+    assert rc == 0 and lines == [] and "ICSA-26-071-04" in {i["advisory_id"] for i in json.loads(out)}
+    rc, out, _ = _f49_run(sandbox, "decide", "--asset", asset_path(F49_S7), "--advisory", A2, "--data", "empty",
+                          "--as-of", "2026-03-10", "--json")
+    assert rc == 0 and json.loads(out)["evidence"]["advisory_id"] == "ICSA-26-071-04"
+
+
+def test_f49_decide_stops_on_an_advisory_that_was_not_out_yet(sandbox):
+    """`decide` 는 한 쌍을 판정한다 — 그 문서가 기준 시점에 없었으면 카드를 내지 않고 한 줄로 멈춘다(종료 코드 1 · 표준 출력
+    빈칸 · 어느 문서가 언제 나왔는지). 빈 출력 · 종료 코드 0 으로 '해당 없음' 처럼 보이게 하지 않는다. 판정 기록도 남기지 않는다."""
+    rc, out, lines = _f49_run(sandbox, "decide", "--asset", asset_path(F49_S7), "--advisory", A2, "--data", "empty",
+                              "--as-of", F49_BETWEEN, "--store", "f49-store.db")
+    assert rc == 1 and out == "" and len(lines) == 1, (rc, out[:200], lines[-2:])
+    assert all(w in lines[0] for w in ("ICSA-26-071-04", F49_BETWEEN, "2026-03-10", "아직 나오지 않은")), lines[0]
+    assert not (sandbox / "f49-store.db").exists()
+
+
+def test_f49_the_device_server_does_not_judge_with_an_advisory_that_was_not_out_yet(sandbox, monkeypatch):
+    """장치 입력 서버(`ask`)도 띄울 때의 기준 시점에 아직 나오지 않은 권고문을 판정 목록에 넣지 않고, 시작 안내에 뺀 건수를 적는다."""
+    from otai import server
+    from otai.model import load_asset
+
+    class NoSocket:
+        def __init__(self, *a, **k): pass
+        def serve_forever(self): pass
+        def server_close(self): pass
+
+    monkeypatch.setattr(server, "HTTPServer", NoSocket)
+    r = run_cli("ask", "--advisory", A1, A2, "--as-of", F49_BETWEEN, "--no-open")
+    if r.rc != 0:
+        pytest.fail("전제 깨짐: ask 실행 실패 %s %s" % (r.rc, r.err))
+    judged = [j["advisory"] for j in server.judge(load_asset(sandbox / asset_path(F49_S7)))["judgments"]]
+    assert judged == ["ICSA-26-036-02"] and "권고문 1건" in r.out and "아직 나오지 않은 권고문 1건" in r.out, (judged, r.out)
+
+
+def test_f49_control_an_advisory_without_a_first_date_is_kept(sandbox):
+    """대조군: 처음 나온 날이 적혀 있지 않은 권고문은 남는다 — 모르는 것을 '그때 없었다' 로 읽지 않는다(배제는 '아니오' 일 때만)."""
+    doc = support.load_body(A1)
+    doc["document"]["tracking"].pop("initial_release_date")
+    (sandbox / "f49-undated.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    rc, out, lines = _f49_run(sandbox, "queue", "--assets", asset_path(FW48), "--advisory", "f49-undated.json",
+                              "--data", "empty", "--as-of", "2026-01-01")
+    assert rc == 0 and FW48 in out and lines == [], (out[-300:], lines)
+
+
+def test_f49_the_web_lists_do_not_answer_another_as_of_in_silence(client):
+    """`/api/actions` 와 `POST /api/decisions/preview` 는 서버를 띄울 때의 기준 시점으로만 답한다 — 다른 시점을 주면 400 이고
+    그 까닭과 다른 시점을 볼 수 있는 요청을 말한다. 고치기 전: `as_of` 를 받고는 쓰지 않았다 — 2월을 물었는데 9월의 목록이
+    200 으로 나갔다."""
+    base = client.get("/api/actions").json()
+    got = {"actions": client.get("/api/actions?as_of=2026-02-01"),
+           "preview": client.post("/api/decisions/preview", json={"as_of": "2026-02-01"})}
+    wrong = {name: (r.status_code, r.json().get("detail") or (r.json() == base))
+             for name, r in got.items()
+             if r.status_code != 400 or not all(w in str(r.json().get("detail")) for w in (AS_OF, "2026-02-01", "/api/timeline/diff"))}
+    assert wrong == {}
+
+
+def test_f49_control_the_web_lists_answer_their_own_as_of(client):
+    """대조군: 같은 두 요청이 서버의 기준 시점을 주거나 비워 두면 전처럼 200 이고 같은 목록이다."""
+    base = client.get("/api/actions")
+    same = client.get("/api/actions?as_of=%s" % AS_OF)
+    assert base.status_code == same.status_code == 200 and base.json()["items"] == same.json()["items"] != []
+    assert [client.post("/api/decisions/preview", json=body).status_code for body in ({}, {"as_of": AS_OF}, {"as_of": ""})] == \
+        [200, 200, 200]
+
+
+@pytest.mark.parametrize("script", ["build_ui.py", "inventory.py"])
+def test_f49_scripts_judge_only_with_advisories_known_at_their_as_of(script):
+    """scripts/ 의 두 스크립트도 판정에 넣는 권고문을 기준 시점으로 거른다(`timeline.known_at` · `advisories_at`).
+    스크립트는 테스트에서 돌리지 않는다 — 소스 구조로 지킨다(F2 와 같다)."""
+    tree = ast.parse((REPO / "scripts" / script).read_text(encoding="utf-8"))
+    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "otai.timeline" for a in n.names}
+    called = {getattr(n.func, "id", getattr(n.func, "attr", "")) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    names = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "otai.timeline"
+             for a in n.names if a.name in ("known_at", "advisories_at", "visible_at")}
+    assert imported & {"known_at", "advisories_at", "visible_at"} and names & called, (sorted(imported), sorted(names))
