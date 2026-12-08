@@ -64,13 +64,21 @@ def test_the_documents_name_exactly_the_open_defects():
         assert "16개" not in text and "이 표가 빈 뒤에" not in text, doc
 
 
-def test_the_stage_1_gate_names_both_conditions():
-    """1단계를 시작하는 조건을 적는 곳마다 조건 **둘**을 적는다 — 표가 비는 것과, 테스트로 올리지 못한 열린 것 (가) 가 닫히는 것."""
+STAGE_1_FALSE_SAFE = ("F53", "F55", "F56", "F57", "F58", "F59", "F85")
+
+
+def test_the_stage_1_gate_names_the_false_safe_defects():
+    """1단계를 시작하는 조건을 적는 곳마다 같은 조건을 적는다 — 거짓 안전 아홉 개(표의 일곱과 테스트로 올리지 못한 열린 것
+    (가) 12 · 13)를 고친 뒤(2026-12-08 사용자 결정 — 그 전 조건은 '표가 비고 (가) 가 전부 닫힌 뒤' 였다). 표의 일곱은 표에
+    아직 있어야 한다 — 고쳐서 표에서 지우면 이 문장들도 같은 커밋에서 고친다."""
     import known_defects
+    assert set(STAGE_1_FALSE_SAFE) <= set(KNOWN_DEFECTS)
     for name, text in (("known_defects.py", known_defects.__doc__), ("ADR-052", _adr_open_list()),
                        ("README.md", (REPO / "README.md").read_text(encoding="utf-8")),
                        ("docs/VERIFICATION.md", (REPO / "docs/VERIFICATION.md").read_text(encoding="utf-8"))):
-        assert "1단계" in text and "테스트로 올리지 못한 열린 것" in text and "(가)" in text, name
+        flat = " ".join(text.replace("*", "").split())
+        assert "1단계" in flat and "거짓 안전 아홉 개를 고친 뒤" in flat and "(가) 12 · 13" in flat, name
+        assert all(fid in flat for fid in STAGE_1_FALSE_SAFE), name
 
 
 def _script(sandbox: Path, path: Path, *argv) -> tuple:
