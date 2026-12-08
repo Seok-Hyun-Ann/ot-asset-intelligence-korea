@@ -1763,7 +1763,9 @@ def _f80_answer(c) -> dict:
     return {k: v for k, v in r.json().items() if k != "seconds"}
 
 
-@known_defect("F80")
+# strict 가 아니다: 이 PC(Windows · WSL)에서는 매번 재현되지만 GitHub 의 Ubuntu 러너(3.11 · 3.13)에서는 재현되지 않아 통과했다 —
+# 비교 도중에 끼어든 요청이 정책을 다시 읽는 때와 배경 전수 계산이 겹치는 때가 실행 환경의 속도에 달려 있다. 결함은 그대로다.
+@known_defect("F80", strict=False)
 def test_f80_a_policy_change_in_the_middle_of_a_comparison_does_not_mix_two_policies(web, sandbox, monkeypatch):
     """시점 비교의 응답은 `policy_version` 을 싣는다 — 그 줄들이 그 정책으로 만들어졌다는 말이다. 비교를 계산하는 도중에 다른 요청이
     새로 승인된 정책을 읽어 들이면(정책은 요청마다 다시 읽는다 — F15), 계산은 한 정책으로 끝내야 한다(시작할 때의 것이든 새 것이든,
