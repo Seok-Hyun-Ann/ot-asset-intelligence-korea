@@ -17,7 +17,8 @@ from __future__ import annotations
 import html
 from typing import Dict, Optional, Sequence, Tuple
 
-from .paths import ZERO_HOP_PHRASE, AttackPath, BlockingCandidate, hop_limit_note, search_note
+from .paths import (ENTRY_BLOCK_PHRASE, ZERO_HOP_PHRASE, AttackPath, BlockingCandidate, hop_limit_note,
+                    search_note)
 from .topology import INFERRED, OBSERVED, UNKNOWN, Edge, Node, Topology
 
 # 레이아웃 상수 — 전부 고정. 난수도 물리 시뮬레이션도 없다.
@@ -253,6 +254,8 @@ def render_html(
                        % (_esc(b.edge.key), b.paths_cut, "개 이상" if b.at_least else "",
                           b.legitimate_flows_broken, _esc(b.remaining_text)))
         out.append("</table>")
+        if any(not p.hops for p in paths):
+            out.append("<div class='meta'>%s</div>" % _esc(ENTRY_BLOCK_PHRASE))
         out.append("<div class='meta'>점수 대신 정수 두 개로 제시합니다 — "
                    "\"경로 N개를 끊고 정상 통신 M개를 끊습니다\" (설계 원칙 P6).</div>")
 

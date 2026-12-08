@@ -226,6 +226,48 @@ def _require(items, name, label, attrs) -> tuple:
     return seq
 
 
+def _entry_point_blocking(r) -> Tuple[str, str]:
+    """진입점에 놓인 장비의 '차단 후보' 근거 줄과 화면 안내 (ADR-052 O12 · F48).
+
+    **"끊을 연결이 없습니다" 는 다 본 뒤에만 말한다**: 탐색이 끊기지 않았고(`truncated` · `closure_complete`),
+    홉 수 상한 없이 봐도 다른 진입점이 닿지 않고(`reach`), 목록에 한 홉 이상의 경로가 없을 때다. 전에는
+    목록에 그런 경로가 없다는 것만 봤다 — 다른 진입점이 6홉으로 닿거나(홉 수 밖) 탐색이 한도에 걸려도
+    "끊을 연결이 없습니다" 였다. 목록의 경로도 둘로 가른다: 다른 진입점에서 오는 경로와, 이 장비에서 나갔다가
+    되돌아오는 경로(`loops_back`) — 뒤의 것을 "다른 진입점에서 오는 경로" 라고 세지 않는다.
+
+    판정에 실린 값을 그대로 읽는다. 칸이 없으면 '없음' 으로 접지 않고 실패한다(`_require` 와 같은 원칙).
+    """
+    try:
+        listed = [p for p in tuple(r.confirmed_paths) + tuple(r.unconfirmed_paths) if p.hops]
+        reach, truncated, complete, max_hops = tuple(r.reach), r.truncated, r.closure_complete, r.max_hops
+    except AttributeError as exc:
+        raise TypeError("reachability 가 도달성 판정이 아니다 — %s. `paths.evaluate_reachability` 의 결과를 넘길 것." % exc) from exc
+    loops = [p for p in listed if p.loops_back]
+    others = [p for p in listed if not p.loops_back]
+    more = " 이상" if truncated else ""
+    # 닿기는 하는데 목록에 경로가 없는 다른 진입점 — 홉 수 밖이거나, 목록에 싣지 않는 길이거나, 열거가 거기까지 못 갔다
+    far = sorted((e, h) for e, h in reach if h > 0 and e not in {p.entry for p in others})
+    said = []
+    if others:
+        said.append("다른 진입점에서 이 장비로 오는 경로 %d개%s의 차단 후보를 셉니다." % (len(others), more))
+    if loops:
+        said.append("이 장비에서 나갔다가 되돌아오는 경로 %d개%s가 목록에 있습니다 — 다른 진입점에서 오는 경로가 "
+                    "아닙니다." % (len(loops), more))
+    if far:
+        said.append("진입점 %s 에서도 이 장비에 닿는 길이 있습니다(가장 짧은 것 %d홉) — %d홉까지의 경로 목록에는 없어 "
+                    "그 길의 차단 후보는 세지 못했습니다."
+                    % (", ".join(e for e, _ in far), min(h for _, h in far), max_hops))
+    if truncated or not complete:
+        said.append("경로 탐색이 한도에 걸려 끝까지 보지 못했습니다 — 다른 진입점에서 오는 경로가 더 있을 수 있습니다."
+                    + ("" if listed else " 끊을 연결이 없다고 단정하지 않습니다."))
+    if not said:
+        return "이 장비가 진입점이라 **끊을 연결이 없습니다** — 차단 후보가 없습니다.", "공격 경로"
+    said.append("다만 그 연결을 끊어도 이 장비는 진입점으로 남습니다." if others and len(said) == 1
+                else "차단 후보에 나오는 어느 연결을 끊어도 이 장비는 진입점으로 남습니다." if listed
+                else "어느 연결을 끊어도 이 장비는 진입점으로 남습니다.")
+    return " ".join(said), "공격 경로 → 차단 후보" if listed else "공격 경로"
+
+
 def _gather(asset, findings, exposures, reachability, capture_endpoints,
             words) -> Dict[str, List[Tuple[Optional[str], Optional[str]]]]:
     """근거를 **종류별로** 모은다.
@@ -318,18 +360,7 @@ def _gather(asset, findings, exposures, reachability, capture_endpoints,
             add("reachability",
                 "이 장비가 놓인 노드가 **진입점으로 선언돼 있습니다** — 공격자가 지나야 할 연결이 "
                 "없습니다 (0홉). %s." % affirm, "공격 경로")
-            more = [p for p in (tuple(getattr(reachability, "confirmed_paths", ()))
-                                + tuple(getattr(reachability, "unconfirmed_paths", ()))) if p.hops]
-            if more:
-                add("blocking_candidates",
-                    "다른 진입점에서 이 장비로 오는 경로 %d개%s의 차단 후보를 셉니다. 다만 그 연결을 "
-                    "끊어도 이 장비는 진입점으로 남습니다."
-                    % (len(more), " 이상" if getattr(reachability, "truncated", False) else ""),
-                    "공격 경로 → 차단 후보")
-            else:
-                add("blocking_candidates",
-                    "이 장비가 진입점이라 **끊을 연결이 없습니다** — 차단 후보가 없습니다.",
-                    "공격 경로")
+            add("blocking_candidates", *_entry_point_blocking(reachability))
         elif v is Tri.TRUE:
             add("reachability",
                 "바깥에서 이 장비까지 **모든 구간이 확인된 경로**가 있습니다 — %s."

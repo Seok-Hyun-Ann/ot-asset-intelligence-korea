@@ -26,8 +26,8 @@ from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve, e
                      load_policy, preview as policy_preview,
                      rollback as policy_rollback, save_policy)
 from .sources import compare_cvss, compare_products, link_advisories, provenance_table
-from .paths import (ZERO_HOP_PHRASE, blocking_candidates, evaluate_reachability, find_paths, hop_limit_note,
-                    search_note)
+from .paths import (ENTRY_BLOCK_PHRASE, LOOP_PHRASE, ZERO_HOP_PHRASE, blocking_candidates, evaluate_reachability,
+                    find_paths, hop_limit_note, search_note)
 from .priority import LENS_PRESETS, evaluate_priority, sort_queue
 from .queue_view import render_queue
 from .render import render_html
@@ -206,7 +206,9 @@ def _cmd_paths(args) -> int:
     else:
         L.append("경로 %d개" % len(paths))
     # 몇 홉까지 본 목록인지 늘 적는다 — 더 긴 경로는 여기 없다 (ADR-052 O13)
-    L.append("[범위] %s" % hop_limit_note(paths))
+    scope = hop_limit_note(paths)
+    if scope:
+        L.append("[범위] %s" % scope)
     # 목록이 전부가 아니면(홉 수 밖의 길 · 잘린 열거) 그렇다고 말한다 — '0개' 가 '없음' 이 아니다 (ADR-052 F18)
     note = search_note(paths)
     if note:
@@ -218,6 +220,8 @@ def _cmd_paths(args) -> int:
             L.append("      %s" % h.describe())
         if not p.hops:
             L.append("      %s" % ZERO_HOP_PHRASE)
+        if p.loops_back:
+            L.append("      %s" % LOOP_PHRASE)      # 다른 진입점에서 오는 경로가 아니다 (ADR-052 F47 · F48)
         if p.weakest is not None:
             L.append("      가장 약한 엣지: %s" % p.weakest.key)
     if blocks:
@@ -225,6 +229,8 @@ def _cmd_paths(args) -> int:
         L.append("차단 후보 (끊기는 공격 경로 / 영향받는 정상 통신)")
         for b in blocks:
             L.append("  %s" % b.describe())
+        if any(not p.hops for p in paths):
+            L.append("  %s" % ENTRY_BLOCK_PHRASE)
         L.append("  점수가 아니라 정수 두 개로 비교합니다 (설계 원칙 P6).")
     sys.stdout.write("\n".join(L) + "\n")
     return 0

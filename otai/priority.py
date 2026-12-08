@@ -237,11 +237,21 @@ def _external_zone(ctx: Context) -> Precondition:
                                 "진입점 %s 의 Purdue 레벨이 미상입니다 — 내부라고 "
                                 "단정하지 않습니다" % more[0].entry)
     if again:
+        # 닿는 길을 **본** 진입점과, 탐색이 한도에 걸려 닿는지조차 **보지 못한** 진입점을 가른다 (ADR-052 F48).
+        # 전에는 뒤의 것에도 "닿는 길이 있으나" 라고 했다 — 길이 하나도 없는 진입점에도.
+        seen = [e for e in again if e in reachable]
+        unseen = [e for e in again if e not in reachable]
+        said = []
+        if seen:
+            said.append("외부(또는 레벨 미상) 진입점 %s 에서 이 자산에 닿는 길이 있으나 확인된 경로가 "
+                        "아닙니다 (추론·미상 구간을 지나거나, %d홉 안에서 찾지 못했습니다)"
+                        % (", ".join(seen), ctx.policy.max_hops))
+        if unseen:
+            said.append("외부(또는 레벨 미상) 진입점 %s 에서 이 자산에 닿는 길이 있는지는 경로 탐색이 한도에 걸려 "
+                        "끝까지 보지 못했습니다" % ", ".join(unseen))
         return Precondition(
             "외부 상위 Zone 도달", Tri.UNKNOWN,
-            "외부(또는 레벨 미상) 진입점 %s 에서 이 자산에 닿는 길이 있으나 확인된 경로가 "
-            "아닙니다 (추론·미상 구간을 지나거나, %d홉 안에서 찾지 못했습니다) — 진입점이 모두 "
-            "내부라고 단정하지 않습니다" % (", ".join(again), ctx.policy.max_hops))
+            "%s — 진입점이 모두 내부라고 단정하지 않습니다" % " · ".join(said))
     return Precondition("외부 상위 Zone 도달", Tri.FALSE,
                         "확인 경로의 진입점이 모두 내부입니다")
 

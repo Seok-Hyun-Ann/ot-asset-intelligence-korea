@@ -7866,3 +7866,253 @@ def test_f47_control_blocking_candidates_on_a_truncated_listing(tmp_path, monkey
     assert (shared.paths_remaining, shared.remaining_text) == (0, remaining) and "1개 이상 차단" in shared.describe()
     assert len(_f18_brute(topo.without(other.edge.key), "T", 5)) == 1
     assert (other.paths_remaining, other.remaining_text, other.longer_remains) == (1, "1개 이상", False)
+
+
+# ── F48 · 진입점에 놓인 장비의 `controls` 근거와 경로 목록의 말이 확인하지 않은 것을 말한다
+F48_NOTHING_TO_CUT = "끊을 연결이 없습니다"
+F48_STAYS = "이 장비는 진입점으로 남습니다"
+
+
+def _f48_block(sandbox: Path, shape: str) -> str:
+    """F47_SHAPES 의 모양으로 `controls --json` 을 돌려 차단 후보 근거 줄 하나를 돌려준다(표준 둘이 같은 줄을 낸다)."""
+    edges, entries = F47_SHAPES[shape]
+    _, block, _ = _o12_basis(sandbox, edges, entries)
+    if len(block) != 1:
+        pytest.fail(f"전제 깨짐: 차단 후보 근거 줄이 {len(block)}개입니다 — {block}")
+    return block[0]
+
+
+def test_f48_controls_does_not_call_a_returning_route_a_route_from_another_entry(sandbox):
+    """진입점 T 뿐이고 T→A→T 로 되돌아오는 경로가 있다(탐침 S1): `controls` 가 그 경로를 '다른 진입점에서 이 장비로 오는
+    경로' 라고 세지 않는다 — 다른 진입점은 없다. 무엇인지 말하고, 끊어도 진입점으로 남는다고 말한다."""
+    line = _f48_block(sandbox, "S1-loop")
+    assert "다른 진입점에서 이 장비로 오는 경로" not in line, line
+    assert "이 장비에서 나갔다가 되돌아오는 경로 1개가 목록에 있습니다" in line and F48_STAYS in line, line
+    assert F48_NOTHING_TO_CUT not in line, line
+
+
+def test_f48_controls_names_another_entry_that_reaches_beyond_the_hop_limit(sandbox):
+    """다른 진입점 E 가 6홉으로 닿는다(5홉 목록에는 없다 · 탐침 S2): '끊을 연결이 없습니다' 가 아니다 — 그 진입점과 홉 수를
+    말하고, 목록 밖이라 차단 후보를 세지 못했다고 말한다. 노출 찾기는 같은 장비에 '6홉 더 긴 길' 을 말한다."""
+    line = _f48_block(sandbox, "S2-another-entry-beyond-hops")
+    assert F48_NOTHING_TO_CUT not in line, line
+    assert "진입점 E 에서도 이 장비에 닿는 길이 있습니다(가장 짧은 것 6홉)" in line, line
+    assert "5홉까지의 경로 목록에는 없어 그 길의 차단 후보는 세지 못했습니다" in line and F48_STAYS in line, line
+
+
+@pytest.mark.parametrize("entries,edges", [(("T", "Z"), [("Z", "B"), ("B", "C"), ("C", "T")]),
+                                           (("A", "T"), [("A", "B"), ("B", "C"), ("C", "T")])], ids=["S4", "S5"])
+def test_f48_controls_does_not_say_nothing_to_cut_when_the_search_was_cut(sandbox, monkeypatch, entries, edges):
+    """다른 진입점의 열거가 작업량 한도에 걸렸다(탐침 S4 · S5): 목록에 0홉 경로뿐이어도 '끊을 연결이 없습니다' 라고 하지
+    않는다 — 끝까지 보지 못했다고 말하고, 닿는다는 것을 아는 진입점(3홉)을 말한다."""
+    from otai import paths
+    monkeypatch.setattr(paths, "MAX_STEPS", 2)
+    reach, block, _ = _o12_basis(sandbox, edges, entries)
+    if len(block) != 1 or not reach or not all("진입점으로 선언" in ln for ln in reach):
+        pytest.fail(f"전제 깨짐: 진입점 장비의 근거 줄이 아닙니다 — {reach} {block}")
+    other = [e for e in entries if e != "T"][0]
+    assert F48_NOTHING_TO_CUT + "** — 차단 후보가 없습니다" not in block[0], block[0]
+    assert "경로 탐색이 한도에 걸려 끝까지 보지 못했습니다" in block[0], block[0]
+    assert "끊을 연결이 없다고 단정하지 않습니다" in block[0] and F48_STAYS in block[0], block[0]
+    assert "진입점 %s 에서도 이 장비에 닿는 길이 있습니다(가장 짧은 것 3홉)" % other in block[0], block[0]
+
+
+def test_f48_controls_says_a_capped_listing_is_at_least_and_not_everything(sandbox):
+    """다른 진입점의 경로 529개가 목록 상한을 넘는다(탐침 S3): `controls` 는 진입점 문장을 쓰고(F47 이 0홉 경로를 목록에 넣었다)
+    '499개 이상' 이라고 세며, 목록이 전부가 아니라고 말한다 — '이상' 만으로는 탐색이 한도에서 멈췄다는 것이 보이지 않는다."""
+    _f47_dense(sandbox)
+    r = run_cli("controls", "--asset", asset_path(FW48), "--advisory", A1, "--topology", "f47-dense.json", "--kev", KEV,
+                "--standards", "data/controls", "--as-of", AS_OF, "--data", "empty")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: controls 실행 실패 {r.rc} {r.err}")
+    assert "진입점으로 선언돼 있습니다" in r.out and O12_OLD_REACH not in r.out and O12_OLD_BLOCK not in r.out, r.out
+    assert "다른 진입점에서 이 장비로 오는 경로 499개 이상의 차단 후보를 셉니다." in r.out, r.out
+    assert "경로 탐색이 한도에 걸려 끝까지 보지 못했습니다 — 다른 진입점에서 오는 경로가 더 있을 수 있습니다." in r.out, r.out
+    assert F48_NOTHING_TO_CUT not in r.out and "끊을 연결이 없다고" not in r.out, r.out
+
+
+def test_f48_control_an_unconfirmed_route_from_another_entry_is_counted_too(sandbox):
+    """대조군: 다른 진입점에서 오는 경로가 추론 경로여도(확인되지 않은 쪽) 그 경로의 차단 후보를 센다고 말한다 — 문장은 전과 같다."""
+    _, block, _ = _o12_basis(sandbox, [("E", "T", {"status": "inferred"})], ("E", "T"))
+    assert block == ["다른 진입점에서 이 장비로 오는 경로 1개의 차단 후보를 셉니다. 다만 그 연결을 끊어도 이 장비는 "
+                     "진입점으로 남습니다."], block
+
+
+@pytest.mark.parametrize("shape", ["alone", "only-outgoing"])
+def test_f48_control_nothing_to_cut_is_still_said_after_a_complete_search(sandbox, shape):
+    """대조군: 탐색이 끊기지 않았고 어떤 길이로도 다른 진입점이 닿지 않으면 문장은 한 글자도 바뀌지 않는다."""
+    _, block, _ = _o12_shape(sandbox, shape)
+    assert block == ["이 장비가 진입점이라 **끊을 연결이 없습니다** — 차단 후보가 없습니다."], block
+
+
+def test_f48_controls_does_not_read_a_missing_field_as_nothing_to_cut():
+    """판정의 칸이 없는 객체를 넘기면 '끊을 연결이 없습니다' 로 접지 않고 실패한다(`_require` 와 같은 원칙) —
+    전에는 `getattr(…, ())` 의 빈 값이 '없음' 의 근거가 됐다."""
+    import types
+    from otai import controls
+    control = controls.Control(code="X-1", severity="", category="", our_scope="direct", gist=None,
+                               evidence_kind=("blocking_candidates",), note=None)
+    fake = types.SimpleNamespace(verdict=Tri.TRUE, cause="entry_point")
+    try:
+        got = controls.evidence_for(control, None, reachability=fake)
+    except TypeError as exc:
+        assert "reachability" in str(exc)
+        return
+    raise AssertionError(f"거부되지 않았습니다 — {got.basis}")
+
+
+# 경로 목록의 말 — `paths` · `render`
+def _f48_paths(sandbox: Path, shape: str, *extra) -> str:
+    edges, entries = F47_SHAPES[shape]
+    _f18_topology(sandbox, edges, entries=entries, name="f48.json")
+    r = run_cli("paths", "--topology", "f48.json", "--target", "T", "--as-of", AS_OF, "--data", "empty", "--top", "9", *extra)
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: paths 실행 실패 {r.rc} {r.err}")
+    return r.out
+
+
+def test_f48_paths_says_which_listed_route_returns_to_the_entry_point(sandbox):
+    """`paths`: 진입점에서 나갔다가 되돌아오는 경로 아래에 그렇다고 적고, 차단 후보 아래에 0홉 경로는 남는다고 적는다."""
+    out = _f48_paths(sandbox, "S1-loop")
+    if "경로 2개" not in out or "T -> A -> T" not in out or "차단 후보" not in out:
+        pytest.fail(f"전제 깨짐: {out}")
+    assert out.count("이 노드(진입점)에서 나갔다가 되돌아오는 경로입니다 — 다른 진입점에서 오는 경로가 아닙니다") == 1, out
+    assert out.count("이 노드는 진입점입니다 — 어느 연결을 끊어도 0홉 경로는 남습니다") == 1, out
+    lines = out.splitlines()
+    at = [i for i, ln in enumerate(lines) if "이 노드(진입점)에서 나갔다가 되돌아오는 경로입니다" in ln][0]
+    assert "--> T" in lines[at - 1], lines[at - 2:at + 1]         # 그 경로의 마지막 홉 바로 아래에 적는다
+
+
+def test_f48_render_says_the_zero_hop_route_survives_every_cut(sandbox):
+    """`render` 의 HTML 도 차단 후보 표 아래에 같은 말을 싣는다."""
+    edges, entries = F47_SHAPES["S0-another-entry"]
+    _f18_topology(sandbox, edges, entries=entries, name="f48.json")
+    r = run_cli("render", "--topology", "f48.json", "--target", "T", "--as-of", AS_OF, "--out", "out/f48.html",
+                "--no-attack", "--data", "empty")
+    html = (sandbox / "out/f48.html").read_text(encoding="utf-8") if r.rc == 0 else ""
+    if r.rc != 0 or "<h2>차단 후보</h2>" not in html:
+        pytest.fail(f"전제 깨짐: {r.rc} {r.err}")
+    assert html.count("이 노드는 진입점입니다 — 어느 연결을 끊어도 0홉 경로는 남습니다") == 1
+
+
+def test_f48_control_an_ordinary_target_gets_neither_sentence(sandbox):
+    """대조군: 진입점이 아닌 표적(E→T)의 `paths` · `render` 에는 두 문장이 없다."""
+    _f18_topology(sandbox, [("E", "T")], name="f48.json")
+    p = run_cli("paths", "--topology", "f48.json", "--target", "T", "--as-of", AS_OF, "--data", "empty")
+    r = run_cli("render", "--topology", "f48.json", "--target", "T", "--as-of", AS_OF, "--out", "out/f48c.html",
+                "--no-attack", "--data", "empty")
+    if p.rc != 0 or r.rc != 0 or "차단 후보" not in p.out:
+        pytest.fail(f"전제 깨짐: {p.rc} {r.rc} {p.out}")
+    html = (sandbox / "out/f48c.html").read_text(encoding="utf-8")
+    assert all("되돌아오는 경로" not in text and "0홉 경로는 남습니다" not in text for text in (p.out, html))
+
+
+def test_f48_the_hop_limit_note_does_not_say_where_the_limit_came_from(tmp_path):
+    """범위 문장과 주의 문장은 목록이 몇 홉까지 본 것인지만 말한다 — '정책의' 라고 하지 않는다. `scripts/demo.py` 는 승인된
+    정책이 아니라 엔진의 기본 홉 수로 찾은 목록을 `render` 에 넘긴다."""
+    from otai import paths
+    found = paths.find_paths(_f18_load(tmp_path, F18_CHAIN6), "T", as_of=AS_OF, max_hops=5)
+    scope, note = paths.hop_limit_note(found), paths.search_note(found)
+    if "5홉까지" not in scope or "더 긴 길이 있습니다" not in note:
+        pytest.fail(f"전제 깨짐: {scope} / {note}")
+    assert "정책" not in scope and "정책" not in note, (scope, note)
+    assert "max_hops" in scope and "max_hops(5홉)까지만 봅니다" in note, (scope, note)
+
+
+def test_f48_paths_prints_no_scope_line_when_there_is_no_scope_to_state(sandbox, monkeypatch):
+    """`paths` 는 범위 문장이 없으면(목록이 `PathList` 가 아니면) 줄을 적지 않는다 — '[범위] None' 을 찍지 않는다(`render` 는 전부터 그랬다)."""
+    from otai import cli
+    real = cli.find_paths
+    monkeypatch.setattr(cli, "find_paths", lambda *a, **k: tuple(real(*a, **k)))
+    out = _f48_paths(sandbox, "S0-another-entry")
+    if "경로 2개" not in out:
+        pytest.fail(f"전제 깨짐: {out}")
+    assert "None" not in out and "[범위]" not in out, out
+
+
+# '모름' 의 문장이 요구한 능력을 말한다
+def test_f48_the_unknown_sentence_names_the_capability_that_was_required(tmp_path):
+    """코드 실행을 요구한 판정의 '모름' 문장은 '코드 실행' 이라고 말한다 — 무엇을 요구했든 '제어 쓰기' 라고 하지 않는다."""
+    from otai.paths import why_unknown
+    topo = _f18_load(tmp_path, [("E", "T", F47_NET), ("E", "A")] + O13_CHAIN6[:-1] + [("F", "T", {"grants": ["code_exec"]})])
+    r = _f18_reach(topo, cap="code_exec")
+    if (r.verdict, r.cause, r.longer_hops) != (Tri.UNKNOWN, "no_capability_evidence", 6):
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.cause} {r.longer_hops}")
+    words = why_unknown(r)
+    assert "제어 쓰기" not in words, words
+    assert "그 길로 '코드 실행' 능력을 얻는다는 근거가 없습니다" in words, words
+    assert "'코드 실행' 능력을 얻는 더 긴 길이 있습니다 (가장 짧은 것 6홉" in words, words
+    assert getattr(r, "capability", None) == "code_exec"
+
+
+def test_f48_control_the_control_write_sentence_does_not_change(tmp_path):
+    """대조군: 제어 쓰기를 요구한 판정(노출 찾기 · H02)의 문장은 한 글자도 바뀌지 않는다."""
+    from otai.paths import why_unknown
+    r = _f18_reach(_f47_shape(tmp_path, "C-capable-chain-six-hops"), cap="control_write")
+    assert why_unknown(r) == ("닿는 길은 있으나 그 길로 제어 쓰기를 할 수 있다는 근거가 없습니다 — 다만 5홉 안에서만 본 것이고, "
+                              "제어 쓰기를 할 수 있는 더 긴 길이 있습니다 (가장 짧은 것 6홉 · 정책의 max_hops 를 6 이상으로 "
+                              "올리면 그 길까지 봅니다)")
+
+
+def test_f48_control_controls_says_the_device_is_not_in_the_topology(sandbox):
+    """대조군(문장 확인): 장비가 망 구성도에 없으면 `controls` 가 그렇다고 말한다 — '추론' 도 '닿지 않는다' 도 아니다."""
+    _f18_topology(sandbox, [("E", "T")], name="f48.json")          # 노드 T 의 자산은 fw48 이다 — fw49 는 없다
+    r = run_cli("controls", "--asset", asset_path(FW49), "--advisory", A1, "--topology", "f48.json", "--kev", KEV,
+                "--standards", "data/controls", "--as-of", AS_OF, "--data", "empty")
+    if r.rc != 0:
+        pytest.fail(f"전제 깨짐: controls 실행 실패 {r.rc} {r.err}")
+    assert "이 장비가 망 구성도에 없습니다 — 닿지 않는다고 단정하지 않습니다. 그래서" in r.out, r.out
+    assert "경로 일부가 추론이라" not in r.out and "닿는 길을 찾지 못했습니다. " not in r.out
+
+
+# H03 의 '모름' 이유 — 닿는 길을 본 진입점과 보지 못한 진입점
+def _f48_h03(topo, max_hops=5):
+    import dataclasses
+    from otai import priority
+    from otai.model import load_asset
+    from otai.policy import DEFAULT_POLICY
+    ctx = priority.Context(decision=support.decide(FW48), asset=load_asset(REPO / asset_path(FW48)), topology=topo,
+                           policy=dataclasses.replace(DEFAULT_POLICY, max_hops=max_hops))
+    found = priority._external_zone(ctx)
+    return found.value, found.evidence
+
+
+def test_f48_h03_does_not_say_a_route_exists_when_the_search_was_cut_before_finding_one(tmp_path, monkeypatch):
+    """내부 진입점 ENG 는 확인 경로 1홉, 외부 진입점 NET 은 어떤 길로도 닿지 않는다. 상태 수 한도에 걸려 끝까지 따라가지
+    못하면 H03 은 보류다 — 그 이유가 'NET 에서 닿는 길이 있으나' 라고 하지 않는다(길은 없다). '보지 못했다' 고 말한다."""
+    from otai import paths
+    topo = _f18_load(tmp_path, [("ENG", "T", F47_NET), ("NET", "A"), ("A", "B"), ("B", "C")], entries=("ENG", "NET"),
+                     levels={"ENG": 3.0, "NET": 5.0})
+    if _f48_h03(topo)[0] is not Tri.FALSE:
+        pytest.fail("전제 깨짐: 한도에 걸리지 않으면 H03 은 '아니오' 여야 합니다(NET 은 닿지 않는다)")
+    monkeypatch.setattr(paths, "MAX_STATES", 3)
+    r = _f18_reach(topo)
+    if r.verdict is not Tri.TRUE or r.closure_complete or "NET" in {e for e, _ in r.reach}:
+        pytest.fail(f"전제 깨짐: {r.verdict} · 끝까지 봄 {r.closure_complete} · {r.reach}")
+    value, why = _f48_h03(topo)
+    assert value is Tri.UNKNOWN, why
+    assert "닿는 길이 있으나" not in why, why
+    assert "진입점 NET 에서 이 자산에 닿는 길이 있는지는 경로 탐색이 한도에 걸려 끝까지 보지 못했습니다" in why, why
+    assert why.endswith("진입점이 모두 내부라고 단정하지 않습니다"), why
+
+
+def test_f48_control_h03_still_says_a_route_exists_for_an_entry_it_saw_reaching(tmp_path):
+    """대조군: 닿는 길을 본 외부 진입점(홉 수 밖 6홉)의 이유는 한 글자도 바뀌지 않는다."""
+    value, why = _f48_h03(_f18_load(tmp_path, **F18_TWO_ENTRIES))
+    assert (value, why) == (Tri.UNKNOWN, "외부(또는 레벨 미상) 진입점 NET 에서 이 자산에 닿는 길이 있으나 확인된 경로가 아닙니다 "
+                                         "(추론·미상 구간을 지나거나, 5홉 안에서 찾지 못했습니다) — 진입점이 모두 내부라고 "
+                                         "단정하지 않습니다")
+
+
+def test_f48_control_h03_is_pending_when_the_list_is_cut_and_the_outside_entry_reaches_only_by_inference(tmp_path, monkeypatch):
+    """대조군: 내부 진입점의 확인 경로가 목록 상한(4)을 다 채우고, 외부 진입점 NET 은 추론 엣지로만 닿는다 — 잘린 목록 때문에
+    다시 찾아도 확인 경로가 없으므로 H03 은 '아니오' 도 '예' 도 아닌 보류다."""
+    from otai import paths
+    monkeypatch.setattr(paths, "MAX_PATHS", 4)
+    topo = _f18_grid(tmp_path, width=2, status="observed", extra=[("NET", "T", {"status": "inferred"})],
+                     entries=("E", "NET"), levels={"E": 3.0, "NET": 5.0})
+    r = _f18_reach(topo)
+    if (r.verdict, r.truncated) != (Tri.TRUE, True):
+        pytest.fail(f"전제 깨짐: {r.verdict} · 잘림 {r.truncated}")
+    value, why = _f48_h03(topo)
+    assert value is Tri.UNKNOWN and "진입점 NET 에서 이 자산에 닿는 길이 있으나 확인된 경로가 아닙니다" in why, why

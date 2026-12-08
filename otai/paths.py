@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
-from .capability import CONTROL_WRITE, NETWORK, describe
+from .capability import CONTROL_WRITE, NETWORK, PHRASES, describe
 from .logic import Tri
 from .model import parse_ts
 from .topology import INFERRED, OBSERVED, UNKNOWN, Edge, Node, Topology
@@ -98,6 +98,10 @@ _START_CAPS = frozenset({NETWORK})
 
 #: 0홉 경로를 사람에게 보일 때의 말 (`paths` · `render`)
 ZERO_HOP_PHRASE = "이 노드가 진입점으로 선언돼 있습니다 — 지나야 할 연결이 없습니다 (0홉)"
+#: 진입점에 놓인 표적에서 나갔다가 되돌아오는 경로(`AttackPath.loops_back`)를 사람에게 보일 때의 말 (`paths`)
+LOOP_PHRASE = "이 노드(진입점)에서 나갔다가 되돌아오는 경로입니다 — 다른 진입점에서 오는 경로가 아닙니다"
+#: 진입점에 놓인 표적의 차단 후보 아래에 붙이는 말 (`paths` · `render`) — 0홉 경로는 어떤 엣지도 지나지 않는다
+ENTRY_BLOCK_PHRASE = "이 노드는 진입점입니다 — 어느 연결을 끊어도 0홉 경로는 남습니다 (남는 경로가 0 이 되지 않습니다)"
 
 
 def _freshness(edge: Edge, as_of_date: Optional[date]) -> float:
@@ -397,10 +401,14 @@ def hop_limit_note(paths: Sequence[AttackPath]) -> Optional[str]:
     2개 · 8홉에 10개). '더 긴 경로가 있을 때만' 적지 않고 **늘** 적는다: 더 긴 경로가 있는지 알려면
     홉 수를 끝없이 늘려 가며 다시 열거해야 하고 그 열거에도 한도가 있어, 조용하다는 것이 '더 없다'
     를 뜻하지 못한다. 목록의 범위는 값 하나로 언제나 참이다.
+
+    그 홉 수가 **어디서 왔는지는 말하지 않는다** (ADR-052 F48). 목록은 자기가 몇 홉까지 본 것인지만 안다 —
+    `paths` · `render` 명령은 승인된 정책의 값을 넘기지만 `scripts/demo.py` 는 엔진의 기본값으로 찾는다.
+    전에는 어느 쪽이든 "(정책의 max_hops)" 라고 적었다.
     """
     if not isinstance(paths, PathList):
         return None
-    return ("이 목록은 %d홉까지의 경로입니다 (정책의 max_hops) — 더 긴 경로가 있어도 여기에는 싣지 않습니다"
+    return ("이 목록은 %d홉까지의 경로입니다 (max_hops) — 더 긴 경로가 있어도 여기에는 싣지 않습니다"
             % paths.max_hops)
 
 
@@ -423,7 +431,7 @@ def search_note(paths: Sequence[AttackPath]) -> Optional[str]:
         if far:
             # 그 길이 열거되는 길인지는 여기서 모른다 — '올리면 찾는다' 고 약속하지 않는다 (ADR-052 O11)
             notes.append("진입점 %s 에서는 %d홉 안에 경로가 없지만 **더 긴 길이 있습니다** (가장 짧은 것 %d홉) — "
-                         "경로가 없다는 뜻이 아닙니다. 이 목록은 정책의 max_hops(%d홉)까지만 봅니다"
+                         "경로가 없다는 뜻이 아닙니다. 이 목록은 max_hops(%d홉)까지만 봅니다"
                          % (", ".join(e for e, _ in far), paths.max_hops, min(h for _, h in far),
                             paths.max_hops))
         if near:
@@ -459,6 +467,8 @@ class Reachability:
     longer_listable: bool = False
     #: 그 길이 목록에 실리지 않는 까닭 (`LONGER_*`). 실리는 길이거나 그런 길이 없으면 빈 문자열 (ADR-052 F47)
     longer_why: str = ""
+    #: 이 판정이 요구한 능력(`require_capability`). 요구하지 않았으면 None — '모름' 의 문장이 이 값으로 말한다 (ADR-052 F48)
+    capability: Optional[str] = None
 
 
 CAUSE_NO_TOPOLOGY = "no_topology"
@@ -479,15 +489,12 @@ LONGER_REUSE = "reuses_connection"          # 같은 연결을 두 번 지나야
 LONGER_THROUGH_TARGET = "through_target"    # 이 장비를 지나갔다가 되돌아온다 (목록의 경로는 처음 닿는 데서 끝난다)
 LONGER_UNCHECKED = "unchecked"              # 탐색 한도에 걸려 가리지 못했다
 
-#: 탐색이 끊겨서 '모름' 인 까닭들 — 받는 쪽은 이것을 '일부 구간이 추론' 으로 읽으면 안 된다
-CAUSES_NOT_SEARCHED = (CAUSE_BEYOND_HOPS, CAUSE_UNLISTED, CAUSE_SEARCH_CUT)
-
 #: 도달성이 '모름' 인 까닭을 **현업자의 말**로 (노출 찾기 · controls 가 쓴다, ADR-052 O11).
 #: 까닭마다 문장이 다르다 — 전부 "일부 구간이 추론" 이라고 하면, 추론 구간이 하나도 없는 망에서
 #: 사람은 없는 추론 구간을 찾으러 간다.
 _WHY_UNKNOWN = {
     CAUSE_UNCONFIRMED: "일부 구간이 추론이라 확정할 수 없습니다",
-    CAUSE_NO_CAPABILITY: "닿는 길은 있으나 그 길로 제어 쓰기를 할 수 있다는 근거가 없습니다",
+    CAUSE_NO_CAPABILITY: "닿는 길은 있으나 그 길로 %(can)s 근거가 없습니다",
     CAUSE_NO_ENTRY_POINT: "망 구성도에 진입점이 적혀 있지 않습니다 — 닿지 않는다고 단정하지 않습니다",
     CAUSE_EDGES_INCOMPLETE: "망 구성도의 연결 목록이 전부가 아닙니다 — 닿는 길을 보지 못했을 뿐입니다",
     CAUSE_BEYOND_HOPS: "%(hops)d홉 안에서는 닿는 길을 찾지 못했지만 탐색이 거기서 끊겼습니다 — "
@@ -500,12 +507,27 @@ _WHY_UNKNOWN = {
 }
 
 
+def _capability_words(r: "Reachability") -> Tuple[str, str]:
+    """이 판정이 요구한 능력을 현업자의 말로: ('…다는'(근거가 없다), '…는'(길이 있다)) (ADR-052 F48).
+
+    전에는 무엇을 요구했든 "제어 쓰기" 라고 했다. 노출 찾기 · H02 는 제어 쓰기를 요구하지만
+    `evaluate_reachability` 는 어떤 능력이든 받는다.
+    """
+    cap = getattr(r, "capability", None)
+    if cap == CONTROL_WRITE:
+        return "제어 쓰기를 할 수 있다는", "제어 쓰기를 할 수 있는"
+    if cap is None:
+        return "요구한 능력을 얻는다는", "요구한 능력을 얻는"
+    name = PHRASES.get(cap, cap)
+    return "'%s' 능력을 얻는다는" % name, "'%s' 능력을 얻는" % name
+
+
 def why_unknown(r: "Reachability") -> str:
     """'모름' 인 도달성의 까닭 한 문장(마침표 없음). 모르는 까닭 값이면 판정 이유를 그대로 돌려준다."""
     text = _WHY_UNKNOWN.get(r.cause)
     if not text:
         return r.reason
-    text = text % {"hops": r.max_hops}
+    text = text % {"hops": r.max_hops, "can": _capability_words(r)[0]}
     more = longer_words(r)
     return "%s — 다만 %s" % (text, more) if more else text
 
@@ -515,13 +537,13 @@ def longer_words(r: "Reachability") -> str:
 
     그 길이 있으면 그것이 다음 할 일이다 — 노출 찾기 · controls 가 '모름' 의 까닭 뒤에 붙인다 (ADR-052 O13).
     무엇이 있는지만 말한다: 추론 때문에 모르는 것이면 '모든 구간이 확인된 길', 능력 근거가 없어 모르는
-    것이면 '제어 쓰기를 할 수 있는 길' 이다. 뒤의 것은 그 길의 구간이 전부 확인된 것인지까지는 보지 않았다.
+    것이면 '제어 쓰기를 할 수 있는 길'(요구한 능력에 따라 다르다) 이다. 뒤의 것은 그 길의 구간이 전부 확인된 것인지까지는 보지 않았다.
     목록에 실리지 않는 길이면 **확인한 까닭만** 말하고(`longer_why`), 찾아보지 않은 것은 찾지 않았다고 말한다.
     """
     longer = getattr(r, "longer_hops", None)
     if longer is None:
         return ""
-    what = "모든 구간이 확인된" if r.cause == CAUSE_UNCONFIRMED else "제어 쓰기를 할 수 있는"
+    what = "모든 구간이 확인된" if r.cause == CAUSE_UNCONFIRMED else _capability_words(r)[1]
     if getattr(r, "longer_listable", False):
         return ("%d홉 안에서만 본 것이고, %s 더 긴 길이 있습니다 (가장 짧은 것 %d홉 · 정책의 "
                 "max_hops 를 %d 이상으로 올리면 그 길까지 봅니다)" % (r.max_hops, what, longer, longer))
@@ -692,7 +714,10 @@ def evaluate_reachability(
 
     `FALSE` 는 **아무것도 끊지 않은 탐색**에서만 나온다: 홉 수 상한 없이 끝까지 따라가도
     (`_closure`) 어느 진입점에서도 닿지 않을 때다. 홉 수는 '어디까지 열거하나' 이지 '어디부터
-    없다고 하나' 가 아니다 — 그래서 정책의 `max_hops` 를 올리면 '모름' 이 '확인' 으로 바뀐다.
+    없다고 하나' 가 아니다. 그래서 정책의 `max_hops` 를 올리면 '모름' 이 '확인' 으로 바뀔 **수 있다** —
+    늘 그런 것은 아니다: 목록에 싣지 않는 길(같은 연결을 두 번 지나는 길 · 표적을 지나갔다가 되돌아오는
+    길)로만 닿으면 올려도 '모름' 이고, 올린 뒤의 경로에 추론 구간이 있으면 역시 '모름' 이다. 어느 쪽인지는
+    이유 문장이 확인한 만큼 말한다 (ADR-052 O11 · O13 · F47).
 
     뒤의 두 줄이 ADR-045 에서 더해졌다. 셋째 줄(FALSE)이 그 둘을 함께 삼키고 있었다 —
     캡처에서 만든 토폴로지는 **진입점이 0개**이고(`capture.py` 는 그 값을 모른다),
@@ -731,7 +756,7 @@ def evaluate_reachability(
     entries = _entry_ids(topo, None)
     #: 받는 쪽이 '다 본 것인가' 를 알 수 있게 모든 답에 싣는다
     cut = dict(truncated=found.truncated, closure_complete=found.closure_complete,
-               reach=found.reach, max_hops=max_hops)
+               reach=found.reach, max_hops=max_hops, capability=require_capability)
 
     # 열거가 잘렸으면 목록에 확인 경로가 없다고 해서 확인 경로가 없는 것이 아니다. 관측 엣지만으로
     # (요구 능력이 있으면 그 능력으로) 닿는 경로가 하나라도 있는지 따로 찾는다 — 있으면 TRUE 다.
