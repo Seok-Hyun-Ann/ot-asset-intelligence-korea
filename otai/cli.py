@@ -564,6 +564,10 @@ def _cmd_report(args) -> int:
     """
     from .report import build
 
+    # **정책부터 본다** (ADR-052 F50). 승인된 정책이 안전 하한을 어기면 `_policy` 가 이유 한 줄로 멈추는데,
+    # 그 전에 아래의 진행 줄이 표준 출력에 나가 있었다 — 멈춘 명령의 표준 출력은 비어 있어야 한다.
+    pol = _policy(args)
+
     assets = []
     for pattern in args.assets:
         p = Path(pattern)
@@ -591,7 +595,7 @@ def _cmd_report(args) -> int:
                      % (len(objs), len(advisories), args.as_of))
     rep = build(bodies=bodies, assets=objs, advisories=advisories,
                 as_of=args.as_of, topology=topo, kev=kev,
-                policy=_policy(args), lens=args.lens)
+                policy=pol, lens=args.lens)
 
     out = Path(args.out)
     suffix = out.suffix.lower()

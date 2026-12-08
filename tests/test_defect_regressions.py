@@ -8116,3 +8116,52 @@ def test_f48_control_h03_is_pending_when_the_list_is_cut_and_the_outside_entry_r
         pytest.fail(f"전제 깨짐: {r.verdict} · 잘림 {r.truncated}")
     value, why = _f48_h03(topo)
     assert value is Tri.UNKNOWN and "진입점 NET 에서 이 자산에 닿는 길이 있으나 확인된 경로가 아닙니다" in why, why
+
+
+# ── F50 · `report` 가 승인된 정책을 보기 전에 '보고서를 만듭니다' 를 찍는다 — 어기는 정책에서 멈추는데 표준 출력이 비지 않는다
+def _f50_commands(sandbox: Path) -> dict:
+    """판정에 정책을 쓰는 명령 전부(`ask` 는 서버라 뺀다) — 이름 → (명령, 그 명령이 쓰는 파일 또는 None). 정책은 `pol/`(어기는 정책)."""
+    judged = ["--advisory", A1, "--kev", KEV, "--topology", TOPOLOGY, "--as-of", AS_OF, "--data", "pol"]
+    reports = {f"report-{fmt}": (["report", "--assets", "fixtures/assets", *judged, "--out", f"out/f50.{fmt}"], f"out/f50.{fmt}")
+               for fmt in ("csv", "html", "xlsx")}
+    return {
+        **reports,
+        "decide": (["decide", "--asset", asset_path(FW48), "--advisory", A1, "--as-of", AS_OF, "--data", "pol"], None),
+        "queue": (["queue", "--assets", "fixtures/assets", *judged], None),
+        "controls": (["controls", "--asset", asset_path(FW48), *judged], None),
+        "paths": (["paths", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF, "--data", "pol"], None),
+        "render": (["render", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", AS_OF, "--data", "pol",
+                    "--out", "out/f50.html"], "out/f50.html"),
+    }
+
+
+F50_COMMANDS = ["controls", "decide", "paths", "queue", "render", "report-csv", "report-html", "report-xlsx"]
+
+
+@pytest.mark.parametrize("command", F50_COMMANDS)
+def test_f50_a_policy_below_the_safety_floor_stops_the_command_before_it_prints(sandbox, command):
+    """안전 하한을 어기는 승인된 정책을 만나면 판정 명령은 이유 한 줄로 멈춘다(F3) — **표준 출력에는 아무것도 없고** 파일도 쓰지 않는다.
+    고치기 전: `report` 만 정책을 읽기 전에 '보고서를 만듭니다 — 자산 12대 …' 를 찍었다(멈추기는 했고 보고서 파일도 없었다)."""
+    _stuck_policy_dir(sandbox)
+    argv, written = _f50_commands(sandbox)[command]
+    r = run_cli(*argv)
+    if not (isinstance(r.rc, str) and "승인된 정책" in r.rc and "vendor_critical_cvss" in r.rc):
+        pytest.fail(f"전제 깨짐: 어기는 정책에서 멈추지 않았습니다 rc={r.rc!r} {r.err[-200:]}")
+    assert (r.out, written is not None and (sandbox / written).exists()) == ("", False), r.out[:200]
+
+
+def test_f50_report_under_a_policy_below_the_safety_floor_is_one_line_in_a_real_process(sandbox):
+    """실제 프로세스로: 표준 출력은 비고 · 표준 오류는 그 이유 한 줄 · 종료 코드 1 · 보고서 파일은 없다."""
+    _stuck_policy_dir(sandbox)
+    rc, out, lines = _o9_one_line(sandbox, lambda sb: _f50_commands(sb)["report-csv"][0])
+    assert (rc, out, len(lines)) == (1, "", 1) and "승인된 정책" in lines[0], (rc, out[:200], lines[-2:])
+    assert not (sandbox / "out" / "f50.csv").exists()
+
+
+def test_f50_control_report_with_a_usable_policy_still_announces_and_writes(sandbox):
+    """대조군: 쓸 수 있는 정책이면 `report` 는 전처럼 진행 줄을 찍고 보고서를 쓴다 — 위 검사가 '아무것도 못 한다' 로 통과한 것이 아니다."""
+    root = _stuck_policy_dir(sandbox)
+    (root / "current").write_text(GOOD_ID, encoding="utf-8")
+    argv, written = _f50_commands(sandbox)["report-csv"]
+    r = run_cli(*argv)
+    assert r.rc == 0 and r.out.startswith("보고서를 만듭니다 — 자산 12대") and (sandbox / written).is_file(), (r.rc, r.out[:200], r.err)
