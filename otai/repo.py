@@ -15,7 +15,9 @@ append-only 와 `/api/actions` 의 건수까지 확인한다. 두 엔진의 목�
 """
 from __future__ import annotations
 
+import fnmatch
 import json
+import os
 from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -79,7 +81,16 @@ LEVELS = [
 
 
 class SeedError(InputError):
-    """자산 폴더(`web --seed`)에 읽지 못하는 파일이 있다. `ValueError` 다 — 한 줄로 파일과 이유를 말한다."""
+    """자산 폴더(`web --seed`)를 넣을 수 없다 — **입력 탓이다**: 없는 폴더 · 목록을 읽을 수 없는 폴더 · 읽지 못하는 파일 ·
+    겹치는 `asset_id` (ADR-052 F17 · F17b · F46). 입력 오류(`InputError` ⊂ `ValueError`)라 명령줄이 한 줄로 말한다."""
+
+
+class SeedStoreError(RuntimeError):
+    """자산 폴더를 저장소에 넣다가 **입력 탓이 아닌** 까닭으로 실패했다 — 디스크 · 잠금 · 프로그램의 버그 (ADR-052 F46).
+
+    입력 오류가 아니다. 명령줄은 이것을 한 줄로 줄이지 않고(추적 출력은 이런 실패에 쓴다 — O9), 원래 예외가 `__cause__` 로
+    남는다. 그전에는 저장 단계의 어떤 예외든 `SeedError` 로 싸여 심은 버그도 '입력 오류 한 줄' 이 됐다.
+    """
 
 
 def _why(exc: Exception) -> str:
@@ -266,6 +277,21 @@ class Repo:
             self._bump()
         return (cur.rowcount or 0) > 0
 
+    def put_many(self, bodies, as_of: str, *, record=None) -> int:
+        """자산 여럿을 **한 묶음으로** 넣는다 — 전부 들어가거나 하나도 들어가지 않는다 (ADR-052 F46).
+
+        `record(넣은 수)` 는 묶음을 올리기(commit) **직전에** 부른다 — 감사 기록을 여기서 쓴다. 기록이 실패하면 자산도
+        들어가지 않는다: 기록 없는 쓰기가 남지 않는다. 그전의 웹(자산대장 · 프로젝트 파일 적용)은 한 행씩 넣다가 실패하면
+        앞의 행이 기록 없이 남았다. 기록까지 쓴 뒤 올리기가 실패하면 기록만 남는다 — 두 저장소는 연결이 다르다(한계).
+        """
+        bodies = list(bodies)
+        with self.conn.atomic():
+            for body in bodies:
+                self.put(body, as_of)
+            if record is not None:
+                record(len(bodies))
+        return len(bodies)
+
     def import_dir(self, directory, as_of: str) -> int:
         """폴더 하나의 `*.json` 을 전부 자산으로 넣는다 — `import_dirs([directory], as_of)` 와 같다."""
         return self.import_dirs([directory], as_of)
@@ -278,16 +304,20 @@ class Repo:
         아닌 `*.json` 이 놓일 까닭은 없다(이 도구가 쓰는 폴더는 전부 자산 파일뿐이다 — 실측).
 
         먼저 **준 폴더 전부를** 읽어 보고(파싱 · 자산 본문인가 · method · 엔진이 읽는가) 문제를 **전부**
-        한 줄로 말한다. 그 뒤에 넣는다. 멈추는 문제는 셋이다 (뒤의 둘은 ADR-052 F17b):
+        한 줄로 말한다. 그 뒤에 넣는다. 멈추는 문제 (`SeedError` — 입력 오류):
 
         - 읽지 못하는 파일 (F17)
-        - **없는 폴더** — 그전에는 '자산 0건' 으로 지나가 빈 저장소로 서버가 떴다. 빈 행동 큐는 '할 일 없음' 으로 읽힌다
-        - **같은 `asset_id` 를 가진 파일이 둘 이상** (한 폴더 안이든 폴더 사이든) — 그전에는 뒤 파일이 앞 파일을 말없이
-          덮었다. 어느 쪽이 맞는지 도구는 모른다
+        - **없는 폴더 · 폴더가 아닌 경로** (F17b) — 그전에는 '자산 0건' 으로 지나가 빈 저장소로 서버가 떴다. 빈 행동 큐는
+          '할 일 없음' 으로 읽힌다
+        - **목록을 읽을 수 없는 폴더** (권한 등 — F46) — 파일 찾기가 그 오류를 삼켜 같은 '자산 0건' 이었다
+        - **같은 `asset_id` 를 가진 파일이 둘 이상** (한 폴더 안이든 폴더 사이든 — F17b) — 그전에는 뒤 파일이 앞 파일을
+          말없이 덮었다. 어느 쪽이 맞는지 도구는 모른다. 겹침은 **id 가 읽힌 파일 전부**로 본다 — 다른 문제로 걸린
+          파일도 센다 (F46)
 
         같은 폴더를 두 번 주면 한 번만 읽는다(같은 파일이다 — 겹침이 아니다). 이미 저장소에 있는 id 를 다시
         넣는 것도 겹침이 아니다 — 고쳐 넣기다. 넣는 일 전체가 한 묶음이라 저장 단계에서 실패해도 반만 든
-        저장소가 남지 않는다.
+        저장소가 남지 않는다. 저장 단계의 실패는 까닭이 입력 오류일 때만 `SeedError` 이고, 그 밖의 것은
+        `SeedStoreError` 다 — 입력 오류가 아니고 원래 예외가 사슬로 남는다 (F46).
         """
         folders, seen = [], set()
         for d in directories:
@@ -297,6 +327,7 @@ class Repo:
                 seen.add(key)
                 folders.append(d)
         bodies, sentences = [], []
+        by_id: Dict[str, List[Path]] = {}
         for directory in folders:
             if not directory.exists():
                 sentences.append("자산 폴더 %s 이(가) 없습니다 — 경로를 확인해 주세요" % directory)
@@ -304,10 +335,24 @@ class Repo:
             if not directory.is_dir():
                 sentences.append("자산 폴더 %s 은(는) 폴더가 아닙니다 — 자산 JSON 이 든 폴더를 주세요" % directory)
                 continue
+            # 목록을 읽지 못하면 그렇게 말한다 — `Path.glob` 은 그 오류를 삼키고 빈 목록을 준다 (ADR-052 F46)
+            try:
+                with os.scandir(directory) as entries:
+                    found = sorted(directory / e.name for e in entries if fnmatch.fnmatch(e.name, "*.json"))
+            except OSError as exc:
+                sentences.append("자산 폴더 %s 의 목록을 읽지 못합니다 (%s) — 권한을 확인해 주세요" % (directory, _why(exc)))
+                continue
             problems = []
-            for p in sorted(directory.glob("*.json")):
+            for p in found:
                 try:
                     body = bounded_json_load(p)
+                except Exception as exc:
+                    problems.append("%s: %s" % (p.name, _why(exc)))
+                    continue
+                aid = body.get("asset_id") if isinstance(body, dict) else None
+                if isinstance(aid, str) and aid:      # 겹침은 id 가 읽힌 파일 전부로 본다 — 아래 검사에 걸린 파일도
+                    by_id.setdefault(aid, []).append(directory / p.name)
+                try:
                     check_body(body)                  # 저장소의 문(put)과 같은 검사다 (ADR-052 F23)
                 except Exception as exc:
                     problems.append("%s: %s" % (p.name, _why(exc)))
@@ -318,9 +363,6 @@ class Repo:
                 more = " · 외 %d개" % (len(problems) - len(shown)) if len(problems) > len(shown) else ""
                 sentences.append("자산 폴더 %s 에 읽지 못하는 파일이 %d개 있습니다 — %s%s"
                                  % (directory, len(problems), " · ".join(shown), more))
-        by_id: Dict[str, List[Path]] = {}
-        for directory, p, body in bodies:
-            by_id.setdefault(body["asset_id"], []).append(directory / p.name)
         dups = ["%s: %s" % (aid, " · ".join(str(f) for f in files))
                 for aid, files in sorted(by_id.items()) if len(files) > 1]
         if dups:
@@ -330,15 +372,20 @@ class Repo:
                              % (" / ".join(shown), more))
         if sentences:
             raise SeedError("%s — 아무것도 넣지 않았습니다" % " // ".join(sentences))
-        at = None
+        at = None                                     # 지금 넣고 있는 파일 — 묶음을 열거나 올리는 동안에는 없다
         try:
             with self.conn.atomic():                  # 전부 들어가거나 하나도 들어가지 않는다
                 for directory, p, body in bodies:
                     at = directory / p.name
                     self.put(body, as_of)
+                at = None
         except Exception as exc:
-            raise SeedError("%s 을(를) 저장소에 넣지 못했습니다 (%s) — 아무것도 넣지 않았습니다"
-                            % (at, _why(exc))) from exc
+            where = ("%s 을(를) 저장소에 넣지 못했습니다" % at if at is not None
+                     else "자산 %d건을 넣는 묶음을 열거나 올리지 못했습니다" % len(bodies))
+            sentence = "%s (%s) — 아무것도 넣지 않았습니다" % (where, _why(exc))
+            if isinstance(exc, InputError):           # 저장소의 문이 그 본문을 거절했다 — 입력 탓이다
+                raise SeedError(sentence) from exc
+            raise SeedStoreError(sentence) from exc   # 디스크 · 잠금 · 버그 — 입력 오류가 아니다. 사슬을 남긴다 (ADR-052 F46)
         return len(bodies)
 
     # ---- 읽기 -------------------------------------------------------------

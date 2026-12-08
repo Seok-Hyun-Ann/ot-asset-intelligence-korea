@@ -2171,13 +2171,14 @@ def test_f15_every_asset_write_is_counted_at_the_store_door(tmp_path):
 
 
 def test_f15_control_the_web_writes_assets_only_through_the_repo():
-    """대조군(소스 검사): api.py 는 저장소의 연결(repo.conn)을 직접 만지지 않는다 — 자산을 바꾸는 길은 Repo.put · delete 뿐이다."""
+    """대조군(소스 검사): api.py 는 저장소의 연결(repo.conn)을 직접 만지지 않는다 — 자산을 바꾸는 길은 Repo.put · delete 와,
+    put 을 한 묶음으로 부르는 Repo.put_many 뿐이다(F46 — 그 안의 쓰기는 전부 put 이다: test_f46_control_put_many_counts_every_put)."""
     tree = ast.parse((REPO / "otai" / "api.py").read_text(encoding="utf-8"))
     direct = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "conn"]
     writes = sorted({n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call)
                      and isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", None) == "repo"
                      and n.func.attr not in ("list", "asset", "body", "count", "facets")})
-    assert (direct, [w for w in writes if w not in ("put", "delete", "before_close")]) == ([], []), (direct, writes)
+    assert (direct, [w for w in writes if w not in ("put", "put_many", "delete", "before_close")]) == ([], []), (direct, writes)
 
 
 def test_f15_a_write_that_lands_while_a_sweep_runs_is_in_the_answer(web, monkeypatch):
@@ -4163,26 +4164,10 @@ def test_f17b_the_same_folder_given_twice_is_read_once(sandbox, tmp_path, monkey
     assert (rc, started, stored) == (0, 1, {"t-a": "plc", "t-b": "hmi"}) and "자산 2건" in out, (rc, out)
 
 
-def test_f17b_a_store_failure_in_the_middle_leaves_nothing_behind(tmp_path, monkeypatch):
-    """저장 단계에서 DB 가 실패해도 반만 든 저장소가 남지 않는다 — 넣기 전체가 한 묶음이다. 고치기 전: 앞의 파일들은 들어가 있었다."""
-    from otai.repo import Repo
-    d = _f17b_folder(tmp_path, "seed", a=("t-a", "plc"), b=("t-b", "hmi"), c=("t-c", "plc"))
-    r = Repo(str(tmp_path / "r.db"))
-    real, calls = r.put, []
-
-    def put(body, as_of):
-        calls.append(body["asset_id"])
-        if len(calls) == 2:
-            raise RuntimeError("심은 저장 실패")
-        return real(body, as_of)
-
-    monkeypatch.setattr(r, "put", put)
-    try:
-        msg = _rejection(r.import_dir, d, AS_OF)
-        assert "b.json" in msg and "심은 저장 실패" in msg and "아무것도 넣지 않았습니다" in msg and chr(10) not in msg, msg
-        assert (r.count(), r.changes) == (0, 0)
-    finally:
-        r.close()
+# (F17b 의 `test_f17b_a_store_failure_in_the_middle_leaves_nothing_behind` 는 F46 에서 바꿔 넣었다 — '반만 든 저장소가 남지
+#  않는다' 는 그대로 보고(같은 폴더 · 같은 심은 실패 · 저장된 수와 변경 횟수 0), 그 실패가 **입력 오류**라고 적어 둔 것만
+#  뒤집는다: 심은 RuntimeError 는 입력 탓이 아니다. → test_f46_a_store_failure_while_seeding_is_not_called_an_input_error ·
+#  입력 오류인 실패는 test_f46_control_an_input_error_at_the_store_step_is_still_one_line)
 
 
 def test_f17b_control_two_folders_with_different_ids_load_everything(sandbox, tmp_path, monkeypatch):
@@ -6952,3 +6937,406 @@ def test_f37_a_failure_planted_in_the_pairing_step_names_the_asset_of_a_readable
     if r.status_code != 503 or "심은 짝짓기 실패" not in r.text:
         pytest.fail(f"전제 깨짐: 심은 실패가 503 으로 나오지 않았습니다 ({r.status_code} {r.text[:160]})")
     assert FW49 in r.text and FW48 not in r.text, r.text[:300]
+
+
+# ── F46 · 웹의 자산대장 · 프로젝트 파일 적용이 중간에 실패하면 반만 들어가고 감사 기록이 없었다 · --seed 의 저장 단계 실패가 전부 '입력 오류' 였다 (ADR-052)
+F46_CSV = "asset_id,note\nrv-ok,\nrv-bad,s\nrv-ok2,\n"
+F46_MAPPING = {"asset_id": "asset_id", "note": "identity"}     # note 칸이 그릇(identity)을 글자로 덮는다 — 검토의 요청 그대로
+
+
+def _f46_stored(c, prefix: str) -> list:
+    return sorted(x["asset_id"] for x in c.get("/api/assets").json()["items"] if x["asset_id"].startswith(prefix))
+
+
+def _f46_audit(action: str) -> list:
+    """웹이 쓰는 감사 저장소에 남은 그 행위의 기록 — [detail]."""
+    from otai import api
+    return [json.loads(e["detail_json"]) for e in api.CTX["store"].events(action)]
+
+
+def test_f46_csv_preview_shows_a_row_the_store_door_will_refuse_as_an_error(web):
+    """미리보기가 '만들 자산' 이라고 보인 행은 적용하면 들어가야 한다 — 저장소의 문이 거절할 행은 미리보기에서 이유와 함께 **오류**다.
+    고치기 전: 미리보기는 '생성' 이라 하고 적용은 그 행에서 500 이었다."""
+    r = web().post("/api/assets/import", json={"csv": F46_CSV, "mapping": F46_MAPPING})
+    if r.status_code != 200:
+        pytest.fail(f"전제 깨짐: 미리보기 {r.status_code} {r.text[:160]}")
+    rows = {p["asset_id"]: (p["action"], p["message"]) for p in r.json()["preview"]}
+    assert [rows[a][0] for a in ("rv-ok", "rv-bad", "rv-ok2")] == ["create", "error", "create"], rows
+    assert "rv-bad" in rows["rv-bad"][1] and (r.json()["created"], r.json()["errors"]) == (2, 1), (rows["rv-bad"], r.json()["errors"])
+
+
+def test_f46_csv_apply_stores_what_the_preview_showed_and_records_it(web):
+    """적용은 미리보기가 '생성' 이라고 보인 행을 넣고 감사 기록 하나를 남긴다 — 문이 거절한 행은 오류로 돌려준다.
+    고치기 전: 500 이었고, 앞의 행(rv-ok)만 들어갔고, 감사 기록(`import_applied`)이 없었다 — 기록 없는 쓰기."""
+    c = web()
+    r = c.post("/api/assets/import", json={"csv": F46_CSV, "mapping": F46_MAPPING, "apply": True})
+    assert r.status_code == 200 and (r.json()["applied"], r.json()["created"]) == (True, 2), (r.status_code, r.text[:200])
+    assert _f46_stored(c, "rv-") == ["rv-ok", "rv-ok2"]
+    assert [(d["created"], d["csv_sha256"] == r.json()["csv_sha256"]) for d in _f46_audit("import_applied")] == [(2, True)]
+    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 14}
+
+
+def _f46_fail_the_second_put(monkeypatch, exc: Exception) -> list:
+    """웹이 쓰는 저장소의 문이 두 번째 자산에서 실패하게 한다(디스크 · 잠금 · 버그 — 입력 탓이 아닌 실패). 부른 id 를 돌려준다."""
+    from otai import api
+    repo, calls = api.CTX["repo"], []
+    real = repo.put
+
+    def put(body, as_of):
+        calls.append(body["asset_id"])
+        if len(calls) == 2:
+            raise exc
+        return real(body, as_of)
+
+    monkeypatch.setattr(repo, "put", put)
+    return calls
+
+
+def _f46_fail_the_audit(monkeypatch, action: str) -> None:
+    """감사 기록 쓰기가 그 행위에서 실패하게 한다."""
+    from otai import api
+    store = api.CTX["store"]
+    real = store.log
+
+    def log(name, **kw):
+        if name == action:
+            raise RuntimeError("심은 감사 기록 실패")
+        return real(name, **kw)
+
+    monkeypatch.setattr(store, "log", log)
+
+
+F46_PLAIN_CSV = "asset_id,model\nrv-a,R08PCPU\nrv-b,R08PCPU\nrv-c,R08PCPU\n"
+
+
+@pytest.mark.parametrize("failure", ["the-store", "the-audit-record"])
+def test_f46_csv_apply_is_all_or_nothing(web, monkeypatch, failure):
+    """적용이 중간에 실패하면 **하나도 들어가지 않는다** — 저장이 실패하든 감사 기록이 실패하든. 고치기 전: 저장이 두 번째 행에서
+    실패하면 첫 행이 남았고(감사 기록 없이), 감사 기록이 실패하면 세 행이 전부 기록 없이 남았다."""
+    c = web()
+    if c.get("/api/actions").status_code != 200:
+        pytest.fail("전제 깨짐: 행동 큐가 답하지 않습니다")
+    with monkeypatch.context() as m:
+        if failure == "the-store":
+            _f46_fail_the_second_put(m, RuntimeError("심은 저장 실패"))
+        else:
+            _f46_fail_the_audit(m, "import_applied")
+        r = c.post("/api/assets/import", json={"csv": F46_PLAIN_CSV, "apply": True})
+    if r.status_code < 500:
+        pytest.fail(f"전제 깨짐: 심은 실패가 나지 않았습니다 ({r.status_code})")
+    assert (_f46_stored(c, "rv-"), _f46_audit("import_applied")) == ([], [])
+    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12}
+
+
+def test_f46_control_a_clean_csv_apply_stores_every_row_and_records_it(web):
+    """대조군: 실패가 없으면 세 행이 들어가고 감사 기록 하나가 남는다(전부터)."""
+    c = web()
+    r = c.post("/api/assets/import", json={"csv": F46_PLAIN_CSV, "apply": True})
+    assert r.status_code == 200 and r.json()["created"] == 3 and _f46_stored(c, "rv-") == ["rv-a", "rv-b", "rv-c"]
+    assert [d["created"] for d in _f46_audit("import_applied")] == [3]
+
+
+F46_PROJECT = """<?xml version="1.0" encoding="utf-8"?>
+<Project Name="line1">
+  <Device Name="PLC_A" OrderNumber="6ES7518-4AX00-1AB0" FirmwareVersion="V3.1.6"/>
+  <Device Name="PLC_B" OrderNumber="6ES7516-3AN02-0AB0" FirmwareVersion="V2.9.4"/>
+  <Device Name="PLC_C" OrderNumber="6ES7515-2AM02-0AB0" FirmwareVersion="V2.9.4"/>
+</Project>"""
+F46_DEVICES = ["6es7515-2am02-0ab0-plc-c", "6es7516-3an02-0ab0-plc-b", "6es7518-4ax00-1ab0-plc-a"]
+
+
+def _f46_project(c, **extra):
+    """테스트가 만든 프로젝트 파일(XML 한 장 — 커밋된 권고문 A2 의 주문번호 셋)을 올린다. 저장소에 견본 프로젝트 파일은 없다."""
+    import base64
+    return c.post("/api/assets/project-file", json={
+        "filename": "line1.xml", "content_base64": base64.b64encode(F46_PROJECT.encode("utf-8")).decode("ascii"),
+        "last_modified_ms": 1785542400000, **extra})
+
+
+def test_f46_control_a_clean_project_file_apply_stores_every_device_and_records_it(web):
+    """대조군: 프로젝트 파일 적용이 실제로 돈다 — 미리보기는 쓰지 않고, 적용은 알아본 장비 셋을 넣고 감사 기록 하나를 남긴다.
+    넣은 자산은 설정값(`project_file`)이라 확정 판정에 닿지 않는다(ADR-038). 읽는 곳이 새 자산으로 다시 답한다(F15)."""
+    c = web()
+    dry = _f46_project(c)
+    assert dry.status_code == 200 and sorted(d["asset_id"] for d in dry.json()["devices"]) == F46_DEVICES, dry.text[:200]
+    assert (dry.json()["applied"], _f46_stored(c, "6es7"), len(_f46_audit("project_file_scanned"))) == (False, [], 1)
+    r = _f46_project(c, apply=True)
+    assert r.status_code == 200 and (r.json()["applied"], r.json()["created"]) == (True, 3), r.text[:200]
+    assert _f46_stored(c, "6es7") == F46_DEVICES
+    assert [(d["created"], d["sha256"] == r.json()["sha256"]) for d in _f46_audit("project_file_applied")] == [(3, True)]
+    body = c.get(f"/api/assets/{F46_DEVICES[2]}").json()["body"]
+    assert body["components"][0]["method"] == "project_file" and body["components"][0]["version"]["raw"] == "V3.1.6"
+    assert set(F46_DEVICES) <= set(_lines(c.get("/api/actions"), "actions"))
+
+
+@pytest.mark.parametrize("failure", ["the-store", "the-audit-record"])
+def test_f46_project_file_apply_is_all_or_nothing(web, monkeypatch, failure):
+    """프로젝트 파일 적용도 같다 — 중간에 실패하면 하나도 들어가지 않는다. 고치기 전: 첫 장비가 기록 없이 남았다."""
+    c = web()
+    with monkeypatch.context() as m:
+        if failure == "the-store":
+            _f46_fail_the_second_put(m, RuntimeError("심은 저장 실패"))
+        else:
+            _f46_fail_the_audit(m, "project_file_applied")
+        r = _f46_project(c, apply=True)
+    if r.status_code < 500:
+        pytest.fail(f"전제 깨짐: 심은 실패가 나지 않았습니다 ({r.status_code})")
+    assert (_f46_stored(c, "6es7"), _f46_audit("project_file_applied")) == ([], [])
+    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12}
+
+
+def _f46_seed(tmp_path: Path, **files) -> Path:
+    return _f17b_folder(tmp_path, "seed", **files)
+
+
+def _f46_import(r, *folders):
+    """`import_dirs` 를 부르고 (예외 또는 None, 저장된 수)를 돌려준다."""
+    try:
+        r.import_dirs(list(folders), AS_OF)
+        return None, r.count()
+    except Exception as exc:                        # noqa: BLE001
+        return exc, r.count()
+
+
+def test_f46_a_seed_folder_that_cannot_be_listed_stops_the_seed(tmp_path, monkeypatch):
+    """있지만 **목록을 읽을 수 없는** 폴더(권한 등)는 '자산 0건' 이 아니다 — 폴더와 이유를 말하고 멈춘다. 고치기 전: 파일 찾기가
+    그 오류를 삼켜 '0건' 으로 지나갔고 빈 저장소로 서버가 떴다(없는 폴더 F17b 와 같은 모양)."""
+    import os
+    from otai.repo import Repo
+    good, locked = _f17b_folder(tmp_path, "good", a=("t-a", "plc")), _f17b_folder(tmp_path, "locked", b=("t-b", "plc"))
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path).resolve() == locked.resolve():
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        exc, stored = _f46_import(r, good, locked)
+        assert isinstance(exc, ValueError) and "locked" in str(exc) and "Permission denied" in str(exc), repr(exc)
+        assert stored == 0 and "아무것도 넣지 않았습니다" in str(exc) and chr(10) not in str(exc)
+    finally:
+        r.close()
+
+
+def test_f46_a_duplicate_id_is_reported_even_when_one_of_the_files_has_another_problem(tmp_path):
+    """문제는 **한 번에 전부** 말한다(F17 · F17b) — 같은 id 의 두 파일 가운데 하나가 다른 까닭으로도 읽히지 않으면, 그 까닭과 겹침을
+    함께 말한다. 고치기 전: 겹침은 검사를 지난 파일끼리만 봐서, 그 파일을 고치고 다시 돌려야 겹침이 나왔다."""
+    from otai.repo import Repo
+    d = _f46_seed(tmp_path, a=("t-dup", "plc"), c=("t-ok", "plc"))
+    (d / "b.json").write_text(json.dumps({"asset_id": "t-dup", "components": "oops"}), encoding="utf-8")
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        exc, stored = _f46_import(r, d)
+        msg = str(exc)
+        assert isinstance(exc, ValueError) and stored == 0, repr(exc)
+        assert "읽지 못하는 파일이 1개" in msg and "같은 asset_id" in msg and "t-dup" in msg and "a.json" in msg and "b.json" in msg, msg
+    finally:
+        r.close()
+
+
+def _f46_plant(monkeypatch, r, where: str):
+    """저장 단계의 **입력 탓이 아닌** 실패를 심는다 — 두 번째 자산을 넣다가 · 묶음을 열다가 · 묶음을 올리다가(commit)."""
+    planted = RuntimeError("심은 저장 실패")
+    if where == "the-second-file":
+        real, calls = r.put, []
+
+        def put(body, as_of):
+            calls.append(body["asset_id"])
+            if len(calls) == 2:
+                raise planted
+            return real(body, as_of)
+        monkeypatch.setattr(r, "put", put)
+    elif where == "opening-the-bundle":
+        @contextlib.contextmanager
+        def atomic():
+            raise planted
+            yield                                   # pragma: no cover
+        monkeypatch.setattr(r.conn, "atomic", atomic)
+    else:
+        real_atomic, level = r.conn.atomic, [0]
+
+        @contextlib.contextmanager
+        def atomic():
+            level[0] += 1
+            try:
+                with real_atomic():
+                    yield
+                    if level[0] == 1:               # 바깥 묶음이 끝나는 자리 — 올리기(commit) 직전에 실패한다(되돌려진다)
+                        raise planted
+            finally:
+                level[0] -= 1
+        monkeypatch.setattr(r.conn, "atomic", atomic)
+    return planted
+
+
+F46_BLAMED = {"the-second-file": "b.json", "opening-the-bundle": None, "committing-the-bundle": None}
+
+
+@pytest.mark.parametrize("where", sorted(F46_BLAMED))
+def test_f46_a_store_failure_while_seeding_is_not_called_an_input_error(tmp_path, monkeypatch, where):
+    """저장 단계의 실패가 입력 탓이 아니면(디스크 · 잠금 · 프로그램의 버그) **입력 오류가 아니다** — 명령줄이 한 줄로 줄이지 않고,
+    원래 예외가 사슬로 남는다. 어느 파일을 넣다가 났는지는 그때만 말한다(묶음을 열거나 올리다가 난 실패는 파일 탓이 아니다).
+    고치기 전: 어떤 예외든 `SeedError`(입력 오류)로 싸서 심은 버그가 '입력 오류 한 줄' 이 됐고, 묶음을 열다가 나면
+    'None 을(를) 넣지 못했습니다', 올리다가 나면 마지막 파일을 탓했다. 반만 든 저장소가 남지 않는 것은 그대로다(F17b)."""
+    from otai.repo import Repo
+    d = _f46_seed(tmp_path, a=("t-a", "plc"), b=("t-b", "hmi"), c=("t-c", "plc"))
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        planted = _f46_plant(monkeypatch, r, where)
+        exc, stored = _f46_import(r, d)
+        monkeypatch.undo()
+        msg = str(exc)
+        assert exc is not None and not isinstance(exc, ValueError) and exc.__cause__ is planted, repr(exc)
+        assert "심은 저장 실패" in msg and "아무것도 넣지 않았습니다" in msg and chr(10) not in msg, msg
+        blamed = [name for name in ("a.json", "b.json", "c.json", "None") if name in msg]
+        assert blamed == ([F46_BLAMED[where]] if F46_BLAMED[where] else []), msg
+        assert (stored, r.changes) == (0, 0)
+    finally:
+        r.close()
+
+
+def test_f46_a_planted_bug_in_the_store_step_reaches_the_command_line_as_itself(sandbox, tmp_path, monkeypatch):
+    """명령줄: `web --seed` 의 저장 단계에 심은 버그는 한 줄 입력 오류(종료 문장)가 아니라 **그 예외 그대로** 나온다 —
+    추적 출력은 프로그램의 버그에만 쓴다(O9)는 약속의 반대쪽이다. 고치기 전: `SystemExit("… 저장소에 넣지 못했습니다 …")` 한 줄."""
+    from otai import repo as repo_mod
+    d = _f46_seed(tmp_path, a=("t-a", "plc"), b=("t-b", "hmi"))
+    planted, real, calls = RuntimeError("심은 저장 실패"), repo_mod.Repo.put, []
+
+    def put(self, body, as_of):
+        calls.append(body["asset_id"])
+        if len(calls) == 2:
+            raise planted
+        return real(self, body, as_of)
+
+    monkeypatch.setattr(repo_mod.Repo, "put", put)
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: pytest.fail("서버를 띄우려 했습니다"))
+    try:
+        result = run_cli("web", "--db", tmp_path / "seed.db", "--advisory", A1, "--topology", TOPOLOGY, "--kev", KEV,
+                         "--seed", d, "--as-of", AS_OF, "--no-open")
+        outcome = ("exit", result.rc)
+    except Exception as exc:                        # noqa: BLE001
+        outcome = ("raised", exc.__cause__ is planted or exc is planted)
+    assert outcome == ("raised", True), outcome
+
+
+def test_f46_control_an_input_error_at_the_store_step_is_still_one_line(tmp_path, monkeypatch):
+    """대조군: 저장 단계의 실패가 **입력 오류**면(문이 그 본문을 거절한다) 전처럼 파일을 말하는 한 줄 입력 오류다."""
+    from otai.repo import BadAssetBody, Repo
+    d = _f46_seed(tmp_path, a=("t-a", "plc"), b=("t-b", "hmi"))
+    r = Repo(str(tmp_path / "r.db"))
+    real, calls = r.put, []
+
+    def put(body, as_of):
+        calls.append(body["asset_id"])
+        if len(calls) == 2:
+            raise BadAssetBody("심은 입력 오류")
+        return real(body, as_of)
+
+    monkeypatch.setattr(r, "put", put)
+    try:
+        msg = _rejection(r.import_dir, d, AS_OF)
+        assert "b.json" in msg and "심은 입력 오류" in msg and "아무것도 넣지 않았습니다" in msg and chr(10) not in msg, msg
+        assert (r.count(), r.changes) == (0, 0)
+    finally:
+        r.close()
+
+
+def test_f46_control_the_same_folder_spelled_two_ways_is_read_once(tmp_path, monkeypatch):
+    """대조군(F17b): 같은 폴더를 **다른 철자로** 두 번 줘도(상대 경로 · `..` 를 거친 경로) 한 번만 읽는다 — 겹치는 id 가 아니다."""
+    from otai.repo import Repo
+    d = _f46_seed(tmp_path, a=("t-a", "plc"), b=("t-b", "hmi"))
+    monkeypatch.chdir(tmp_path)
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        assert r.import_dirs([d, Path("seed"), tmp_path / "other" / ".." / "seed"], AS_OF) == 2
+        assert sorted(x["asset_id"] for x in r.list()) == ["t-a", "t-b"]
+    finally:
+        r.close()
+
+
+def test_f46_control_more_than_ten_duplicate_ids_are_counted_not_listed(tmp_path):
+    """대조군(F17b): 겹치는 id 가 열 개를 넘으면 열 개까지 이름을 대고 나머지는 수로 말한다(' / 외 N개')."""
+    from otai.repo import Repo
+    d1 = _f17b_folder(tmp_path, "one", **{f"f{i:02d}": (f"t-{i:02d}", "plc") for i in range(12)})
+    d2 = _f17b_folder(tmp_path, "two", **{f"g{i:02d}": (f"t-{i:02d}", "hmi") for i in range(12)})
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        msg = _rejection(r.import_dirs, [d1, d2], AS_OF)
+        assert "t-00:" in msg and "t-09:" in msg and "t-10:" not in msg and " / 외 2개" in msg and r.count() == 0, msg
+    finally:
+        r.close()
+
+
+def test_f46_control_more_than_five_unreadable_rows_are_counted_not_listed(web):
+    """대조군(F23): 읽지 못하는 저장된 행이 다섯을 넘으면 다섯까지 이름을 대고 나머지는 수로 말한다('외 N건') — 수는 앞에 있다."""
+    def prepare(r):
+        for i in range(7):
+            _f23_legacy("components-is-a-string", f"x-legacy-{i}")(r)
+    r = web([FW48], prepare=prepare).get("/api/actions")
+    assert r.status_code == 503 and "7건" in r.text and "x-legacy-4" in r.text and "x-legacy-5" not in r.text and "외 2건" in r.text, r.text[:300]
+
+
+def test_f46_control_an_unreadable_row_is_listed_as_l0_not_synthetic_with_its_columns(web):
+    """대조군(F23): 목록이 읽지 못한 행은 표의 열(종류 · 공장 · 구역 · 갱신 시점)을 그대로 싣고, 단계는 L0, 예시가 아니라고 싣는다
+    ('예시 지우기' 가 지우지 않는다) — 이유는 `error` 칸에 고치는 길과 함께 있다."""
+    c = web([FW48], prepare=_f23_legacy("components-is-a-string"))
+    row = {x["asset_id"]: x for x in c.get("/api/assets").json()["items"]}["x-legacy"]
+    assert (row["level"], row["synthetic"], row["factory"], row["zone"], row["asset_type"], row["updated_as_of"]) == \
+        ("L0", False, "F", "Z", "plc", AS_OF), row
+    assert "고쳐 넣거나 지워 주세요" in row["error"] and row["vendor"] is None
+    assert c.post("/api/assets/purge-demo").json()["deleted"] == 1 and c.get("/api/assets/x-legacy").status_code == 200
+
+
+def test_f46_control_a_body_nested_too_deep_is_refused_before_the_store_door(web):
+    """대조군(O9b 의 표): 웹은 너무 깊이 겹친 본문(70겹)을 저장소의 문에 닿기 전에 400 으로 돌려보내고 요청 경로를 말한다."""
+    c = web()
+    deep = '{"asset_id": "x-deep", "note": ' + "[" * 70 + "]" * 70 + "}"
+    r = c.post("/api/assets", content=deep.encode("ascii"), headers={"content-type": "application/json"})
+    assert (r.status_code, r.json()) == (400, {"detail": "JSON 중첩 깊이 > 상한 64 (/api/assets)"})
+    assert c.get("/api/assets/x-deep").status_code == 404
+
+
+def test_f46_control_put_many_counts_every_put(tmp_path):
+    """대조군: `Repo.put_many` 는 `put` 을 한 묶음으로 부를 뿐이다 — 자산마다 변경 횟수가 오르고(F15b), 문이 거절하는 본문이
+    하나라도 있으면 아무것도 들어가지 않는다. (새 메서드라 고치기 전에는 없다 — 없으면 건너뛰지 않고 put 으로 같은 것을 본다.)"""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    try:
+        put_many = getattr(r, "put_many", None) or (lambda bodies, as_of: [r.put(b, as_of) for b in bodies])
+        put_many([_real_copy("t-a"), _real_copy("t-b"), _real_copy("t-c")], AS_OF)
+        assert (sorted(x["asset_id"] for x in r.list()), r.changes) == (["t-a", "t-b", "t-c"], 3)
+        if hasattr(r, "put_many"):
+            with pytest.raises(ValueError):
+                r.put_many([_real_copy("t-d"), {"asset_id": "t-e", "components": "oops"}], AS_OF)
+            assert (r.count(), r.changes) == (3, 3)
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize("second", ["another-put", "delete", "request-reads-the-change-count", "sweep-reads-the-list"])
+def test_f46_nothing_gets_into_the_middle_of_a_put_many(tmp_path, second):
+    """`Repo.put_many` 는 `put` 과 **같은 잠금을 묶음 전체에** 쥔다 — 첫 자산을 보낸 뒤부터 commit 까지 다른 스레드의 문장 ·
+    commit 이 끼어들지 않고(F15c 의 시험 그대로), 자산마다 변경 횟수가 오른다(F15b). 웹이 `api.py` 에서 부를 수 있는 쓰기에
+    이 이름을 더한 조건이다. (새 메서드라 고치기 전에는 없다.)"""
+    from otai.repo import Repo
+    r = Repo(str(tmp_path / "r.db"))
+    real = r.conn._c
+    try:
+        r.put(support.load_body(asset_path(FW48)), AS_OF)
+        put_many = getattr(r, "put_many", None)
+        assert put_many is not None, "Repo.put_many 가 없습니다"
+        watch = _WatchedSqlite(real, "INSERT INTO asset_row")
+        r.conn._c = watch
+        errors = _f15c_race(lambda: put_many([_real_copy("t-1"), _real_copy("t-2"), _real_copy("t-3")], AS_OF),
+                            lambda: F15C_SECOND[second](r), watch)
+        r.conn._c = real
+        assert (watch.overlaps, errors) == ([], [])
+        want = {"t-1", "t-2", "t-3"} | ({"t-second"} if second == "another-put" else set()) | (set() if second == "delete" else {FW48})
+        assert {x["asset_id"] for x in r.list()} == want
+        assert r.changes == 4 + (second in ("another-put", "delete"))
+    finally:
+        r.conn._c = real
+        r.close()

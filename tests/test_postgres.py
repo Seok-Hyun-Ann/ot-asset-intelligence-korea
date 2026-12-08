@@ -3,6 +3,7 @@
 `OTAI_TEST_PG` 에 **버려도 되는** DB 의 DSN 을 주면 돈다 (CI 의 postgres 작업).
 append-only 라 테스트가 남긴 행을 지울 수 없다 — 그래서 DB 이름에 'test' 가 있어야만 돈다.
 """
+import json
 import os
 import re
 import uuid
@@ -282,3 +283,75 @@ def test_pg_a_write_restores_a_missing_change_count_row(pg_private, write):
         assert (missing, first and first["n"], _pg_fresh(pg_private)[1]) == (("StoreReadError", True), 1, 2)
     finally:
         r.close()
+
+
+def _pg_seed_folder(tmp_path, *asset_ids):
+    d = tmp_path / "seed"
+    d.mkdir()
+    for aid in asset_ids:
+        (d / f"{aid}.json").write_text(json.dumps(_pg_body(aid)), encoding="utf-8")
+    return d
+
+
+def test_pg_seeding_a_folder_is_one_transaction_and_a_store_failure_is_not_an_input_error(pg_private, tmp_path):
+    """`import_dirs` 의 넣기 전체가 PostgreSQL 에서도 **한 트랜잭션**이다 — 두 번째 파일에서 서버가 오류를 내면 첫 파일도 남지
+    않고 변경 횟수도 그대로다. 그 실패는 입력 오류가 아니다(`SeedStoreError` · 원래 예외가 사슬로 남는다 — ADR-052 F46).
+    깨끗한 폴더는 전부 들어가고 파일마다 한 번씩 센다."""
+    import psycopg
+    from otai.repo import Repo
+    d = _pg_seed_folder(tmp_path, "pg-s1", "pg-s2", "pg-s3")
+    r = Repo(pg_private)
+    try:
+        real, calls = r.put, []
+
+        def put(body, as_of):
+            calls.append(body["asset_id"])
+            if len(calls) == 2:
+                r.conn.execute("SELECT 1/0")        # 서버가 내는 오류 — 트랜잭션이 통째로 깨진다
+            return real(body, as_of)
+
+        r.put = put
+        try:
+            r.import_dirs([d], support.AS_OF)
+            failed = None
+        except Exception as exc:                    # noqa: BLE001
+            failed = exc
+        del r.put
+        assert type(failed).__name__ == "SeedStoreError" and not isinstance(failed, ValueError), repr(failed)
+        assert isinstance(failed.__cause__, psycopg.errors.DivisionByZero) and "pg-s2.json" in str(failed)
+        assert _pg_fresh(pg_private) == ([], 0)
+        assert r.import_dirs([d], support.AS_OF) == 3
+        assert _pg_fresh(pg_private) == (["pg-s1", "pg-s2", "pg-s3"], 3)
+    finally:
+        r.close()
+
+
+def test_pg_put_many_writes_the_audit_row_inside_the_bundle(pg_private):
+    """웹의 적용(자산대장 · 프로젝트 파일)이 쓰는 길: 자산 여럿을 한 묶음으로 넣고, 감사 기록은 **다른 연결**(같은 DB)로 그 묶음을
+    올리기 직전에 쓴다. 자산 저장소의 트랜잭션이 열려 있는 동안 감사 연결의 쓰기가 막히지 않고, 기록이나 저장이 실패하면
+    자산이 하나도 남지 않는다."""
+    import psycopg
+    from otai.repo import Repo
+    from otai.store import Store
+    r, s = Repo(pg_private), Store(pg_private)
+    try:
+        put_many = getattr(r, "put_many", None)
+        assert put_many is not None, "Repo.put_many 가 없습니다"
+
+        def record(n):
+            s.log("import_applied", as_of=support.AS_OF, actor="pg-test", detail={"created": n})
+
+        def broken_record(n):
+            raise RuntimeError("심은 감사 기록 실패")
+
+        assert put_many([_pg_body("pg-m1"), _pg_body("pg-m2")], support.AS_OF, record=record) == 2
+        with pytest.raises(RuntimeError, match="심은 감사 기록 실패"):
+            put_many([_pg_body("pg-m3"), _pg_body("pg-m4")], support.AS_OF, record=broken_record)
+        with pytest.raises(psycopg.errors.DivisionByZero):      # 자산을 보낸 뒤 그 트랜잭션 안에서 서버가 오류를 낸다
+            put_many([_pg_body("pg-m5"), _pg_body("pg-m6")], support.AS_OF, record=lambda n: r.conn.execute("SELECT 1/0"))
+    finally:
+        events = [json.loads(e["detail_json"])["created"] for e in s.events("import_applied")]
+        ids, count = _pg_fresh(pg_private)
+        r.close()
+        s.close()
+    assert (ids, count, events) == (["pg-m1", "pg-m2"], 2, [2])

@@ -1439,10 +1439,11 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             scan = scan_file(f, _vocabulary(), workdir=tmp, mtime=when)
             found = project_devices(scan)
             existing = {r["asset_id"] for r in repo.list()}
-            rows, created = [], 0
+            rows, created, bodies = [], 0, {}
             for d in found:
                 aid = d.suggested_asset_id()
                 dup = aid in existing
+                bodies[aid] = project_asset(d, scan)
                 rows.append({
                     "asset_id": aid, "order_number": d.order_number,
                     "known_as": d.known_as, "vendor": d.vendor,
@@ -1452,16 +1453,23 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                     "name": d.name, "same_model_count": d.same_model_count,
                     "action": "duplicate" if dup else "create",
                 })
+                if not dup:
+                    # 저장소의 문이 거절할 장비는 미리보기에서 오류다 — 자산대장 가져오기와 같다 (ADR-052 F46)
+                    try:
+                        check_body(bodies[aid])
+                    except ValueError as exc:
+                        rows[-1].update(action="error", message=str(exc))
             if body.get("apply"):
                 picked = set(body.get("pick") or [r["asset_id"] for r in rows])
-                for d, row in zip(found, rows):
-                    if row["action"] != "create" or row["asset_id"] not in picked:
-                        continue
-                    repo.put(project_asset(d, scan), CTX["as_of"])
-                    created += 1
-                store.log("project_file_applied", as_of=CTX["as_of"], actor="web",
-                          detail={"file": name, "sha256": scan.sha256,
-                                  "created": created})
+                # 한 묶음으로 넣고 감사 기록은 올리기 직전에 쓴다 — 중간에 실패하면 자산도 기록도 남지 않는다 (ADR-052 F46)
+                try:
+                    created = repo.put_many(
+                        [bodies[row["asset_id"]] for row in rows
+                         if row["action"] == "create" and row["asset_id"] in picked], CTX["as_of"],
+                        record=lambda n: store.log("project_file_applied", as_of=CTX["as_of"], actor="web",
+                                                   detail={"file": name, "sha256": scan.sha256, "created": n}))
+                except ValueError as exc:         # 미리보기 뒤에 문이 거절했다 — 아무것도 넣지 않았다
+                    raise HTTPException(400, "%s — 아무것도 넣지 않았습니다" % exc)
             else:
                 store.log("project_file_scanned", as_of=CTX["as_of"], actor="web",
                           detail={"file": name, "sha256": scan.sha256,
@@ -1518,6 +1526,16 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             raise HTTPException(400, str(exc))
         finally:
             Path(tmp).unlink(missing_ok=True)
+        # 저장소의 문이 거절할 행은 **미리보기에서** 오류다 (ADR-052 F46) — '만들 자산' 이라고 보인 행은 적용하면 들어간다.
+        # 그전에는 미리보기가 '생성' 이라 한 행에서 적용이 500 으로 죽었고 그 앞의 행만 들어가 있었다.
+        for r in rep.results:
+            if r.action == "create" and r.asset:
+                try:
+                    check_body(r.asset)
+                except ValueError as exc:
+                    r.action, r.message = "error", str(exc)
+                    rep.created -= 1
+                    rep.errors += 1
 
         result = {
             "rows": rep.rows, "created": rep.created, "duplicates": rep.duplicates,
@@ -1528,13 +1546,14 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                          "message": r.message, "asset": r.asset} for r in rep.results],
         }
         if apply_it:
-            n = 0
-            for r in rep.results:
-                if r.action == "create" and r.asset:
-                    repo.put(r.asset, CTX["as_of"])
-                    n += 1
-            store.log("import_applied", as_of=CTX["as_of"], actor="web",
-                      detail={"created": n, "csv_sha256": digest})
+            # 한 묶음으로 넣고 감사 기록은 올리기 직전에 쓴다 — 중간에 실패하면 자산도 기록도 남지 않는다 (ADR-052 F46)
+            try:
+                n = repo.put_many(
+                    [r.asset for r in rep.results if r.action == "create" and r.asset], CTX["as_of"],
+                    record=lambda n: store.log("import_applied", as_of=CTX["as_of"], actor="web",
+                                               detail={"created": n, "csv_sha256": digest}))
+            except ValueError as exc:             # 미리보기 뒤에 문이 거절했다(그 사이 저장소가 바뀌었다) — 아무것도 넣지 않았다
+                raise HTTPException(400, "%s — 아무것도 넣지 않았습니다" % exc)
             result["applied"] = True
             result["created"] = n
         else:
