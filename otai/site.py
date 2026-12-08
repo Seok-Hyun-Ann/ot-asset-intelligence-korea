@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .safeio import UnsafeInput, bounded_json_load, json_bool, json_number
+from .safeio import UnsafeInput, bounded_json_load, json_bool, json_number, json_purdue_level
 from .topology import INFERRED, OBSERVED, UNKNOWN
 
 #: 구역 노드 이름의 접두. 자산 id 와 섞이지 않게 둔다.
@@ -149,7 +149,7 @@ def load_site(path) -> Site:
                 % (" · ".join(INTERNAL_REACHABILITY), internal), p.name)
         zones.append(Zone(
             name=name,
-            purdue_level=json_number(z, "purdue_level", "구역 '%s'" % name, p.name),
+            purdue_level=json_purdue_level(z, "purdue_level", "구역 '%s'" % name, p.name),
             is_critical=json_bool(z, "is_critical", "구역 '%s'" % name, p.name),
             is_entry_point=json_bool(z, "is_entry_point", "구역 '%s'" % name, p.name),
             factory=z.get("factory"), note=z.get("note"),

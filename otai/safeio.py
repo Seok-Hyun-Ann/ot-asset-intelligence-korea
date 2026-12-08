@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import stat
@@ -60,6 +61,16 @@ class UnsafeInput(Exception):
         self.reason = reason
         self.member = member
         super().__init__("%s%s" % (reason, (" (%s)" % member) if member else ""))
+
+
+class NotJsonNumber(UnsafeInput, ValueError):
+    """JSON 파일에 `NaN` · `Infinity` · `-Infinity` 가 숫자로 적혀 있다 (ADR-052 F41).
+
+    두 갈래에 다 든다. 파싱 단계의 거부라 `UnsafeInput` 이다 — 'JSON 파싱 실패' 를 `except UnsafeInput`
+    으로 받던 곳(번들 검증 · 가져오기)이 그대로 받는다. 그리고 `ValueError` 다 — 이 값은 전에는 파싱을
+    지나 읽는 쪽의 값 검사에 닿았고(정책 파일의 `vendor_critical_cvss: NaN` 은 `load_policy` 가
+    `ValueError` 로 거부했다), 그 거부를 `except ValueError` 로 받던 곳이 그대로 받는다.
+    """
 
 
 # --------------------------------------------------------------------------
@@ -217,18 +228,57 @@ def json_bool(obj: dict, key: str, where: str, source: str) -> bool:
 def json_number(obj: dict, key: str, where: str, source: str, cast=float):
     """숫자 칸을 읽는다. 키가 없거나 `null` 이면 None(미상)이다 (ADR-052 O9b).
 
-    받는 값은 전과 같다 — `cast`(`float` · `int`)가 읽는 것은 그대로 읽는다(숫자로 읽히는
-    글자 `"3.5"` 포함). 바뀐 것은 읽지 못할 때다: 파이썬의 `could not convert string to float`
-    가 추적 출력으로 나오는 대신, 어느 파일의 어느 칸인지 말하는 `InputError` 다.
+    숫자와 숫자로 읽히는 글자(`"3.5"`)를 받는다. 읽지 못하면 어느 파일의 어느 칸인지 말하는
+    `InputError` 다(파이썬의 `could not convert string to float` 추적 출력이 아니다).
+
+    **파이썬이 숫자로 바꿔 주는 것을 전부 받지는 않는다** (ADR-052 F41 — 오타는 오류, 빈칸은 미확인):
+
+      · `true` · `false` — `float(True)` 는 1.0 이다. 불리언은 숫자가 아니다.
+      · 유한하지 않은 값 — `NaN` · `"nan"` · `"inf"` · `"-inf"` · `1e999`. `float()` 는 전부 읽는다.
+        NaN 은 어떤 비교에도 거짓이라, Purdue 레벨에 들어가면 '외부(4 이상)인가' 가 조용히
+        '아니오' 가 된다.
+      · `cast=int` 일 때 정수가 아닌 값 — `int(502.5)` 는 말없이 502 다.
     """
     value = obj.get(key)
     if value is None:
         return None
+    want = "정수" if cast is int else "숫자"
+    refused = InputError("%s 의 %s 는 %s여야 합니다 (받은 것: %r) — 모르면 키를 지워 주세요 "
+                         "(미상으로 다룹니다) (%s)" % (where, key, want, value, source))
+    if isinstance(value, bool):
+        raise refused
     try:
-        return cast(value)
-    except (TypeError, ValueError, OverflowError):
-        raise InputError("%s 의 %s 는 숫자여야 합니다 (받은 것: %r) — 모르면 키를 지워 주세요 "
-                         "(미상으로 다룹니다) (%s)" % (where, key, value, source)) from None
+        if cast is int:
+            if isinstance(value, float) and value != int(value):
+                raise refused
+            return int(value)
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):      # int(inf) 는 OverflowError, int(nan) 은 ValueError 다
+        raise refused from None
+    if not math.isfinite(number):
+        raise refused
+    return number
+
+
+#: Purdue 레벨의 범위 — 0(물리 공정) … 5(외부). 사이가 있다: 참조 토폴로지의 IDMZ 가 3.5 다 (ADR-013).
+PURDUE_MIN, PURDUE_MAX = 0.0, 5.0
+
+
+def json_purdue_level(obj: dict, key: str, where: str, source: str):
+    """Purdue 레벨 칸을 읽는다 — `json_number` 가 읽은 숫자가 0 이상 5 이하일 때만 받는다 (ADR-052 F41).
+
+    레벨은 판정에 쓰인다: 진입점이 4 이상이면 '외부' 다(H03). 범위 밖의 숫자는 레벨이 아니라
+    잘못 적은 값이다 — `-1` 은 '내부' 로, `40` 은 '외부' 로 읽혔다. 어느 쪽이든 짐작이므로
+    한 줄로 돌려보낸다. 키가 없거나 `null` 이면 전처럼 None(미상)이다.
+    """
+    level = json_number(obj, key, where, source)
+    if level is None:
+        return None
+    if not PURDUE_MIN <= level <= PURDUE_MAX:
+        raise InputError("%s 의 %s 는 0 이상 5 이하여야 합니다 (받은 것: %r) — Purdue 레벨은 0(물리 공정)부터 "
+                         "5(외부)까지입니다. 모르면 키를 지워 주세요 (미상으로 다룹니다) (%s)"
+                         % (where, key, obj.get(key), source))
+    return level
 
 
 def _depth(obj, limit: int, level: int = 0, name: Optional[str] = None) -> None:
@@ -292,8 +342,14 @@ def bounded_json_loads(raw, *, max_bytes=MAX_JSON_BYTES, max_depth=MAX_JSON_DEPT
             raise UnsafeInput("JSON 크기 > 상한 %d" % max_bytes, name)
 
     _textual_depth(text, max_depth, name)    # 파싱 전 방어
+
+    def not_json(token):
+        # `NaN` · `Infinity` · `-Infinity` 는 JSON 이 아니다(RFC 8259). 파이썬의 json 은 기본으로 읽어 준다 —
+        # 읽어 주면 숫자 칸에 '어떤 비교에도 거짓' 인 값이 들어온다 (ADR-052 F41).
+        raise NotJsonNumber("JSON 이 아닌 숫자 %s — NaN · Infinity 는 받지 않습니다" % token, name)
+
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=not_json)
     except json.JSONDecodeError as exc:
         raise UnsafeInput("JSON 파싱 실패: %s" % exc, name)
     except RecursionError:                    # 최후 방어선

@@ -28,10 +28,44 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .safeio import UnsafeInput, bounded_json_load, json_bool, json_number
+from .safeio import UnsafeInput, bounded_json_load, json_bool, json_purdue_level
 
 #: 선언으로 채울 수 있는 것. 이 밖의 필드는 건드리지 않는다.
 DECLARABLE = ("zone", "purdue_level", "is_entry_point", "is_critical", "node_type")
+
+#: 안전 중요도는 노드에 `is_critical` 이 아니라 `safety_criticality` 로 적는다 — 토폴로지 로더가 읽는 칸이고
+#: (`Node.is_critical` 은 거기서 나온다) 사이트 프로파일(`site.py`)이 쓰는 칸이다 (ADR-052 F41).
+CRITICALITY = {True: "high", False: "low"}
+
+
+def _declared(rule: "ZoneRule", fieldname: str):
+    """이 규칙이 그 칸을 **선언했는가.** 돌려주는 것: (선언했는가, 노드의 어느 칸에, 무슨 값을).
+
+    '적지 않았다' 와 '0 · false 라고 적었다' 를 값의 참 · 거짓으로 가르지 않는다 — 그렇게 가르면
+    `purdue_level: 0`(물리 공정)이 적지 않은 것이 되고(`0 == False`), 칸마다 뜻이 다르다:
+
+      · zone · node_type  — 빈 글자와 null 은 적지 않은 것이다 (서식이 `"zone": ""` 로 나간다)
+      · purdue_level      — null 만 적지 않은 것이다. **0 은 선언이다**
+      · is_entry_point    — `true` 만 선언이다. 노드에는 '진입점 아님' 과 '모름' 을 가르는 칸이 없고,
+                            서식이 모든 줄에 `false` 를 적어 내보낸다 — `false` 는 적지 않은 것과 같다
+      · is_critical       — 키가 없으면 적지 않은 것이다(None). `true` 는 "high", **`false` 도 선언이다**("low")
+    """
+    value = getattr(rule, fieldname)
+    if fieldname == "is_critical":
+        return value is not None, "safety_criticality", CRITICALITY.get(value)
+    if fieldname == "is_entry_point":
+        return value is True, fieldname, True
+    if fieldname == "purdue_level":
+        return value is not None, fieldname, value
+    return value not in (None, ""), fieldname, value
+
+
+def _known(node: dict, key: str) -> bool:
+    """노드가 그 칸을 이미 아는가 — 아는 값은 덮지 않는다. **레벨 0 은 아는 값이다.**"""
+    value = node.get(key)
+    if key == "is_entry_point":
+        return value is True
+    return value not in (None, "")
 
 MAX_RULES = 500
 
@@ -42,7 +76,8 @@ class ZoneRule:
     zone: Optional[str] = None
     purdue_level: Optional[float] = None
     is_entry_point: bool = False
-    is_critical: bool = False
+    #: 키가 없으면 None — '적지 않았다' 다. `false` 는 '안전 중요가 아니다' 라는 선언이다 (ADR-052 F41).
+    is_critical: Optional[bool] = None
     node_type: Optional[str] = None
     cidr: Optional[str] = None
     node_id: Optional[str] = None
@@ -109,9 +144,10 @@ def load_zonemap(path) -> ZoneMap:
                               % (i + 1), p.name)
         rule = ZoneRule(
             zone=r.get("zone"),
-            purdue_level=json_number(r, "purdue_level", "%d번째 구역 규칙" % (i + 1), p.name),
+            purdue_level=json_purdue_level(r, "purdue_level", "%d번째 구역 규칙" % (i + 1), p.name),
             is_entry_point=json_bool(r, "is_entry_point", "%d번째 구역 규칙" % (i + 1), p.name),
-            is_critical=json_bool(r, "is_critical", "%d번째 구역 규칙" % (i + 1), p.name),
+            is_critical=(json_bool(r, "is_critical", "%d번째 구역 규칙" % (i + 1), p.name)
+                         if "is_critical" in r else None),
             node_type=r.get("node_type"),
             cidr=r.get("cidr"), node_id=r.get("node_id"),
             note=r.get("note"),
@@ -135,6 +171,11 @@ def apply_zonemap(doc: dict, zmap: ZoneMap) -> ApplyResult:
     """토폴로지 문서에 선언을 적용한다. **문서를 제자리에서 고친다.**
 
     이미 값이 있는 필드는 덮어쓰지 않는다 (불변 규칙 3: Assertion 은 추가만).
+
+    무엇이 '선언' 이고 무엇이 '이미 아는 값' 인지는 칸마다 `_declared` · `_known` 이 정한다 —
+    값의 참 · 거짓으로 가르지 않는다 (ADR-052 F41: 그렇게 갈라 `purdue_level: 0` 을 버렸고, 이미
+    0 인 레벨을 덮었다). 안전 중요도는 노드의 `safety_criticality` 에 적는다. 증거의
+    `declared_fields` 에는 사람이 적은 칸의 이름(`is_critical`)을 그대로 남긴다.
     """
     res = ApplyResult()
     for node in doc.get("nodes") or ():
@@ -146,12 +187,12 @@ def apply_zonemap(doc: dict, zmap: ZoneMap) -> ApplyResult:
 
         touched = []
         for fieldname in DECLARABLE:
-            value = getattr(rule, fieldname)
-            if value in (None, False, ""):
+            declared, key, value = _declared(rule, fieldname)
+            if not declared:
                 continue
-            if node.get(fieldname) not in (None, False, ""):
+            if _known(node, key):
                 continue          # 이미 아는 값을 덮지 않는다
-            node[fieldname] = value
+            node[key] = value
             touched.append(fieldname)
         if not touched:
             res.untouched.append(nid)

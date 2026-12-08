@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .safeio import InputError, bounded_json_load, json_bool, json_number
+from .safeio import InputError, bounded_json_load, json_bool, json_purdue_level
 
 OBSERVED = "observed"
 INFERRED = "inferred"
@@ -208,6 +208,29 @@ def unknown_level_nodes(topo: "Topology") -> Tuple[Node, ...]:
                         key=lambda n: n.node_id))
 
 
+def _criticality(n: dict, source: str) -> Optional[str]:
+    """노드의 안전 중요도. `safety_criticality` 가 정본이고, `is_critical` 은 그 다른 표기다 (ADR-052 F41).
+
+    `Node.is_critical` 은 `safety_criticality == "high"` 에서 나온다. 그런데 구역 선언(`zonemap`)은
+    한동안 노드에 `is_critical: true` 를 적었고 — 저장소의 4SICS 토폴로지가 그 모양이다 — 이 로더는
+    그 키를 읽지 않았다: 사람이 '안전 중요' 라고 선언한 장비가 말없이 비중요가 되고 H02 가 꺼졌다.
+    그래서 그 키도 읽는다: `true` 는 `"high"`, `false` 는 `"low"`. 두 칸이 서로 어긋나면
+    어느 쪽이 맞는지 짐작하지 않고 돌려보낸다.
+    """
+    declared = n.get("safety_criticality")
+    if "is_critical" not in n:
+        return declared
+    flag = json_bool(n, "is_critical", "노드 '%s'" % n["node_id"], source)
+    if declared in (None, ""):
+        return "high" if flag else "low"
+    if flag != (declared == "high"):
+        raise InputError(
+            "노드 '%s' 의 is_critical(%s)과 safety_criticality(%r)이 어긋납니다 — 둘 중 하나만 적어 주세요 "
+            "(is_critical: true 는 safety_criticality: \"high\" 와 같습니다) (%s)"
+            % (n["node_id"], "true" if flag else "false", declared, source))
+    return declared
+
+
 def load_topology(path) -> Topology:
     path = Path(path)
     # **`safeio` 를 거친다** (ADR-039). 캡처에서 만든 토폴로지를 사용자가 손으로
@@ -219,11 +242,11 @@ def load_topology(path) -> Topology:
         nodes[n["node_id"]] = Node(
             node_id=n["node_id"],
             node_type=n.get("node_type", ""),
-            purdue_level=json_number(n, "purdue_level", "노드 '%s'" % n["node_id"], path.name),
+            purdue_level=json_purdue_level(n, "purdue_level", "노드 '%s'" % n["node_id"], path.name),
             zone=n.get("zone") or None,
             label=n.get("label", n["node_id"]),
             asset_id=n.get("asset_id"),
-            safety_criticality=n.get("safety_criticality"),
+            safety_criticality=_criticality(n, path.name),
             is_entry_point=json_bool(n, "is_entry_point", "노드 '%s'" % n["node_id"],
                                      path.name),
             evidence=n.get("evidence") or {},
@@ -261,7 +284,7 @@ def load_topology(path) -> Topology:
     missing -= set(nodes)
     if missing:
         raise InputError("엣지가 참조하는 노드가 없습니다: %s — nodes 에 그 노드를 적거나 엣지를 "
-                         "고쳐 주세요 (%s)" % (", ".join(sorted(missing)), path.name))
+                         "고쳐 주세요 (%s)" % (", ".join(sorted(map(str, missing))), path.name))
 
     return Topology(
         nodes=nodes,

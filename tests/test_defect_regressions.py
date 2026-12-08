@@ -5212,3 +5212,408 @@ def test_f19b_the_static_page_carries_the_engine_version(tmp_path, monkeypatch):
     assert data.get(ENGINE_KEY) == version is not None
     assert all(r.get("engine") == version for r in data["records"])
     assert "엔진 ${D.priority_engine_version}" in html
+
+
+# ── F41 · 읽는 곳이 Purdue 레벨이 아닌 값을 레벨로 받아 H03 을 껐고, 구역 선언의 '안전 중요' · 레벨 0 을 버렸다 (false safe)
+F41_NOT_A_LEVEL = {
+    # 이름 → 파일에 적히는 JSON 글자 그대로. NaN · Infinity 는 JSON 이 아니지만 파이썬의 json 은 읽어 준다.
+    "token-NaN": "NaN", "token-Infinity": "Infinity", "token-minus-Infinity": "-Infinity",
+    "text-nan": '"nan"', "text-inf": '"inf"', "text-minus-inf": '"-inf"', "text-infinity": '"Infinity"',
+    "overflow-1e999": "1e999", "text-1e999": '"1e999"',
+    "true": "true", "false": "false",
+    "below-0": "-1", "just-below-0": "-0.5", "above-5": "6", "just-above-5": "5.5", "text-above-5": '"40"',
+}
+F41_A_LEVEL = {"0": ("0", 0.0), "0.0": ("0.0", 0.0), "1": ("1", 1.0), "3.5": ("3.5", 3.5), "text-3.5": ('"3.5"', 3.5),
+               "5": ("5", 5.0), "5.0": ("5.0", 5.0), "null": ("null", None)}
+F41_MARK = '"@@F41@@"'
+
+
+def _f41_write(folder: Path, name: str, doc, token: str) -> Path:
+    """`doc` 안의 자리표(`"@@F41@@"`)를 JSON 글자 `token` 으로 바꿔 쓴다 — `NaN` 같은 맨 글자를 그대로 적으려고."""
+    text = json.dumps(doc, ensure_ascii=False)
+    if text.count(F41_MARK) != 1:
+        pytest.fail("전제 깨짐: 자리표가 한 번 있어야 합니다 (%d번)" % text.count(F41_MARK))
+    path = folder / name
+    path.write_text(text.replace(F41_MARK, token), encoding="utf-8")
+    return path
+
+
+def _f41_h03_topology(folder: Path, token: str) -> Path:
+    """F20 의 모양(전부 관측 엣지 · 표적으로 들어가는 제어 쓰기 근거 없음)에서 외부 진입점 OUT 의 레벨만 바꾼다.
+    OUT 이 5 면 H03 이 발화한다(P1). 레벨이 미상(null)이면 H03 은 보류다."""
+    path = _f18_topology(folder, [("ENG", "T", {"grants": ["network"]}), ("OUT", "A"), ("A", "T", {"grants": ["network"]})],
+                         entries=("ENG", "OUT"), levels={"ENG": 3.0, "OUT": 5.0}, name="f41-h03.json")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    [out] = [n for n in doc["nodes"] if n["node_id"] == "OUT"]
+    out["purdue_level"] = "@@F41@@"
+    return _f41_write(folder, "f41-h03.json", doc, token)
+
+
+def _f41_level_files(folder: Path, token: str) -> dict:
+    """같은 값을 Purdue 레벨을 읽는 세 파일(토폴로지 노드 · 사이트 프로파일 구역 · 구역 선언 규칙)에 적는다."""
+    from otai.site import load_site
+    from otai.topology import load_topology
+    from otai.zonemap import load_zonemap
+    topo, site, zones = support.load_body(TOPOLOGY), support.load_body(support.SITE), support.load_body(ZONEMAP)
+    topo["nodes"][0]["purdue_level"] = site["zones"][0]["purdue_level"] = zones["zones"][0]["purdue_level"] = "@@F41@@"
+    return {"topology": (load_topology, _f41_write(folder, "f41-topology.json", topo, token)),
+            "site": (load_site, _f41_write(folder, "f41-site.json", site, token)),
+            "zonemap": (load_zonemap, _f41_write(folder, "f41-zones.json", zones, token))}
+
+
+def _f41_refused(exc, file_name: str) -> bool:
+    """한 줄로 나가는 거부인가 — `InputError`(값이 틀렸다) 또는 `UnsafeInput`(JSON 이 아니다) 이고 파일을 말한다."""
+    from otai.safeio import InputError, UnsafeInput
+    return isinstance(exc, (InputError, UnsafeInput)) and file_name in str(exc)
+
+
+@pytest.mark.parametrize("value", sorted(F41_NOT_A_LEVEL))
+def test_f41_h03_is_not_switched_off_by_a_level_that_is_not_a_purdue_level(tmp_path, value):
+    """외부 진입점의 레벨에 Purdue 레벨이 아닌 값을 적은 토폴로지는 **읽히지 않는다** — 읽히면 그 값이 '4 이상인가' 에
+    답한다: NaN · `-inf` · `true`(1.0) · `-1` 은 '아니오' 라서 진입점이 내부가 되고 H03 이 발화도 보류도 아닌 채 사라졌다
+    (같은 파일에 5 를 적으면 H03 발화 · P1). `inf` · `6` 은 '외부' 로 읽혀 지금도 H03 이 서지만 레벨이 아닌 것은 같다."""
+    from otai.topology import load_topology
+    path = _f41_h03_topology(tmp_path, F41_NOT_A_LEVEL[value])
+    seen = None
+    try:
+        topo = load_topology(path)
+    except Exception as exc:                                    # noqa: BLE001
+        exc_seen = exc
+    else:
+        exc_seen, item = None, _f18_item(topo)
+        seen = (topo.nodes["OUT"].purdue_level, item.bucket, _f18_rules(item))
+    assert _f41_refused(exc_seen, "f41-h03.json"), (seen, exc_seen)
+
+
+@pytest.mark.parametrize("token,rules", [("5", (["H03"], ["H02"])), ("4", (["H03"], ["H02"])), ("null", ([], ["H02", "H03"])),
+                                         ("3", ([], ["H02"]))], ids=["L5", "L4", "level-unknown", "L3"])
+def test_f41_control_the_same_file_with_a_real_level_decides_h03(tmp_path, token, rules):
+    """대조군: 같은 파일에 진짜 레벨을 적으면 H03 이 그 레벨대로 선다 — 4 이상은 발화, 미상은 보류, 3 은 내부."""
+    from otai.topology import load_topology
+    assert _f18_rules(_f18_item(load_topology(_f41_h03_topology(tmp_path, token)))) == rules
+
+
+@pytest.mark.parametrize("reader", ["topology", "site", "zonemap"])
+@pytest.mark.parametrize("value", sorted(F41_NOT_A_LEVEL))
+def test_f41_every_reader_of_a_purdue_level_refuses_what_is_not_a_level(tmp_path, reader, value):
+    """Purdue 레벨을 읽는 세 곳이 같은 값을 같은 모양(파일을 말하는 한 줄 거부)으로 돌려보낸다 — 불리언 · 유한하지 않은 값 ·
+    0 ~ 5 밖의 숫자. 한 파일은 막고 다른 파일은 받으면 같은 실수가 다른 문으로 들어온다(F1 과 같은 이유)."""
+    load, path = _f41_level_files(tmp_path, F41_NOT_A_LEVEL[value])[reader]
+    exc = _o9b_rejection(load, path)
+    assert _f41_refused(exc, path.name), (reader, value, exc)
+
+
+@pytest.mark.parametrize("reader", ["topology", "site", "zonemap"])
+@pytest.mark.parametrize("value", sorted(F41_A_LEVEL))
+def test_f41_control_real_levels_are_still_read(tmp_path, reader, value):
+    """대조군: 0 · 3.5 · 5 · 숫자로 읽히는 글자 "3.5" · null(미상)은 전처럼 읽힌다 — **0 은 미상이 아니라 레벨 0 이다.**"""
+    token, want = F41_A_LEVEL[value]
+    load, path = _f41_level_files(tmp_path, token)[reader]
+    loaded = load(path)
+    first = support.load_body(TOPOLOGY)["nodes"][0]["node_id"]
+    got = {"topology": lambda: loaded.nodes[first], "site": lambda: loaded.zones[0], "zonemap": lambda: loaded.rules[0]}[reader]()
+    assert got.purdue_level == want and type(got.purdue_level) is type(want)
+
+
+F41_NOT_A_PORT = {"true": "true", "fraction": "502.5", "text-inf": '"inf"'}
+
+
+def _f41_site_port(folder: Path, token: str) -> Path:
+    site = support.load_body(support.SITE)
+    site["conduits"][0]["port"] = "@@F41@@"
+    return _f41_write(folder, "f41-port.json", site, token)
+
+
+@pytest.mark.parametrize("value", sorted(F41_NOT_A_PORT))
+def test_f41_a_port_that_is_not_a_whole_number_is_refused(tmp_path, value):
+    """정수 칸(사이트 프로파일 연결의 port)도 같다 — `true` 는 1 이, `502.5` 는 말없이 502 가 됐다. 거부의 문장은 '정수' 라고 말한다."""
+    from otai.site import load_site
+    exc = _o9b_rejection(load_site, _f41_site_port(tmp_path, F41_NOT_A_PORT[value]))
+    assert _f41_refused(exc, "f41-port.json") and "정수여야 합니다" in str(exc), (value, exc)
+
+
+@pytest.mark.parametrize("token", ["NaN", "1e999", '"502.5"', '"https"'], ids=["token-NaN", "overflow-1e999", "text-fraction", "text"])
+def test_f41_control_ports_that_were_already_refused(tmp_path, token):
+    """대조군: `int()` 가 읽지 못하는 값은 전부터 거부였다(O9b) — 고친 뒤에도 그렇다."""
+    from otai.site import load_site
+    assert _f41_refused(_o9b_rejection(load_site, _f41_site_port(tmp_path, token)), "f41-port.json")
+
+
+@pytest.mark.parametrize("token,want", [("502", 502), ('"502"', 502), ("502.0", 502), ("null", None)])
+def test_f41_control_whole_number_ports_are_still_read(tmp_path, token, want):
+    """대조군: 정수 · 정수로 읽히는 글자 · 502.0 · null 은 전처럼 읽힌다."""
+    from otai.site import load_site
+    port = load_site(_f41_site_port(tmp_path, token)).conduits[0].port
+    assert port == want and type(port) is type(want)
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_f41_no_json_reader_accepts_the_nan_and_infinity_tokens(sandbox, token):
+    """`NaN` · `Infinity` 는 JSON 이 아니다 — `safeio` 를 거치는 파일은 어느 칸에 있든 받지 않는다(자산 파일의 주소 칸으로 본다).
+    명령줄은 파일을 말하는 한 줄 · 종료 코드 1 이다."""
+    from otai.safeio import UnsafeInput, bounded_json_loads
+    doc = support.load_body(asset_path(FW48))
+    doc["network"]["addresses"] = [{"ip": "10.0.0.5", "vlan": "@@F41@@"}]
+    _f41_write(sandbox, "f41-asset.json", doc, token)
+    exc = _o9b_rejection(bounded_json_loads, '{"a": [1, %s]}' % token, name="f41.json")
+    assert isinstance(exc, UnsafeInput) and exc.member == "f41.json" and token.lstrip("-") in str(exc), exc
+    rc, out, lines = _o9_one_line(sandbox, lambda sb: ["decide", "--asset", "f41-asset.json", "--advisory", A1,
+                                                       "--as-of", AS_OF, "--data", "empty"])
+    assert rc == 1 and out == "" and len(lines) == 1 and "f41-asset.json" in lines[0], (rc, lines[-3:])
+
+
+def test_f41_control_ordinary_numbers_and_the_word_nan_in_text_are_still_read():
+    """대조군: 보통 숫자와, 글자 안의 NaN · Infinity 는 그대로 읽힌다."""
+    from otai.safeio import bounded_json_loads
+    assert bounded_json_loads('{"a": [1, -2.5, 1e3, "NaN", "Infinity"], "NaN": null}') == \
+        {"a": [1, -2.5, 1000.0, "NaN", "Infinity"], "NaN": None}
+
+
+def test_f41_a_level_that_is_not_a_level_is_one_line_and_exit_code_1(sandbox):
+    """실제 프로세스: 레벨에 `true` 를 적은 토폴로지 · 6 을 적은 사이트 프로파일 — 표준 오류 한 줄 · 종료 코드 1 · 파일과 칸."""
+    cases = [(_o9b_paths(_o9b_topology(sandbox, "f41-true.json", lambda d: d["nodes"][0].__setitem__("purdue_level", True))),
+              ("purdue_level", "숫자여야 합니다", "True", "f41-true.json")),
+             (["topology", "--assets", "fixtures/assets", "--as-of", AS_OF, "--out", "out/f41.json", "--site",
+               _o9b_site(sandbox, "f41-six.json", lambda d: d["zones"][0].__setitem__("purdue_level", 6))],
+              ("purdue_level", "0 이상 5 이하여야 합니다", "6", "f41-six.json"))]
+    wrong = []
+    for argv, wants in cases:
+        rc, out, lines = _o9_one_line(sandbox, lambda sb: argv)
+        if rc != 1 or out != "" or len(lines) != 1 or [w for w in wants if w not in lines[0]]:
+            wrong.append((rc, lines[-2:]))
+    assert wrong == []
+
+
+# 구역 선언 — '적지 않았다' 와 '0 · false 라고 적었다'
+def _f41_apply(tmp_path: Path, rules, nodes):
+    """구역 선언을 파일로 써서 읽고(`load_zonemap`) 토폴로지 문서에 적용한 뒤, 그 문서를 다시 파일로 써서 토폴로지로 읽는다 —
+    `capture --zones` · `zeek --zones` 가 하는 일 그대로다. 돌려주는 것: (적용 결과, 적용한 문서, 읽은 토폴로지)."""
+    from otai.topology import load_topology
+    from otai.zonemap import apply_zonemap, load_zonemap
+    (tmp_path / "f41-rules.json").write_text(json.dumps({"zones": rules}, ensure_ascii=False), encoding="utf-8")
+    doc = {"nodes": [dict(n) for n in nodes], "edges": [], "provenance": {"source": "test"}}
+    res = apply_zonemap(doc, load_zonemap(tmp_path / "f41-rules.json"))
+    (tmp_path / "f41-applied.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return res, doc, load_topology(tmp_path / "f41-applied.json")
+
+
+def _f41_fresh(node_id="10.0.0.5", **kw):
+    """캡처 · Zeek 이 만드는 노드의 모양 — 레벨과 구역이 비어 있다."""
+    return {"node_id": node_id, "label": node_id, "node_type": "", "purdue_level": None, "zone": None, **kw}
+
+
+def test_f41_a_zone_declared_critical_makes_its_nodes_critical(tmp_path):
+    """구역 선언에 `is_critical: true` 를 적으면 그 노드는 토폴로지를 읽은 뒤에도 안전 중요 자산이다. 고치기 전: 노드에
+    `is_critical` 키로 적었고 로더는 `safety_criticality` 만 읽어 — 선언이 말없이 사라졌다(H02 의 전제 '아니오')."""
+    res, doc, topo = _f41_apply(tmp_path, [{"node_id": "10.0.0.5", "zone": "cell", "purdue_level": 1, "is_critical": True}],
+                                [_f41_fresh()])
+    assert topo.nodes["10.0.0.5"].is_critical is True and topo.nodes["10.0.0.5"].safety_criticality == "high"
+    assert [n.node_id for n in topo.critical_nodes()] == ["10.0.0.5"]
+    assert doc["nodes"][0]["evidence"]["declared_fields"] == ["zone", "purdue_level", "is_critical"] and res.declared == 1
+
+
+def test_f41_a_zone_declared_not_critical_is_written_down_as_low(tmp_path):
+    """`is_critical: false` 도 선언이다 — 노드에 "low" 로 남는다(사이트 프로파일과 같은 값). 적지 않은 것과 다르다."""
+    res, doc, topo = _f41_apply(tmp_path, [{"node_id": "10.0.0.5", "is_critical": False}], [_f41_fresh()])
+    assert topo.nodes["10.0.0.5"].safety_criticality == "low" and topo.nodes["10.0.0.5"].is_critical is False
+    assert doc["nodes"][0]["evidence"]["declared_fields"] == ["is_critical"] and res.declared == 1
+
+
+def test_f41_control_a_zone_that_does_not_mention_criticality_leaves_it_unknown(tmp_path):
+    """대조군: `is_critical` 을 적지 않은 규칙은 안전 중요도를 채우지 않는다 — 미상(None)으로 남는다("low" 로 굳히지 않는다)."""
+    res, doc, topo = _f41_apply(tmp_path, [{"node_id": "10.0.0.5", "zone": "cell", "purdue_level": 1}], [_f41_fresh()])
+    assert "safety_criticality" not in doc["nodes"][0] and "is_critical" not in doc["nodes"][0]
+    assert topo.nodes["10.0.0.5"].safety_criticality is None
+    assert doc["nodes"][0]["evidence"]["declared_fields"] == ["zone", "purdue_level"]
+
+
+def test_f41_a_declared_level_0_is_a_level(tmp_path):
+    """`purdue_level: 0`(물리 공정)은 선언이다. 고치기 전: `0 in (None, False, "")` 가 참이라 적지 않은 것으로 버렸다 —
+    노드는 레벨 미상으로 남았다."""
+    res, doc, topo = _f41_apply(tmp_path, [{"node_id": "10.0.0.5", "zone": "press", "purdue_level": 0}], [_f41_fresh()])
+    level = topo.nodes["10.0.0.5"].purdue_level
+    assert level == 0.0 and level is not None and doc["nodes"][0]["evidence"]["declared_fields"] == ["zone", "purdue_level"]
+
+
+def test_f41_a_level_0_the_node_already_has_is_not_overwritten(tmp_path):
+    """이미 아는 값은 덮지 않는다 — 레벨 0 도 아는 값이다. 고치기 전: 0 을 '비어 있다' 로 보고 선언한 3 으로 덮었다."""
+    res, doc, topo = _f41_apply(tmp_path, [{"node_id": "10.0.0.5", "zone": "ops", "purdue_level": 3}],
+                                [_f41_fresh(purdue_level=0.0)])
+    assert topo.nodes["10.0.0.5"].purdue_level == 0.0 and doc["nodes"][0]["evidence"]["declared_fields"] == ["zone"]
+
+
+def test_f41_control_what_the_node_already_knows_is_kept_and_blanks_are_filled(tmp_path):
+    """대조군: 이미 적힌 구역 · 레벨 · 종류는 그대로 두고, 빈 칸만 채운다. 진입점은 `true` 만 선언이다."""
+    rule = {"cidr": "10.0.0.0/24", "zone": "선언", "purdue_level": 2, "is_entry_point": True, "node_type": "plc"}
+    known = _f41_fresh("10.0.0.5", zone="원래", purdue_level=1.0, safety_criticality="low", node_type="hmi")
+    res, doc, topo = _f41_apply(tmp_path, [rule], [known, _f41_fresh("10.0.0.6")])
+    a, b = topo.nodes["10.0.0.5"], topo.nodes["10.0.0.6"]
+    assert (a.zone, a.purdue_level, a.safety_criticality, a.node_type, a.is_entry_point) == ("원래", 1.0, "low", "hmi", True)
+    assert (b.zone, b.purdue_level, b.node_type, b.is_entry_point) == ("선언", 2.0, "plc", True)
+    assert doc["nodes"][0]["evidence"]["declared_fields"] == ["is_entry_point"] and res.declared == 2
+
+
+def test_f41_control_a_blank_template_row_declares_nothing(tmp_path):
+    """대조군: `--zones-template` 이 내보내는 빈 줄(zone "" · purdue_level null · is_entry_point false)은 아무것도 선언하지
+    않는다 — 그 노드는 '규칙에 안 걸린 노드' 로 남고 증거에 선언이 적히지 않는다."""
+    from otai.zonemap import template
+    [row] = template({"nodes": [_f41_fresh()]})["zones"]
+    if (row["zone"], row["purdue_level"], row["is_entry_point"]) != ("", None, False):
+        pytest.fail("전제 깨짐: 서식의 빈 줄이 달라졌습니다 %r" % (row,))
+    res, doc, topo = _f41_apply(tmp_path, [row], [_f41_fresh()])
+    assert res.declared == 0 and res.untouched == ["10.0.0.5"] and "evidence" not in doc["nodes"][0]
+    assert topo.nodes["10.0.0.5"].purdue_level is None and topo.nodes["10.0.0.5"].is_entry_point is False
+
+
+def test_f41_a_criticality_the_node_already_has_is_not_overwritten(tmp_path):
+    """이미 안전 중요도가 적힌 노드는 구역이 '안전 중요' 라고 선언해도 그대로다 — 아는 값을 덮지 않고, 채웠다고 적지도 않는다.
+    고치기 전: 노드의 `safety_criticality` 를 보지 않고 `is_critical` 키를 따로 적어, 한 노드에 두 값이 어긋난 채 남았다."""
+    res, doc, topo = _f41_apply(tmp_path, [{"node_id": "10.0.0.5", "zone": "cell", "is_critical": True}],
+                                [_f41_fresh(safety_criticality="low")])
+    assert "is_critical" not in doc["nodes"][0] and doc["nodes"][0]["evidence"]["declared_fields"] == ["zone"]
+    assert topo.nodes["10.0.0.5"].safety_criticality == "low"
+
+
+# 토폴로지 파일에 이미 적힌 `is_critical` — 고치기 전의 `--zones` 가 쓴 모양이고, 저장소의 4SICS 토폴로지가 그렇다
+def _f41_topology_with(tmp_path: Path, **node_keys):
+    from otai.topology import load_topology
+    doc = {"nodes": [{"node_id": "n1", "label": "n1", "purdue_level": 1, "zone": "z", **node_keys}], "edges": []}
+    (tmp_path / "f41-node.json").write_text(json.dumps(doc), encoding="utf-8")
+    return load_topology, tmp_path / "f41-node.json"
+
+
+def test_f41_a_topology_that_says_is_critical_is_read_as_critical(tmp_path, sandbox):
+    """노드에 `is_critical: true` 가 적힌 토폴로지 파일(고치기 전의 `--zones` 가 쓴 모양)도 안전 중요로 읽는다 — 저장소의
+    4SICS 토폴로지가 그 모양이고, 구역 선언이 '안전 중요' 라고 한 제어망 세 대가 전부 비중요로 읽히고 있었다."""
+    from otai.topology import load_topology
+    load, path = _f41_topology_with(tmp_path, is_critical=True)
+    old_spelling = load(path)
+    assert old_spelling.nodes["n1"].safety_criticality == "high"
+    # 읽은 값이 바뀌므로 토폴로지의 지문도 바뀐다 — 같은 지문에 다른 등급이 나오지 않는다 (판을 올리지 않는 근거)
+    assert old_spelling.sha256 == load(_f41_topology_with(tmp_path, safety_criticality="high")[1]).sha256
+    assert old_spelling.sha256 != load(_f41_topology_with(tmp_path)[1]).sha256
+    load, path = _f41_topology_with(tmp_path, is_critical=False)
+    assert load(path).nodes["n1"].safety_criticality == "low"
+    lab = load_topology(sandbox / "fixtures/topology/4sics-geeklounge-2015.json")
+    declared = sorted(n["node_id"] for n in support.load_body("fixtures/topology/4sics-geeklounge-2015.json")["nodes"]
+                      if n.get("is_critical") is True)
+    assert declared == ["10.10.10.10", "10.10.10.20", "10.10.10.30"]
+    assert sorted(n.node_id for n in lab.nodes.values() if n.is_critical) == declared
+
+
+@pytest.mark.parametrize("flag,level", [(True, "low"), (True, "medium"), (False, "high")])
+def test_f41_a_node_whose_two_criticality_fields_disagree_is_refused(tmp_path, flag, level):
+    """`is_critical` 과 `safety_criticality` 가 서로 어긋나면 어느 쪽이 맞는지 짐작하지 않는다 — 파일과 노드를 말하고 멈춘다."""
+    from otai.safeio import InputError
+    exc = _o9b_rejection(*_f41_topology_with(tmp_path, is_critical=flag, safety_criticality=level))
+    assert isinstance(exc, InputError) and "n1" in str(exc) and "f41-node.json" in str(exc), exc
+
+
+@pytest.mark.parametrize("keys,want", [({}, None), ({"safety_criticality": "high"}, "high"), ({"safety_criticality": "low"}, "low"),
+                                       ({"is_critical": True, "safety_criticality": "high"}, "high"),
+                                       ({"is_critical": False, "safety_criticality": "medium"}, "medium")],
+                         ids=["neither", "high", "low", "both-agree-high", "false-and-medium"])
+def test_f41_control_safety_criticality_is_read_as_before(tmp_path, keys, want):
+    """대조군: `safety_criticality` 만 적은 파일은 전처럼 읽히고, 아무것도 안 적으면 미상(None)이다. 두 칸이 맞으면 받는다."""
+    load, path = _f41_topology_with(tmp_path, **keys)
+    assert load(path).nodes["n1"].safety_criticality == want
+
+
+@pytest.mark.parametrize("value", ["true", 1, None], ids=["str-true", "int-1", "null"])
+def test_f41_is_critical_on_a_node_must_be_a_json_boolean(tmp_path, value):
+    """노드의 `is_critical` 도 F1 의 규칙으로 읽는다 — JSON 불리언만. 고치기 전에는 읽지 않는 키라 무엇이든 지나갔다."""
+    from otai.safeio import InputError
+    exc = _o9b_rejection(*_f41_topology_with(tmp_path, is_critical=value))
+    assert isinstance(exc, InputError) and "is_critical" in str(exc) and "f41-node.json" in str(exc), exc
+
+
+# 끝까지 — `zeek --zones` · `capture --zones` 가 쓴 토폴로지로 `queue` 를 돌린다
+F41_PLC, F41_EWS = "10.0.0.5", "10.0.0.9"
+
+
+def _f41_pcap(path: Path) -> None:
+    """패킷 하나짜리 pcap — 10.0.0.9 가 10.0.0.5 의 502(Modbus TCP)로 SYN 을 보냈다. 저장소에 캡처 견본이 없어 만든다."""
+    import socket
+    tcp = struct.pack("!HHIIBBHHH", 50000, 502, 1, 0, 5 << 4, 0x02, 8192, 0, 0)
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 0, 0, 64, 6, 0,
+                     socket.inet_aton(F41_EWS), socket.inet_aton(F41_PLC))
+    frame = bytes.fromhex("0a0000000005") + bytes.fromhex("0a0000000009") + b"\x08\x00" + ip + tcp
+    path.write_bytes(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+                     + struct.pack("<IIII", 1757500000, 0, len(frame), len(frame)) + frame)
+
+
+def _f41_observe(sandbox: Path, source: str, plc_rule: dict) -> dict:
+    """관측(Zeek 로그 또는 캡처) + 구역 선언 → 명령이 쓴 토폴로지 문서. PLC 는 `plc_rule` 로, 접속한 쪽은 L4 진입점으로 선언한다."""
+    zones = [{"node_id": F41_PLC, "zone": "제어망", "purdue_level": 1, **plc_rule},
+             {"node_id": F41_EWS, "zone": "사무망", "purdue_level": 4, "is_entry_point": True}]
+    (sandbox / "f41-zones.json").write_text(json.dumps({"zones": zones}, ensure_ascii=False), encoding="utf-8")
+    if source == "zeek":
+        (sandbox / "f41-logs").mkdir(exist_ok=True)
+        (sandbox / "f41-logs" / "conn.log").write_text(json.dumps(
+            {"ts": 1757500000.0, "id.orig_h": F41_EWS, "id.orig_p": 50000, "id.resp_h": F41_PLC, "id.resp_p": 502,
+             "proto": "tcp", "service": "modbus"}) + "\n", encoding="utf-8")
+        argv = ["zeek", "--logs", "f41-logs"]
+    else:
+        _f41_pcap(sandbox / "f41.pcap")
+        argv = ["capture", "--file", "f41.pcap"]
+    r = run_cli(*argv, "--zones", "f41-zones.json", "--out", "out/f41-observed.json", "--as-of", AS_OF)
+    if r.rc != 0 or not (sandbox / "out/f41-observed.json").exists():
+        pytest.fail("전제 깨짐: %s 가 토폴로지를 쓰지 못했습니다 (%s) %s" % (source, r.rc, r.err[-300:]))
+    doc = json.loads((sandbox / "out/f41-observed.json").read_text(encoding="utf-8"))
+    if sorted(n["node_id"] for n in doc["nodes"]) != [F41_PLC, F41_EWS] or len(doc["edges"]) != 1:
+        pytest.fail("전제 깨짐: 관측에서 노드 둘 · 엣지 하나가 나와야 합니다 %r" % (doc["nodes"],))
+    return doc
+
+
+def _f41_queue(sandbox: Path, doc: dict, *, grants=None) -> dict:
+    """그 토폴로지의 PLC 노드를 예시 자산 fw48 로 선언하고(`asset_id` — 관측에는 없어 사람이 적는 칸이다) `queue --json` 을 돌린다.
+    `grants` 를 주면 관측된 엣지에 그 능력의 근거도 적는다(이것도 관측에는 없다)."""
+    for n in doc["nodes"]:
+        if n["node_id"] == F41_PLC:
+            n["asset_id"] = FW48
+    if grants:
+        doc["edges"][0]["grants"] = list(grants)
+    (sandbox / "f41-linked.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    r = run_cli("queue", "--assets", asset_path(FW48), "--advisory", A1, "--topology", "f41-linked.json", "--as-of", AS_OF,
+                "--data", "empty", "--json")
+    if r.rc != 0:
+        pytest.fail("전제 깨짐: queue 실패 (%s) %s" % (r.rc, r.err[-300:]))
+    [item] = json.loads(r.out)
+    return item
+
+
+@pytest.mark.parametrize("source", ["zeek", "capture"])
+def test_f41_a_device_declared_critical_with_zones_gets_h02(sandbox, source):
+    """끝까지: 관측 → `--zones`(제어망을 안전 중요로 선언) → `queue`. 그 장비의 H02(무인증 원격 쓰기가 중요 자산에 도달)는
+    **보류**다 — 확인하면 최소 P0. 관측된 엣지에 제어 쓰기 능력의 근거까지 적으면 **발화**해 P0 이다.
+    고치기 전: 선언이 사라져 H02 의 전제가 '이 자산은 안전 중요 자산이 아닙니다' 였다 — 발화도 보류도 없이 P1."""
+    doc = _f41_observe(sandbox, source, {"is_critical": True})
+    [plc] = [n for n in doc["nodes"] if n["node_id"] == F41_PLC]
+    held = _f41_queue(sandbox, json.loads(json.dumps(doc)))
+    fired = _f41_queue(sandbox, json.loads(json.dumps(doc)), grants=["control_write"])
+    assert plc.get("safety_criticality") == "high" and "is_critical" not in plc, plc
+    assert [(p["rule_id"], p["missing"], p["floor_if_confirmed"]) for p in held["pending_escalations"]] == \
+        [("H02", ["중요 자산 도달"], "P0")], held["pending_escalations"]
+    assert "H02" in fired["fired_rules"] and fired["bucket"] == "P0", (fired["bucket"], fired["fired_rules"])
+
+
+@pytest.mark.parametrize("source", ["zeek", "capture"])
+@pytest.mark.parametrize("plc_rule", [{}, {"is_critical": False}], ids=["not-mentioned", "declared-not-critical"])
+def test_f41_control_a_device_not_declared_critical_does_not_get_h02(sandbox, source, plc_rule):
+    """대조군: 같은 흐름에서 안전 중요를 선언하지 않았거나 '아니다' 라고 선언하면 H02 는 서지도 보류되지도 않는다 —
+    위 테스트의 H02 는 선언에서 온 것이다. (적지 않은 것을 '아니오' 로 읽는 것은 따로 올린 결함이다 — 이 과제는 바꾸지 않는다.)"""
+    item = _f41_queue(sandbox, _f41_observe(sandbox, source, plc_rule), grants=["control_write"])
+    assert "H02" not in item["fired_rules"] and [p["rule_id"] for p in item["pending_escalations"]] == []
+    assert item["fired_rules"] == ["H03"] and item["bucket"] == "P1"
+
+
+def test_f41_an_edge_to_a_missing_node_with_a_numeric_id_is_one_line(tmp_path):
+    """엣지가 없는 노드를 가리킬 때의 거부가 노드 id 가 숫자여도 한 줄이다 — 고치기 전: 글자와 숫자가 섞이면 정렬에서
+    `TypeError`(추적 출력), 숫자뿐이면 이어 붙이다 `TypeError` 였다."""
+    from otai.safeio import InputError
+    from otai.topology import load_topology
+    doc = {"nodes": [{"node_id": "a", "label": "a"}],
+           "edges": [{"src": "a", "dst": 7, "status": "observed"}, {"src": "a", "dst": "ghost", "status": "observed"}]}
+    (tmp_path / "f41-ids.json").write_text(json.dumps(doc), encoding="utf-8")
+    exc = _o9b_rejection(load_topology, tmp_path / "f41-ids.json")
+    assert isinstance(exc, InputError) and "7" in str(exc) and "ghost" in str(exc) and "f41-ids.json" in str(exc), repr(exc)
