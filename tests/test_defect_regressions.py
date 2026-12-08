@@ -3408,10 +3408,13 @@ def _f14c_show(*extra):
 
 
 def _f14c_preview(*extra):
-    """`policy preview`(후보 = 기본 정책)가 말하는 변경 건수 — 지금 정책이 기본 정책이면 0건이다."""
+    """`policy preview`(후보 = 기본 정책)가 말하는 변경 건수 — 지금 정책이 기본 정책이면 0건이다.
+    미리보기가 실패하면 **테스트를 실패시킨다** — 값을 돌려주면 두 번의 똑같은 실패가 '둘이 같다' 로 통과한다."""
     r = run_cli("policy", "preview", "--assets", "fixtures/assets", "--advisory", A1, "--as-of", AS_OF, *extra)
     m = re.search(r"검사 (\d+)건 · 변경 (\d+)건", r.out)
-    return int(m.group(2)) if r.rc == 0 and m else (r.rc, r.err.strip().splitlines()[-1:])
+    if r.rc != 0 or not m:
+        pytest.fail(f"전제 깨짐: policy preview 실패 rc={r.rc} {r.out[-200:]}{r.err[-200:]}")
+    return int(m.group(2))
 
 
 @pytest.fixture
@@ -8569,3 +8572,228 @@ def test_f51_control_a_signed_manifest_of_the_right_shape_still_verifies(sandbox
     assert verify_bundle(z, pub).ok is True
     wrong = make_zip(tmp_path / "wrong.zip", [("manifest.json", b"[]"), ("manifest.sig", b"x" * 64)])
     assert verify_bundle(wrong, pub).reason == "서명 검증 실패"
+
+
+# ── F52 · `policy approve` 가 --candidate 없이 기본 정책을 승인했다 · `policy rollback` 은 --to 없이 추적 출력으로 죽었다
+def _f52_cli(*argv):
+    """`run_cli` — 예외가 명령 밖으로 새면 그것을 단언 실패로 바꾼다(고치기 전의 모양이 예외다)."""
+    try:
+        return run_cli(*argv)
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"{type(exc).__name__} 가 명령 밖으로 샜습니다: {exc}") from exc
+
+
+def _f52_strict(sandbox: Path, data: str = "data") -> tuple:
+    """운영자가 승인해 둔 더 엄격한 정책(신선도 10일). (정책 폴더, 그 정책의 id)."""
+    _approve(sandbox, data, freshness_days=SHORT)
+    root = sandbox / data / "policy"
+    return root, _current(root)
+
+
+def _f52_events(sandbox: Path, name: str = "audit.db") -> list:
+    from otai.store import Store
+    if not (sandbox / name).exists():
+        return []
+    s = Store(str(sandbox / name))
+    try:
+        return [e["action"] for e in s.events()]
+    finally:
+        s.close()
+
+
+F52_WITHOUT_A_CHOICE = {
+    # 이름 → (명령, 그 줄이 말해야 하는 것들). 전부 한 줄 · 종료 코드 2 · 아무것도 바뀌지 않는다
+    "approve": (["policy", "approve"], ["otai policy approve: error: the following arguments are required: --candidate —",
+                                         "--candidate default"]),
+    "approve-with-data": (["policy", "approve", "--data", "data"], ["required: --candidate —", "--candidate default"]),
+    "approve-with-audit-log": (["policy", "approve", "--store", "audit.db", "--as-of", AS_OF],
+                               ["required: --candidate —", "--candidate default"]),
+    "approve-without-as-of-either": (["policy", "approve", "--store", "audit.db"], ["required: --candidate, --as-of —"]),
+    "rollback": (["policy", "rollback"], ["otai policy rollback: error: the following arguments are required: --to —",
+                                           "data/policy"]),
+    "rollback-with-audit-log": (["policy", "rollback", "--store", "audit.db", "--as-of", AS_OF], ["required: --to —"]),
+    "rollback-without-as-of-either": (["policy", "rollback", "--store", "audit.db"], ["required: --to, --as-of —"]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(F52_WITHOUT_A_CHOICE))
+def test_f52_approve_and_rollback_do_nothing_without_an_explicit_choice(sandbox, case):
+    """무엇을 승인할지(`--candidate`) · 어디로 되돌릴지(`--to`)를 적지 않으면 짐작하지 않는다 — 표준 오류에 한 줄 · 종료 코드 2 ·
+    표준 출력은 비고 · 승인된 정책은 그대로이고 · 감사 기록도 남지 않는다.
+    고치기 전: `policy approve` 는 **기본 정책을 승인했다**(운영자의 10일 정책이 말없이 365일로 — 종료 코드 0) ·
+    `policy rollback` 은 TypeError 추적 출력이었다."""
+    root, strict = _f52_strict(sandbox)
+    argv, says = F52_WITHOUT_A_CHOICE[case]
+    r = _f52_cli(*argv)
+    assert (r.rc, r.out, _current(root), _f14c_show()) == (2, "", strict, SHORT), (r.rc, r.out, r.err)
+    assert r.err.count("\n") == 1 and r.err.endswith("\n") and all(s in r.err for s in says), r.err
+    assert sorted(p.name for p in root.iterdir()) == sorted([strict, "current"]) and _f52_events(sandbox) == []
+
+
+@pytest.mark.parametrize("action", ["approve", "rollback"])
+def test_f52_a_policy_command_without_its_choice_is_one_line_and_exit_code_2_in_a_real_process(sandbox, action):
+    """실제 프로세스로: 표준 출력은 비고 · 표준 오류는 한 줄(추적 출력이 아니다) · 종료 코드 2 — argparse 의 '필수 인자' 와 같다."""
+    rc, out, lines = _o9_one_line(sandbox, lambda sb: ["policy", action])
+    assert (rc, out, len(lines)) == (2, "", 1) and lines[0].startswith(f"otai policy {action}: error: "), (rc, out, lines[-2:])
+    assert not (sandbox / "data" / "policy").exists()
+
+
+def test_f52_candidate_default_is_the_written_way_to_approve_the_default_policy(sandbox):
+    """기본 정책으로 되돌리는 길은 닫지 않는다 — `--candidate default` 라고 **적으면** 기본 정책을 승인한다(감사 기록도 남는다).
+    `default` 라는 이름의 파일이 옆에 있어도 그 낱말은 기본 정책이다. 고치기 전: `default` 를 파일로 읽으려다 FileNotFoundError
+    였고, 그런 파일이 있으면 그 파일을 승인했다."""
+    from otai.policy import DEFAULT_POLICY
+    root, strict = _f52_strict(sandbox)
+    (sandbox / "default").write_text(json.dumps({"freshness_days": 5}), encoding="utf-8")
+    r = _f52_cli("policy", "approve", "--candidate", "default", "--store", "audit.db", "--as-of", AS_OF)
+    assert (r.rc, r.out.strip(), _f14c_show()) == (0, "승인: %s" % DEFAULT_POLICY.version, 365), (r.rc, r.out, r.err)
+    assert _current(root) == DEFAULT_POLICY.sha256[:12] != strict and _f52_events(sandbox) == ["policy_approved"]
+
+
+def test_f52_control_a_file_named_default_is_reached_by_writing_it_as_a_path(sandbox):
+    """대조군: 이름이 `default` 인 파일은 `./default` 라고 적으면 전처럼 그 파일을 읽는다."""
+    _f52_strict(sandbox)
+    (sandbox / "default").write_text(json.dumps({"freshness_days": 5}), encoding="utf-8")
+    r = _f52_cli("policy", "approve", "--candidate", "./default")
+    assert (r.rc, _f14c_show()) == (0, 5), (r.rc, r.out, r.err)
+
+
+def test_f52_preview_reads_candidate_default_as_the_default_policy(sandbox):
+    """`policy preview --candidate default` 는 후보를 주지 않은 미리보기와 같은 말을 한다 — 같은 낱말은 두 명령에서 같은 뜻이다.
+    고치기 전: `default` 를 파일로 읽으려다 FileNotFoundError 였다."""
+    _f52_strict(sandbox)
+    argv = ["policy", "preview", "--assets", "fixtures/assets", "--advisory", A1, "--as-of", AS_OF]
+    bare, written = _f52_cli(*argv), _f52_cli(*argv, "--candidate", "default")
+    if bare.rc != 0 or "변경 0건" in bare.out:
+        pytest.fail(f"전제 깨짐: 후보 없는 미리보기가 변화를 말하지 않습니다 rc={bare.rc} {bare.out[:120]}")
+    assert (written.rc, written.out) == (0, bare.out), (written.rc, written.out[:200], written.err)
+
+
+def test_f52_control_preview_without_a_candidate_still_compares_with_the_default_policy(sandbox):
+    """대조군: `preview` 는 아무것도 쓰지 않는다 — 후보가 없으면 전처럼 기본 정책과 견준다(종료 코드 0)."""
+    _f52_strict(sandbox)
+    assert _f14c_preview() > 0
+
+
+def test_f52_control_the_as_of_line_alone_is_the_line_it_was(sandbox):
+    """대조군: 고른 것은 적었고 감사 로그의 기준 시점만 빠진 경우의 한 줄은 전과 글자까지 같다(F2)."""
+    root, strict = _f52_strict(sandbox)
+    (sandbox / "five.json").write_text(json.dumps({"freshness_days": 5}), encoding="utf-8")
+    got = [run_cli("policy", "approve", "--candidate", "five.json", "--store", "audit.db"),
+           run_cli("policy", "rollback", "--to", strict, "--store", "audit.db")]
+    assert [(r.rc, r.out, r.err) for r in got] == [
+        (2, "", "otai policy %s: error: the following arguments are required: --as-of\n" % a) for a in ("approve", "rollback")]
+    assert _current(root) == strict and _f52_events(sandbox) == []
+
+
+def test_f52_control_rollback_moves_current_and_the_step_before_it_is_checked(sandbox):
+    """대조군(Task 28 의 테스트 보강): 되돌리기가 `current` 를 **실제로 옮긴다** — 되돌리기 직전에 다른 정책이 지금 정책인 것을
+    먼저 확인한다(F14c 의 테스트는 두 번째 승인이 실패해도 통과한다). --data 없이 ./data 에 쓰고 읽는다(X4 의 --data 쪽)."""
+    root, strict = _f52_strict(sandbox)
+    (sandbox / "five.json").write_text(json.dumps({"freshness_days": 5}), encoding="utf-8")
+    second = run_cli("policy", "approve", "--candidate", "five.json")
+    moved = _current(root)
+    assert (second.rc, _f14c_show()) == (0, 5) and moved != strict, (second.rc, second.out, second.err)
+    r = run_cli("policy", "rollback", "--to", strict)
+    assert (r.rc, r.out, _current(root), _f14c_show()) == (0, "롤백: %s\n" % strict, strict, SHORT), (r.rc, r.out, r.err)
+    assert sorted(p.name for p in root.iterdir()) == sorted([strict, moved, "current"])
+
+
+@pytest.mark.parametrize("flag,folder", [((), "data"), (("--data", "pol"), "pol")], ids=["dot-data", "data-pol"])
+def test_f52_control_web_names_the_policy_folder_by_its_absolute_path(sandbox, f14c_web, flag, folder):
+    """대조군(Task 28 의 테스트 보강): `web` 이 시작할 때 말하는 정책 폴더는 **절대 경로**다 — 띄워 둔 뒤 현재 폴더가 바뀌어도
+    같은 폴더를 가리키는 말이어야 한다. F14c 의 테스트는 줄 끝이 `pol` 인 것만 봤다."""
+    r, _c = f14c_web(*flag)
+    lines = [ln for ln in r.out.splitlines() if ln.startswith("  정책 ")]
+    assert r.rc == 0 and len(lines) == 1, (r.rc, r.out)
+    said = Path(lines[0][len("  정책 "):])
+    assert said.is_absolute() and said == (sandbox / folder).resolve(), lines[0]
+
+
+def test_f52_control_the_preview_helper_fails_loudly_when_preview_fails(sandbox):
+    """대조군(Task 28 의 테스트 보강): `_f14c_preview` 는 미리보기가 실패하면 **테스트를 실패시킨다** — 전에는 (종료 코드, 마지막 줄)을
+    돌려줘서, 두 번의 미리보기가 똑같이 실패하면 '둘이 같다' 는 단언이 통과했다."""
+    _stuck_policy_dir(sandbox)                                   # 지금 정책을 읽지 못해 미리보기가 종료 코드 2 로 끝난다
+    try:
+        got = _f14c_preview("--data", "pol")
+    except BaseException as exc:                                 # noqa: BLE001 — pytest.fail 은 Exception 이 아니다
+        got = type(exc).__name__
+    assert got == "Failed", got
+
+
+F52_UNREADABLE = {"a-file-that-is-not-there": "f52-nope.json", "a-folder": "fixtures"}
+
+
+@pytest.mark.parametrize("action", ["approve", "preview"])
+@pytest.mark.parametrize("what", sorted(F52_UNREADABLE))
+def test_f52_a_candidate_that_cannot_be_read_is_one_line_and_exit_code_2(sandbox, action, what):
+    """`--candidate` 가 가리키는 것을 읽을 수 없으면(없는 파일 · 폴더) 표준 오류에 그 이름을 말하는 한 줄 · 종료 코드 2 —
+    이 명령이 정책을 받아들이지 않을 때와 같다. 아무것도 바뀌지 않는다. 고치기 전: FileNotFoundError · PermissionError 추적 출력."""
+    root, strict = _f52_strict(sandbox)
+    extra = ["--assets", "fixtures/assets", "--advisory", A1, "--as-of", AS_OF] if action == "preview" else []
+    r = _f52_cli("policy", action, "--candidate", F52_UNREADABLE[what], *extra)
+    assert (r.rc, r.out, _current(root)) == (2, "", strict), (r.rc, r.out, r.err)
+    assert r.err.count("\n") == 1 and r.err.startswith("정책을 받아들이지 않습니다: ") and F52_UNREADABLE[what] in r.err, r.err
+
+
+@pytest.mark.parametrize("action", ["approve", "rollback"])
+def test_f52_a_data_path_that_is_a_file_is_refused_in_one_line(sandbox, action):
+    """`--data` 가 폴더가 아니라 파일이면 쓰는 명령 둘은 한 줄 · 종료 코드 2 로 멈춘다 — 그 파일은 그대로다.
+    고치기 전: `approve` 는 FileExistsError 추적 출력, `rollback` 은 '실패: <id>' · 종료 코드 1(까닭을 말하지 않았다)."""
+    (sandbox / "ten.json").write_text(json.dumps({"freshness_days": SHORT}), encoding="utf-8")
+    before = (sandbox / "ten.json").read_bytes()
+    choice = ["--candidate", "ten.json"] if action == "approve" else ["--to", GOOD_ID]
+    r = _f52_cli("policy", action, *choice, "--data", "ten.json")
+    assert (r.rc, r.out, (sandbox / "ten.json").read_bytes()) == (2, "", before), (r.rc, r.out, r.err)
+    assert r.err.count("\n") == 1 and r.err.startswith(f"otai policy {action}: error: --data ") and "ten.json" in r.err, r.err
+
+
+def _f52_plant(sandbox: Path, root: Path, trick: str) -> str:
+    """`--to` 에 줄 글자와, 고치기 전 코드가 그것을 '있는 정책' 으로 보게 만드는 `policy.json` 을 심는다. 그 글자를 돌려준다."""
+    good = json.dumps({"basis": "정책 폴더 밖의 파일"})
+    if trick == "parent":                  # <data>/policy/../policy.json
+        (root.parent / "policy.json").write_text(good, encoding="utf-8")
+        return ".."
+    if trick == "sibling":                 # <data>/policy/../x/policy.json
+        (root.parent / "x").mkdir()
+        (root.parent / "x" / "policy.json").write_text(good, encoding="utf-8")
+        return "../x"
+    if trick == "absolute":                # 어디든 — 절대 경로를 이으면 앞의 폴더가 버려진다
+        (sandbox / "elsewhere").mkdir()
+        (sandbox / "elsewhere" / "policy.json").write_text(good, encoding="utf-8")
+        return str((sandbox / "elsewhere").resolve())
+    if trick == "empty":                   # <data>/policy/policy.json
+        (root / "policy.json").write_text(good, encoding="utf-8")
+        return ""
+    if trick == "nested":                  # 승인된 정책의 폴더를 다른 표기로
+        return "./" + _current(root)
+    name = {"too-short": "abcdef01234", "not-hex": "zzzzzzzzzzzz", "upper-case": "ABCDEF012345"}[trick]
+    (root / name).mkdir()
+    (root / name / "policy.json").write_text(good, encoding="utf-8")
+    return name
+
+
+@pytest.mark.parametrize("trick", ["absolute", "empty", "nested", "not-hex", "parent", "sibling", "too-short", "upper-case"])
+def test_f52_rollback_refuses_a_to_that_is_not_a_policy_id(sandbox, trick):
+    """`--to` 는 승인된 정책의 id(16진수 소문자 12자)만 받는다. 그 모양이 아니면 — `..` · `../x` · 절대 경로 · 빈 글자 · 다른 표기 ·
+    손으로 만든 폴더 이름 — 그 자리에 `policy.json` 이 **있어도** 한 줄 · 종료 코드 2 로 거절하고 `current` 는 그대로다.
+    고치기 전: 받은 글자를 경로에 이어 `policy.json` 이 있으면 되돌렸다 — `current` 에 `..` 이나 절대 경로가 적히고, 정책 폴더 밖의
+    파일이 '승인된 정책' 이 됐다."""
+    root, strict = _f52_strict(sandbox)
+    to = _f52_plant(sandbox, root, trick)
+    r = _f52_cli("policy", "rollback", "--to", to, "--store", "audit.db", "--as-of", AS_OF)
+    assert (r.rc, r.out, _current(root), _f14c_show()) == (2, "", strict, SHORT), (r.rc, r.out, r.err, _current(root))
+    assert r.err.count("\n") == 1 and r.err.startswith("otai policy rollback: error: --to ") and repr(to) in r.err, r.err
+    assert _f52_events(sandbox) == []
+
+
+def test_f52_control_rollback_to_an_id_that_was_approved_still_works_and_a_missing_one_still_fails(sandbox):
+    """대조군: 모양이 맞는 id 는 전과 같다 — 승인된 적 있는 정책으로는 되돌리고(감사 기록이 남는다), 그런 정책이 없으면 '실패' · 종료 코드 1."""
+    root, strict = _f52_strict(sandbox)
+    (sandbox / "five.json").write_text(json.dumps({"freshness_days": 5}), encoding="utf-8")
+    if run_cli("policy", "approve", "--candidate", "five.json").rc != 0 or _current(root) == strict:
+        pytest.fail("전제 깨짐: 두 번째 정책을 승인하지 못했습니다")
+    missing = run_cli("policy", "rollback", "--to", "0123456789ab")
+    back = run_cli("policy", "rollback", "--to", strict, "--store", "audit.db", "--as-of", AS_OF)
+    assert (missing.rc, missing.out, back.rc, _current(root)) == (1, "실패: 0123456789ab\n", 0, strict), (missing.err, back.err)
+    assert _f52_events(sandbox) == ["policy_rolled_back"]

@@ -1252,11 +1252,61 @@ def _policy_needs_as_of(args) -> bool:
     return args.action in ("approve", "rollback") and bool(getattr(args, "store", None))
 
 
-def _cmd_policy(args) -> int:
+#: `policy approve --candidate default` — 기본 정책을 **일부러** 승인한다는 뜻의 낱말 (ADR-052 F52).
+#: 이름이 `default` 인 파일을 가리키려면 `./default` 라고 적는다.
+DEFAULT_CANDIDATE = "default"
+
+
+def _is_policy_id(value) -> bool:
+    """`policy rollback --to` 가 받는 글자 — 승인이 정책 폴더에 붙이는 이름의 모양(sha256 앞 12자 · 16진수 소문자)."""
+    return isinstance(value, str) and len(value) == 12 and all(c in "0123456789abcdef" for c in value)
+
+
+def _policy_missing(args) -> list:
+    """`policy` 의 하위 명령이 **반드시 받아야 하는데 받지 못한** 인자 (ADR-052 F52).
+
+    `approve` 는 무엇을 승인할지(`--candidate`), `rollback` 은 어디로 되돌릴지(`--to`)를 적어야 한다.
+    안 적었을 때 짐작하지 않는다 — `approve` 가 기본 정책을 승인하면 운영자가 승인해 둔 더 엄격한 정책이
+    말없이 기본값으로 바뀐다. `preview` 는 아무것도 쓰지 않으므로 전처럼 후보가 없으면 기본 정책과 견준다.
+    """
+    missing = []
+    if args.action == "approve" and args.candidate is None:
+        missing.append("--candidate")
+    if args.action == "rollback" and args.to is None:
+        missing.append("--to")
     if args.as_of is None and _policy_needs_as_of(args):
-        sys.stderr.write("otai policy %s: error: the following arguments are required: "
-                         "--as-of\n" % args.action)
+        missing.append("--as-of")
+    return missing
+
+
+def _cmd_policy(args) -> int:
+    missing = _policy_missing(args)
+    if missing:
+        # argparse 가 '필수 인자가 없다' 고 말하는 모양 그대로 — 한 줄 · 종료 코드 2. 아무것도 쓰지 않는다.
+        hint = ""
+        if "--candidate" in missing:
+            hint = (" — --candidate 에 승인할 정책 파일을 주세요 (기본 정책으로 되돌리려면 "
+                    "--candidate %s 라고 적습니다)" % DEFAULT_CANDIDATE)
+        elif "--to" in missing:
+            hint = (" — --to 에 되돌아갈 정책의 id 를 주세요 (%s 아래의 폴더 이름입니다)"
+                    % (_data_dir(args) / "policy").as_posix())
+        sys.stderr.write("otai policy %s: error: the following arguments are required: %s%s\n"
+                         % (args.action, ", ".join(missing), hint))
         return 2
+    if args.action in ("approve", "rollback"):
+        # 쓰는 명령 둘은 쓸 자리부터 본다. 파일을 가리키면 폴더를 만들다 죽었다(FileExistsError 추적 출력).
+        data = _data_dir(args)
+        if data.exists() and not data.is_dir():
+            sys.stderr.write("otai policy %s: error: --data 는 폴더여야 합니다 — 파일을 가리킵니다: %s\n"
+                             % (args.action, data.as_posix()))
+            return 2
+    if args.action == "rollback" and not _is_policy_id(args.to):
+        # id 는 승인할 때 붙는 이름이다(정책 내용의 sha256 앞 12자). 그 모양이 아닌 글자를 경로에 이으면
+        # `..` · `../x` · 절대 경로가 정책 폴더 밖의 policy.json 을 '승인된 정책' 으로 만든다.
+        sys.stderr.write("otai policy rollback: error: --to 는 승인된 정책의 id 여야 합니다 (16진수 소문자 12자 — %s 아래의 "
+                         "폴더 이름): %r — 되돌리지 않았습니다\n" % ((_data_dir(args) / "policy").as_posix(), args.to))
+        return 2
+
     # **현재 정책은 그것이 필요한 명령만 읽는다** (ADR-052 F3). 검사가 생기기 전에 승인된
     # 정책이 안전 하한을 어기면 `active_policy` 가 거부하는데, 그 거부가 `approve` ·
     # `rollback` 까지 막으면 빠져나올 길이 `current` 파일을 손으로 고치는 것뿐이다.
@@ -1287,9 +1337,16 @@ def _cmd_policy(args) -> int:
         return 0 if ok else 1
 
     try:
-        candidate = load_policy(args.candidate) if args.candidate else DEFAULT_POLICY
+        # 후보가 없으면(preview 만 여기까지 온다) 기본 정책이다. `default` 는 그것을 **적어서** 고르는 낱말이다.
+        candidate = (DEFAULT_POLICY if args.candidate in (None, DEFAULT_CANDIDATE)
+                     else load_policy(Path(args.candidate)))
     except ValueError as exc:
         sys.stderr.write("정책을 받아들이지 않습니다: %s\n" % exc)
+        return 2
+    except OSError as exc:
+        # 없는 파일 · 폴더 · 권한 — 추적 출력이 아니라 같은 한 줄로 (이 명령의 다른 거부와 같은 종료 코드 2)
+        sys.stderr.write("정책을 받아들이지 않습니다: 후보 정책 파일을 읽을 수 없습니다: %s (%s)\n"
+                         % (args.candidate, exc.strerror or type(exc).__name__))
         return 2
 
     if args.action == "preview":
@@ -1665,11 +1722,13 @@ def build_parser() -> argparse.ArgumentParser:
     po.add_argument("--actor", default="unknown")
     po.add_argument("--store", type=Path, default=None, help="감사 로그 SQLite")
     po.add_argument("action", choices=["show", "preview", "approve", "rollback"])
-    po.add_argument("--candidate", type=Path, default=None, help="후보 정책 JSON")
+    po.add_argument("--candidate", default=None,
+                    help="후보 정책 JSON. approve 에는 반드시 준다 — 기본 정책을 승인하려면 `default` 라고 "
+                         "적는다 (이름이 default 인 파일은 ./default)")
     po.add_argument("--data", type=Path, default=None,
                     help="정책 디렉터리 (기본: ./data). show · preview 는 여기서 읽고 approve · rollback 은 "
                          "여기에 쓴다 — 판정 명령 · web 의 --data 와 같은 자리다")
-    po.add_argument("--to", default=None, help="롤백 대상 정책 id")
+    po.add_argument("--to", default=None, help="롤백 대상 정책 id. rollback 에는 반드시 준다")
     po.add_argument("--assets", nargs="+", type=Path, default=[])
     po.add_argument("--advisory", nargs="+", type=Path, default=[])
     po.add_argument("--topology", type=Path, default=None)
