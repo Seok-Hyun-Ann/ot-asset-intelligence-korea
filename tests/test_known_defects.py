@@ -378,36 +378,6 @@ def test_f29_control_the_web_action_queue_names_the_engine_version(client):
     assert PRIORITY_ENGINE_VERSION in client.get("/api/actions").text
 
 
-# ── F30 · '같은 연결을 두 번 지나야 닿는 길' 의 이유가 'max_hops 를 올려도 확인되지 않는다' 고 단정한다
-# 표적 T 까지: 같은 연결(U→V)을 두 번 지나야 하는 6홉 길(V→U 가 자격증명을 주고 V→T 가 그것을 요구) + 따로 단순한 8홉 길.
-F30_REUSE6 = [("E", "A"), ("A", "U"), ("U", "V"), ("V", "U", {"grants": ["credentials"]}),
-              ("V", "T", {"requires": ["credentials"]})]
-F30_SIMPLE8 = [("E", "Q1"), ("Q1", "Q2"), ("Q2", "Q3"), ("Q3", "Q4"), ("Q4", "Q5"), ("Q5", "Q6"), ("Q6", "Q7"),
-               ("Q7", "T")]
-
-
-@known_defect("F30")
-def test_f30_a_reuse_route_does_not_rule_out_a_longer_simple_route(tmp_path):
-    """5홉 안에 경로가 없고 가장 짧은 길(6홉)은 같은 연결을 두 번 지나야 한다. 그런데 따로 단순한 8홉 길이 있어 8홉으로 보면 '예' 다
-    — 그러니 이유가 'max_hops 를 올려도 확인되지 않는다' 고 단정하면 거짓이다. 지금: 그렇게 말한다(판정은 '모름' 이라 거짓 안전은
-    아니지만 다음 할 일을 막는다). 같은 모양의 문장을 O13 이 노출 · controls 쪽에서 고쳤다."""
-    topo = _f18_load(tmp_path, F30_REUSE6 + F30_SIMPLE8)
-    if _f18_reach(topo, max_hops=8).verdict is not Tri.TRUE:
-        pytest.fail("전제 깨짐: 8홉으로 보면 단순한 길로 '예' 여야 합니다")
-    r = _f18_reach(topo, max_hops=5)
-    if r.verdict is not Tri.UNKNOWN:
-        pytest.fail(f"전제 깨짐: 5홉 판정이 '모름' 이 아닙니다 {r.verdict}")
-    assert "올려도" not in r.reason, r.reason
-
-
-def test_f30_control_with_the_reuse_route_alone_raising_the_hops_does_not_help(tmp_path):
-    """대조군: 같은 연결을 두 번 지나는 길만 있으면 홉 수를 늘려도 '모름' 이다 — 그때는 '올려도 확인되지 않는다' 가 사실이다.
-    (`test_o11_a_route_that_needs_a_connection_twice_is_never_promised_to_resolve` 가 이 경우의 문장 '올려도' 를 요구한다 —
-    F30 을 고치며 문장을 바꾸면 그 단언도 함께 본다.)"""
-    topo = _f18_load(tmp_path, F30_REUSE6)
-    assert [_f18_reach(topo, max_hops=h).verdict for h in (5, 8, 12)] == [Tri.UNKNOWN] * 3
-
-
 # ── F31 · 모양이 틀린 입력이 한 줄 입력 오류가 아니라 추적 출력으로 나온다 (토폴로지 · 자산 · 권고문 · KEV · 사이트 프로파일)
 def _f31_doc(sandbox: Path, name: str, rel: str, change) -> str:
     doc = support.load_body(rel)

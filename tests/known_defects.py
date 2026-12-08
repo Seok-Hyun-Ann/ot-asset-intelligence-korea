@@ -20,8 +20,6 @@ KNOWN_DEFECTS = {
            "(report_html · report_xlsx)",
     "F29": "등급을 내는 출력 여섯이 엔진의 판을 싣지 않는다 — 마인드맵 · /api/decisions/preview · policy preview · "
            "ask 서버 · scripts/demo.py · scripts/inventory.py",
-    "F30": "같은 연결을 두 번 지나야 닿는 길의 이유가 'max_hops 를 올려도 확인되지 않는다' 고 단정한다 — "
-           "두 번 지나지 않는 더 긴 길이 있으면 거짓이다 (paths.evaluate_reachability)",
     "F31": "모양이 틀린 입력(키 없음 · 목록 대신 글자 · 최상위가 목록)이 한 줄 입력 오류가 아니라 추적 출력으로 나온다 "
            "(토폴로지 · 자산 · 권고문 · KEV · 사이트 프로파일 읽기)",
     "F32": "없는 입력 파일이 한 줄 입력 오류가 아니라 FileNotFoundError 추적 출력으로 나온다 "

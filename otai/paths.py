@@ -28,6 +28,10 @@ MAX_PATHS = 500   # 경로 열거는 지수적이다 — 결정적으로 자른�
 #: '다 못 봤다' 가 실리고, 그 결과로는 '경로 없음' 을 말하지 않는다 (ADR-052 F18).
 MAX_STATES = 200_000     # `_closure` 가 따라가는 (노드, 능력) 상태 수
 MAX_STEPS = 1_000_000    # 열거가 들여다보는 엣지 수
+#: 목록에 실리는 길이 가장 짧은 길(같은 연결을 두 번 지나야 하는 길) 말고 따로 있는지 찾아볼 때의 홉 수 상한
+#: (ADR-052 F47 — 알려진 결함 F30). 엣지 수가 이보다 적으면 엣지 수까지만 본다 — 같은 엣지를 두 번 지나지 않는 길은 엣지 수보다
+#: 길 수 없으므로, 그때의 '없다' 는 끝까지 본 것이다.
+SIMPLE_ROUTE_HOPS = 16
 
 # 경로 상태 — 엣지 상태에서 파생된다
 PATH_CONFIRMED = "confirmed"    # 모든 엣지 observed
@@ -78,6 +82,15 @@ class AttackPath:
     def caps(self) -> FrozenSet[str]:
         """이 경로 끝에서 가진 능력. 0홉 경로(표적이 곧 진입점)는 출발할 때의 것뿐이다."""
         return self.hops[-1].caps_after if self.hops else _START_CAPS
+
+    @property
+    def loops_back(self) -> bool:
+        """표적이 곧 진입점일 때, 그 노드에서 **나갔다가 되돌아오는** 경로인가 (ADR-052 F47).
+
+        다른 진입점에서 오는 경로가 아니다 — 공격자는 이미 이 노드에 서 있다. 그래도 목록에 싣는다:
+        되돌아오는 길에서 얻은 능력(예: 제어 쓰기)은 0홉 경로에 없는 것이고, 그것이 판정을 가른다.
+        """
+        return bool(self.hops) and self.entry == self.target
 
 
 #: 진입점에 선 공격자가 가진 능력 — 네트워크 도달뿐이다
@@ -252,12 +265,17 @@ def _search(
     require_capability: Optional[str] = None,
     stop_on_first: bool = False,
     closure=None,
+    through_target: bool = False,
 ) -> PathList:
     """홉 수 안의 경로를 **빠짐없이** 열거한다 — 같은 엣지를 두 번 지나지 않는 모든 길 (ADR-052 F18).
 
     전에는 한 번 지난 `(노드, 능력)` 상태를 다시 들어가지 않았다. 그 상태에 먼 갈래로 먼저 닿으면
     홉이 모자라 거기서 끊기고, 가까운 갈래는 '이미 본 상태' 라 버려졌다 — 4홉 경로가 있는데 0개.
     지금은 상태를 다시 들어가되, 남은 홉으로 표적에 닿을 수 없는 가지만 `_closure` 의 값으로 친다.
+
+    경로는 **표적에 처음 닿는 데서 끝난다** — 표적을 지나 더 가지 않는다. `through_target=True` 는 표적을
+    지나갔다가 되돌아오는 길까지 따라간다. 그 길은 목록에 싣지 않는다: 요구 능력을 얻는 가장 짧은 길이 왜
+    목록에 없는지 가릴 때만 쓴다 (`_longer_route` · ADR-052 F47).
     """
     # `closure` 는 같은 (토폴로지 · 표적 · 진입점 · 조건) 으로 이미 계산한 값을 다시 쓸 때만 넘긴다
     dist, reach, complete = closure or _closure(topo, target_id, entry_ids, observed_only,
@@ -267,22 +285,22 @@ def _search(
     steps = 0
     keys: Dict[int, str] = {}       # id(edge) → key. key 는 부를 때마다 문자열을 만든다 — 한 번만 만든다
 
-    for entry_id in entry_ids:
-        if truncated:
-            break
-        # 표적이 곧 진입점이면 **0홉 경로**가 하나 있다 (ADR-052 F21). 엣지가 없으니 끊을 것도,
-        # 추론이 섞일 것도 없다 — 진입점 선언 자체가 근거다. 공격자가 이미 서 있는 자리를
-        # '닿는 경로가 없다' 고 하지 않는다.
-        if entry_id == target_id and (require_capability is None
-                                      or require_capability in _START_CAPS):
-            if len(results) >= max_paths:
-                truncated = True
-                break
-            results.append(AttackPath(entry=entry_id, target=target_id, hops=(),
+    # 표적이 곧 진입점이면 **0홉 경로**가 하나 있다 (ADR-052 F21). 엣지가 없으니 끊을 것도,
+    # 추론이 섞일 것도 없다 — 진입점 선언 자체가 근거다. 공격자가 이미 서 있는 자리를
+    # '닿는 경로가 없다' 고 하지 않는다. **진입점을 도는 것보다 먼저** 싣는다 (ADR-052 F47): 이름이 앞선
+    # 다른 진입점의 열거가 `max_paths` · `MAX_STEPS` 를 다 쓰면 이 경로가 목록에서 빠졌다.
+    if target_id in entry_ids and (require_capability is None or require_capability in _START_CAPS):
+        if max_paths < 1:
+            truncated = True
+        else:
+            results.append(AttackPath(entry=target_id, target=target_id, hops=(),
                                       status=PATH_CONFIRMED, confidence=1.0, weakest=None))
             if stop_on_first or stop_on_confirmed:
                 truncated = True
-                break
+
+    for entry_id in entry_ids:
+        if truncated:
+            break
         stack: List[Tuple[str, FrozenSet[str], Tuple[Hop, ...]]] = [(entry_id, _START_CAPS, ())]
         while stack and not truncated:
             node_id, caps, hops = stack.pop()
@@ -305,9 +323,7 @@ def _search(
                     left = dist.get((edge.dst, new_caps))
                     if left is None or len(hops) + 1 + left > max_hops:
                         continue
-                if edge.dst == target_id:
-                    if require_capability is not None and require_capability not in new_caps:
-                        continue
+                if edge.dst == target_id and (require_capability is None or require_capability in new_caps):
                     if len(results) >= max_paths:
                         truncated = True    # 하나 더 있다는 것을 **본 뒤에** 잘렸다고 한다
                         break
@@ -328,7 +344,8 @@ def _search(
                     if stop_on_first or (stop_on_confirmed and status == PATH_CONFIRMED):
                         truncated = True    # 일부러 멈췄다 — 목록은 전부가 아니다
                         break
-                    continue
+                if edge.dst == target_id and not through_target:
+                    continue                # 경로는 표적에 처음 닿는 데서 끝난다
                 stack.append((edge.dst, new_caps, hops + (Hop(edge, new_caps),)))
 
     # 결정적 정렬: 확인된 경로 우선, 짧은 것 우선, 확신도 높은 것 우선
@@ -435,10 +452,13 @@ class Reachability:
     reach: Tuple[Tuple[str, int], ...] = ()
     max_hops: int = MAX_HOPS
     #: 홉 수 안의 경로로는 확정하지 못했는데(능력 근거 없음 · 모두 추론) **상한 없이 보면 확정할 길이
-    #: 있을 때** 그 길의 최소 홉 수. 없으면 None (ADR-052 O13)
+    #: 있을 때** 그 길의 최소 홉 수. 없으면 None (ADR-052 O13). 이름과 달리 `max_hops` 보다 **작거나 같을 수
+    #: 있다**: 목록에 실리지 않는 길(`longer_listable=False`)은 홉 수 안에 있어도 목록에 없다.
     longer_hops: Optional[int] = None
-    #: 그 길이 `max_hops` 를 올리면 경로 목록에 실리는 길인가. False 면 같은 연결을 두 번 지나야 하는 길이다
+    #: 그 길이 `max_hops` 를 올리면 경로 목록에 실리는 길인가. False 면 까닭은 `longer_why` 에 있다
     longer_listable: bool = False
+    #: 그 길이 목록에 실리지 않는 까닭 (`LONGER_*`). 실리는 길이거나 그런 길이 없으면 빈 문자열 (ADR-052 F47)
+    longer_why: str = ""
 
 
 CAUSE_NO_TOPOLOGY = "no_topology"
@@ -453,6 +473,11 @@ CAUSE_UNLISTED = "unlisted_path"           # 같은 연결을 두 번 지나야 
 CAUSE_SEARCH_CUT = "search_cut"            # 탐색 한도에 걸려 끝까지 보지 못했다
 CAUSE_EDGES_INCOMPLETE = "edges_incomplete"
 CAUSE_NO_PATH = "no_path"
+
+#: 확정할 수 있는 길(`Reachability.longer_hops`)이 **왜 경로 목록에 실리지 않는가** (ADR-052 F47)
+LONGER_REUSE = "reuses_connection"          # 같은 연결을 두 번 지나야 한다
+LONGER_THROUGH_TARGET = "through_target"    # 이 장비를 지나갔다가 되돌아온다 (목록의 경로는 처음 닿는 데서 끝난다)
+LONGER_UNCHECKED = "unchecked"              # 탐색 한도에 걸려 가리지 못했다
 
 #: 탐색이 끊겨서 '모름' 인 까닭들 — 받는 쪽은 이것을 '일부 구간이 추론' 으로 읽으면 안 된다
 CAUSES_NOT_SEARCHED = (CAUSE_BEYOND_HOPS, CAUSE_UNLISTED, CAUSE_SEARCH_CUT)
@@ -486,11 +511,12 @@ def why_unknown(r: "Reachability") -> str:
 
 
 def longer_words(r: "Reachability") -> str:
-    """홉 수 밖에 **이 '모름' 을 풀 수도 있는** 더 긴 길이 있을 때 그것을 현업자의 말로 (마침표 없음). 없으면 빈 문자열.
+    """홉 수 밖에 **이 '모름' 을 풀 수도 있는** 길이 있을 때 그것을 현업자의 말로 (마침표 없음). 없으면 빈 문자열.
 
     그 길이 있으면 그것이 다음 할 일이다 — 노출 찾기 · controls 가 '모름' 의 까닭 뒤에 붙인다 (ADR-052 O13).
     무엇이 있는지만 말한다: 추론 때문에 모르는 것이면 '모든 구간이 확인된 길', 능력 근거가 없어 모르는
     것이면 '제어 쓰기를 할 수 있는 길' 이다. 뒤의 것은 그 길의 구간이 전부 확인된 것인지까지는 보지 않았다.
+    목록에 실리지 않는 길이면 **확인한 까닭만** 말하고(`longer_why`), 찾아보지 않은 것은 찾지 않았다고 말한다.
     """
     longer = getattr(r, "longer_hops", None)
     if longer is None:
@@ -499,15 +525,25 @@ def longer_words(r: "Reachability") -> str:
     if getattr(r, "longer_listable", False):
         return ("%d홉 안에서만 본 것이고, %s 더 긴 길이 있습니다 (가장 짧은 것 %d홉 · 정책의 "
                 "max_hops 를 %d 이상으로 올리면 그 길까지 봅니다)" % (r.max_hops, what, longer, longer))
+    why = getattr(r, "longer_why", "") or LONGER_REUSE
+    if why == LONGER_THROUGH_TARGET:
+        return ("%s 길이 있지만 가장 짧은 것(%d홉)은 이 장비를 지나갔다가 되돌아오는 길입니다 — 그런 길은 경로 "
+                "목록에 싣지 않아 확인하지 못합니다. 이 장비를 지나치지 않는 더 긴 길이 있는지는 찾지 않았습니다"
+                % (what, longer))
+    if why == LONGER_UNCHECKED:
+        return ("%s 길이 있지만(찾은 것 %d홉) 그 길이 경로 목록에 실리는 길인지는 탐색 한도에 걸려 확인하지 "
+                "못했습니다" % (what, longer))
     return ("%s 길이 있지만 가장 짧은 것(%d홉)은 같은 연결을 두 번 지나야 합니다 — 그런 길은 경로 목록에 "
-            "싣지 않아 확인하지 못합니다" % (what, longer))
+            "싣지 않아 확인하지 못합니다. 같은 연결을 두 번 지나지 않는 더 긴 길이 있는지는 찾지 않았습니다"
+            % (what, longer))
 
 
 def _longer_route(topo: Topology, target_id: str, as_of_date, max_hops: int, entries: Sequence[str],
                   observed_only: bool, require_capability: Optional[str]):
     """홉 수 안의 경로로는 확정하지 못했을 때: **상한 없이 보면 확정할 길이 있는가** (ADR-052 O13).
 
-    돌려주는 것: (이유 끝에 붙일 말, 그 길의 최소 홉 수 또는 None, `max_hops` 를 올리면 목록에 실리는가).
+    돌려주는 것: (이유 끝에 붙일 말, 그 길의 최소 홉 수 또는 None, `max_hops` 를 올리면 목록에 실리는가,
+    실리지 않는 까닭 `LONGER_*`).
 
     홉 수만으로는 '그 길이 능력을 주는가 · 관측 엣지만인가' 를 알 수 없다. 그래서 조건을 걸고
     (`require_capability` · `observed_only`) 끝까지 따라가 본다 — 조건에 맞는 길이 없으면 아무 말도
@@ -515,6 +551,11 @@ def _longer_route(topo: Topology, target_id: str, as_of_date, max_hops: int, ent
     그 길까지 본다' 는 말은 F18 처럼 확인하고 한다: 그 홉 수로 실제 열거되는 경로가 있는가.
     **'확정된다' 고 약속하는 것은 관측 엣지만으로 찾았을 때뿐이다** — 능력만 걸고 찾은 길은 추론
     구간을 지날 수 있어, 올린 뒤에도 '모름'(추론)일 수 있다.
+
+    **목록에 없는 까닭도 확인한 것만 말한다** (ADR-052 F47). 끝까지 따라간 값(`_closure`)에는 있는데 목록에
+    없는 길은 둘이다: 같은 연결을 두 번 지나는 길, 그리고 이 장비를 지나갔다가 되돌아오는 길(목록의 경로는
+    표적에 처음 닿는 데서 끝난다 — 능력을 요구할 때만 생긴다: E→T 는 네트워크만, T→X→T 가 제어 쓰기를 준다).
+    어느 쪽인지는 표적을 지나가도 되는 열거로 가린다. 탐색 한도에 걸려 가리지 못했으면 그렇다고 말한다.
     """
     kind = ("관측 엣지만으로 %s 능력을 얻고 닿는" % require_capability if observed_only and require_capability
             else "관측 엣지만으로 닿는" if observed_only
@@ -523,9 +564,15 @@ def _longer_route(topo: Topology, target_id: str, as_of_date, max_hops: int, ent
     _, reach, complete = closure
     if not reach:
         if complete:
-            return "", None, False
-        return " · %d홉 밖에 %s 더 긴 길이 있는지는 탐색 한도에 걸려 끝까지 보지 못했습니다" % (max_hops, kind), None, False
+            return "", None, False, ""
+        return (" · %d홉 밖에 %s 더 긴 길이 있는지는 탐색 한도에 걸려 끝까지 보지 못했습니다" % (max_hops, kind),
+                None, False, "")
     shortest = min(h for _, h in reach)
+    if not complete:
+        # 끝까지 따라가지 못했다 — 찾은 길이 가장 짧은 것인지 모른다. 있다는 것만 말한다.
+        return (" · 홉 수 상한 없이 따라가면 %s 길이 있습니다 (찾은 것 %d홉). 다만 탐색 한도에 걸려 끝까지 보지 "
+                "못했습니다 — 그 길이 경로 목록에 실리는 길인지는 확인하지 못했습니다" % (kind, shortest),
+                shortest, False, LONGER_UNCHECKED)
     if shortest > max_hops:
         follows = _search(topo, target_id, as_of_date, shortest, entries, 1, observed_only=observed_only,
                           require_capability=require_capability, stop_on_first=True, closure=closure)
@@ -534,13 +581,93 @@ def _longer_route(topo: Topology, target_id: str, as_of_date, max_hops: int, ent
                     else "그 길까지 봅니다 (그 길의 구간이 모두 확인된 것인지는 그때 봅니다)")
             return (" · 다만 이것은 %d홉 안의 경로만 본 것입니다 — 홉 수 상한 없이 따라가면 %s **더 긴 길이 "
                     "있습니다** (가장 짧은 것 %d홉). 정책의 max_hops 를 %d 이상으로 올리면 %s"
-                    % (max_hops, kind, shortest, shortest, then)), shortest, True
-    # 가장 짧은 길이 목록에 없다(홉 수 안인데 목록에 없거나, 그 홉 수로 올려도 열거되지 않는다) — 같은 연결을
-    # 두 번 지나야 하는 길이다. 두 번 지나지 않는 **더 긴** 길은 여기서 찾지 않았다. 그런 길이 따로 있을 수
-    # 있으므로 '올려도 확인되지 않는다' 고 하지 않는다 — 5홉짜리 재사용 길 옆에 7홉짜리 길이 있으면 7홉에서 '예' 다.
+                    % (max_hops, kind, shortest, shortest, then)), shortest, True, ""
+        if follows.truncated:
+            # 그 홉 수로 열거해 보다가 한도에 걸렸다 — 실리는 길인지 아닌지 모른다 ('두 번 지나야 한다' 고 하지 않는다)
+            return (" · 홉 수 상한 없이 따라가면 %s **더 긴 길이 있습니다** (가장 짧은 것 %d홉). 다만 그 길이 경로 "
+                    "목록에 실리는 길인지는 탐색 한도에 걸려 확인하지 못했습니다" % (kind, shortest),
+                    shortest, False, LONGER_UNCHECKED)
+    # 가장 짧은 길이 목록에 없다(홉 수 안인데 목록에 없거나, 그 홉 수로 올려도 열거되지 않는다). 능력을 요구하지
+    # 않으면 같은 연결을 두 번 지나야 하는 길이다 — 표적을 지나 되돌아오는 길은 표적에 처음 닿은 데서 이미 끝난
+    # 더 짧은 길이 있어 가장 짧은 길이 될 수 없다. 능력을 요구하면 둘 중 어느 쪽인지 가려야 한다.
+    why = LONGER_REUSE
+    if require_capability is not None:
+        via = _search(topo, target_id, as_of_date, shortest, entries, 1, observed_only=observed_only,
+                      require_capability=require_capability, stop_on_first=True, closure=closure,
+                      through_target=True)
+        why = LONGER_THROUGH_TARGET if via else LONGER_UNCHECKED if via.truncated else LONGER_REUSE
+    if why == LONGER_THROUGH_TARGET:
+        return (" · 홉 수 상한 없이 따라가면 %s 길이 있으나, 가장 짧은 것(%d홉)은 이 장비를 지나갔다가 되돌아오는 "
+                "길입니다 — 그런 길은 경로 목록에 싣지 않습니다(목록의 경로는 이 장비에 처음 닿는 데서 끝납니다). "
+                "이 장비를 지나치지 않는 더 긴 길이 있는지는 여기서 찾지 않았습니다" % (kind, shortest),
+                shortest, False, why)
+    if why == LONGER_UNCHECKED:
+        return (" · 홉 수 상한 없이 따라가면 %s 길이 있으나(가장 짧은 것 %d홉) 그 길은 경로 목록에 없습니다 — 같은 "
+                "연결을 두 번 지나는 길인지 이 장비를 지나갔다가 되돌아오는 길인지는 탐색 한도에 걸려 가리지 "
+                "못했습니다" % (kind, shortest), shortest, False, why)
+    # 두 번 지나지 않는 **더 긴** 길은 여기서 찾지 않았다. 그런 길이 따로 있을 수 있으므로 '올려도 확인되지
+    # 않는다' 고 하지 않는다 — 5홉짜리 재사용 길 옆에 7홉짜리 길이 있으면 7홉에서 '예' 다.
     return (" · 홉 수 상한 없이 따라가면 %s 길이 있으나, 가장 짧은 것(%d홉)은 같은 연결을 두 번 지나야 합니다 — "
             "그런 길은 경로 목록에 싣지 않습니다. 같은 연결을 두 번 지나지 않는 더 긴 길이 있는지는 여기서 찾지 "
-            "않았습니다" % (kind, shortest)), shortest, False
+            "않았습니다" % (kind, shortest)), shortest, False, why
+
+
+def _beyond_the_list(topo: Topology, target_id: str, as_of_date, max_hops: int, entries: Sequence[str],
+                     found: PathList) -> Tuple[str, str]:
+    """홉 수 안의 경로는 0개인데 **끝까지 따라가면 닿는다** — 그 까닭(`CAUSE_*`)과 이유 문장.
+
+    부르는 쪽이 보장한다: 열거는 잘리지 않았고 `_closure` 는 끝까지 갔고 `found.reach` 가 비어 있지 않다.
+    문장은 **확인한 것만** 말한다 (ADR-052 O11 · F30 · F47):
+
+    1. 가장 짧은 길이 홉 수 밖이면 그 홉 수로 열거해 본다. 실리면 '올리면 따라간다'(`beyond_max_hops`).
+       그 열거가 한도에 걸리면 실리는 길인지 모른다(`search_cut`) — '두 번 지나야 한다' 고 하지 않는다.
+    2. 실리지 않으면 가장 짧은 길은 같은 연결을 두 번 지나야 하는 길이다(여기는 능력을 요구하지 않고 본
+       자리라 표적을 지나 되돌아오는 길은 가장 짧은 길이 될 수 없다). 그렇다고 '올려도 확인되지 않는다' 가
+       되지는 않는다 — 두 번 지나지 않는 **더 긴** 길이 따로 있을 수 있다(F30). 그래서 찾아본다
+       (`SIMPLE_ROUTE_HOPS` 홉 또는 엣지 수까지). 있으면 그 길의 홉 수를 말하고, 엣지 수까지 보고도 없을 때만
+       '올려도 확인되지 않는다' 고 한다. 그 사이는 '몇 홉까지 찾아도 없다 — 더 긴 길은 찾지 않았다' 다.
+    """
+    shortest = found.shortest
+    if shortest > max_hops:
+        # '올리면 따라간다' 는 말은 확인하고 한다: 그 홉 수로 실제 열거되는 경로가 있는가.
+        follows = _search(topo, target_id, as_of_date, shortest, entries, 1,
+                          stop_on_first=True, closure=found._closure)
+        if follows:
+            return CAUSE_BEYOND_HOPS, (
+                "%d홉 안에는 경로가 없지만 **더 긴 경로가 있습니다** (가장 짧은 것 %d홉) — "
+                "경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 %d 이상으로 올리면 그 경로를 "
+                "따라가 확인합니다" % (max_hops, shortest, shortest))
+        if follows.truncated:
+            return CAUSE_SEARCH_CUT, (
+                "%d홉 안에는 경로가 없지만 **더 긴 길이 있습니다** (가장 짧은 것 %d홉) — 경로가 없다는 뜻이 "
+                "아닙니다. 다만 그 길이 경로 목록에 실리는 길인지는 탐색 한도에 걸려 끝까지 보지 못했습니다"
+                % (max_hops, shortest))
+    head = ("같은 연결을 두 번 지나야 닿는 길이 있습니다 (%d홉) — 그런 길은 경로 목록에 싣지 "
+            "않지만, 닿지 않는다는 뜻이 아닙니다" % shortest)
+    searched = max(max_hops, shortest)      # 여기까지는 두 번 지나지 않는 길이 없다는 것을 열거가 봤다
+    limit = min(len(topo.edges), max(SIMPLE_ROUTE_HOPS, searched))
+    if limit > searched:
+        simple = _search(topo, target_id, as_of_date, limit, entries, 1,
+                         stop_on_first=True, closure=found._closure)
+        if simple:
+            hops = len(simple[0].hops)
+            return CAUSE_BEYOND_HOPS, (
+                "%d홉 안에는 경로가 없지만 **더 긴 경로가 있습니다** (찾은 것 %d홉 — 더 짧은 것이 있을 수 "
+                "있습니다) — 경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 %d 이상으로 올리면 그 경로를 "
+                "따라가 확인합니다. 더 짧은 길(%d홉)도 있으나 같은 연결을 두 번 지나야 해서 경로 목록에 싣지 "
+                "않습니다" % (max_hops, hops, hops, shortest))
+        if simple.truncated:
+            return CAUSE_UNLISTED, (
+                "%s. 같은 연결을 두 번 지나지 않는 더 긴 길이 있는지는 탐색 한도에 걸려 끝까지 보지 못했습니다" % head)
+        searched = limit
+    if searched >= len(topo.edges):
+        # 같은 엣지를 두 번 지나지 않는 길은 엣지 수보다 길 수 없다 — 끝까지 본 것이다 (ADR-052 O11)
+        return CAUSE_UNLISTED, (
+            "%s. 같은 연결을 두 번 지나지 않는 길은 없습니다 — 정책의 max_hops 를 올려도 이 길은 확인되지 "
+            "않습니다" % head)
+    return CAUSE_UNLISTED, (
+        "%s. 같은 연결을 두 번 지나지 않는 길은 %d홉까지 찾아도 없습니다 — 그보다 긴 길이 있는지는 찾지 "
+        "않았습니다" % (head, searched))
 
 
 def evaluate_reachability(
@@ -619,11 +746,14 @@ def evaluate_reachability(
     if any(not p.hops for p in confirmed):
         # 이 자산의 노드가 곧 진입점이다 (ADR-052 F21). 다른 경로가 있어도 이 사실을 먼저 말한다.
         more = len(confirmed) - 1
+        loops = sum(1 for p in confirmed if p.loops_back)
         return Reachability(
             Tri.TRUE, confirmed, others, (),
-            "이 자산의 노드가 진입점으로 선언돼 있습니다 — 공격자가 지나야 할 연결이 없습니다 (0홉)%s"
+            "이 자산의 노드가 진입점으로 선언돼 있습니다 — 공격자가 지나야 할 연결이 없습니다 (0홉)%s%s"
             % (" · 그 밖에 관측 엣지만으로 이루어진 경로 %d개%s"
-               % (more, " 이상" if found.truncated else "") if more else ""),
+               % (more, " 이상" if found.truncated else "") if more else "",
+               # 다른 진입점에서 오는 경로가 아닌 것은 그렇다고 말한다 (ADR-052 F47)
+               " (그 가운데 %d개는 이 노드에서 나갔다가 되돌아오는 경로입니다)" % loops if loops else ""),
             cause=CAUSE_ENTRY_POINT, **cut)
     if confirmed:
         if found.truncated:
@@ -644,13 +774,13 @@ def evaluate_reachability(
                     blocking.append(h.edge)
         if not found.truncated:
             # 홉 수 밖에 관측 엣지만으로 된 더 긴 길이 있으면 그것을 말한다 (ADR-052 O13)
-            more, longer, listable = _longer_route(topo, node.node_id, as_of_date, max_hops, entries,
-                                                   True, require_capability)
+            more, longer, listable, why = _longer_route(topo, node.node_id, as_of_date, max_hops, entries,
+                                                        True, require_capability)
             return Reachability(
                 Tri.UNKNOWN, (), others, tuple(blocking),
                 "경로 %d개가 있으나 모두 추론·미상 엣지를 포함합니다 (추론은 확정으로 승격하지 않습니다)%s"
                 % (len(others), more),
-                cause=CAUSE_UNCONFIRMED, longer_hops=longer, longer_listable=listable, **cut)
+                cause=CAUSE_UNCONFIRMED, longer_hops=longer, longer_listable=listable, longer_why=why, **cut)
         if confirmed_searched:
             return Reachability(
                 Tri.UNKNOWN, (), others, tuple(blocking),
@@ -667,15 +797,15 @@ def evaluate_reachability(
     if require_capability and unfiltered:
         # 홉 수 밖에 그 능력을 주는 더 긴 길이 있으면 그것을 말한다 (ADR-052 O13). 열거가 잘렸으면
         # 이유가 이미 'N개 이상' 이라고 말한다 — 거기에 덧붙이지 않는다.
-        more, longer, listable = (("", None, False) if found.truncated else
-                                  _longer_route(topo, node.node_id, as_of_date, max_hops, entries,
-                                                False, require_capability))
+        more, longer, listable, why = (("", None, False, "") if found.truncated else
+                                       _longer_route(topo, node.node_id, as_of_date, max_hops, entries,
+                                                     False, require_capability))
         return Reachability(
             Tri.UNKNOWN, (), (), (),
             "경로 %d개%s 있으나 %s 능력을 얻는다는 근거가 없습니다 — 능력은 CVSS "
             "벡터에서만 도출하고, 없는 능력을 지어내지 않습니다 (R06)%s"
             % (unfiltered, " 이상이" if found.truncated else "가", require_capability, more),
-            cause=CAUSE_NO_CAPABILITY, longer_hops=longer, longer_listable=listable, **cut)
+            cause=CAUSE_NO_CAPABILITY, longer_hops=longer, longer_listable=listable, longer_why=why, **cut)
 
     # ── 여기부터는 홉 수 안에서 찾은 경로가 **0개**다. 0개가 '없음' 인지는 탐색이 끊겼는지에 달렸다 (F18).
     if found.truncated or not found.closure_complete:
@@ -684,30 +814,8 @@ def evaluate_reachability(
             "경로 탐색이 한도에 걸려 끝까지 보지 못했습니다 — 경로가 없다고 단정하지 않습니다",
             cause=CAUSE_SEARCH_CUT, **cut)
     if found.reach:
-        shortest = found.shortest
-        if shortest > max_hops:
-            # '올리면 따라간다' 는 말은 확인하고 한다: 그 홉 수로 실제 열거되는 경로가 있는가.
-            follows = _search(topo, node.node_id, as_of_date, shortest, entries, 1,
-                              stop_on_first=True, closure=found._closure)
-            if follows:
-                return Reachability(
-                    Tri.UNKNOWN, (), (), (),
-                    "%d홉 안에는 경로가 없지만 **더 긴 경로가 있습니다** (가장 짧은 것 %d홉) — "
-                    "경로가 없다는 뜻이 아닙니다. 정책의 max_hops 를 %d 이상으로 올리면 그 경로를 "
-                    "따라가 확인합니다" % (max_hops, shortest, shortest),
-                    cause=CAUSE_BEYOND_HOPS, **cut)
-            # 올려도 열거되지 않는 길이다. '올리면 풀린다' 고 약속하지 않는다 (ADR-052 O11).
-            return Reachability(
-                Tri.UNKNOWN, (), (), (),
-                "같은 연결을 두 번 지나야 닿는 길이 있습니다 (%d홉) — 그런 길은 경로 목록에 싣지 "
-                "않지만, 닿지 않는다는 뜻이 아닙니다. 정책의 max_hops 를 올려도 이 길은 확인되지 "
-                "않습니다" % shortest,
-                cause=CAUSE_UNLISTED, **cut)
-        return Reachability(
-            Tri.UNKNOWN, (), (), (),
-            "같은 연결을 두 번 지나야 닿는 길이 있습니다 (%d홉) — 그런 길은 경로 목록에 싣지 "
-            "않지만, 닿지 않는다는 뜻이 아닙니다" % shortest,
-            cause=CAUSE_UNLISTED, **cut)
+        cause, reason = _beyond_the_list(topo, node.node_id, as_of_date, max_hops, entries, found)
+        return Reachability(Tri.UNKNOWN, (), (), (), reason, cause=cause, **cut)
     # **캡처에서 나온 토폴로지에 없는 엣지는 '없는 엣지' 가 아니다** (ADR-039).
     # 캡처는 시간 창이고, 그 창에 안 쓰인 경로는 그냥 안 보였을 뿐이다. 여기서
     # FALSE 를 말하면 공장에 대해 '닿지 않는다' 고 단정하는 것이다 — 실제 공개

@@ -7340,3 +7340,529 @@ def test_f46_nothing_gets_into_the_middle_of_a_put_many(tmp_path, second):
     finally:
         r.conn._c = real
         r.close()
+
+
+# ── F30 · '같은 연결을 두 번 지나야 닿는 길' 의 이유가 'max_hops 를 올려도 확인되지 않는다' 고 단정한다
+# 표적 T 까지: 같은 연결(U→V)을 두 번 지나야 하는 6홉 길(V→U 가 자격증명을 주고 V→T 가 그것을 요구) + 따로 단순한 8홉 길.
+F30_REUSE6 = [("E", "A"), ("A", "U"), ("U", "V"), ("V", "U", {"grants": ["credentials"]}),
+              ("V", "T", {"requires": ["credentials"]})]
+F30_SIMPLE8 = [("E", "Q1"), ("Q1", "Q2"), ("Q2", "Q3"), ("Q3", "Q4"), ("Q4", "Q5"), ("Q5", "Q6"), ("Q6", "Q7"),
+               ("Q7", "T")]
+
+
+def test_f30_a_reuse_route_does_not_rule_out_a_longer_simple_route(tmp_path):
+    """5홉 안에 경로가 없고 가장 짧은 길(6홉)은 같은 연결을 두 번 지나야 한다. 그런데 따로 단순한 8홉 길이 있어 8홉으로 보면 '예' 다
+    — 그러니 이유가 'max_hops 를 올려도 확인되지 않는다' 고 단정하면 거짓이다. 전에는 그렇게 말했다(판정은 '모름' 이라 거짓 안전은
+    아니지만 다음 할 일을 막았다). F47 이 두 번 지나지 않는 더 긴 길을 찾아보고 본 만큼만 말하게 했다."""
+    topo = _f18_load(tmp_path, F30_REUSE6 + F30_SIMPLE8)
+    if _f18_reach(topo, max_hops=8).verdict is not Tri.TRUE:
+        pytest.fail("전제 깨짐: 8홉으로 보면 단순한 길로 '예' 여야 합니다")
+    r = _f18_reach(topo, max_hops=5)
+    if r.verdict is not Tri.UNKNOWN:
+        pytest.fail(f"전제 깨짐: 5홉 판정이 '모름' 이 아닙니다 {r.verdict}")
+    assert "올려도" not in r.reason, r.reason
+
+
+def test_f30_control_with_the_reuse_route_alone_raising_the_hops_does_not_help(tmp_path):
+    """대조군: 같은 연결을 두 번 지나는 길만 있으면 홉 수를 늘려도 '모름' 이다 — 그때는 '올려도 확인되지 않는다' 가 사실이다.
+    (`test_o11_a_route_that_needs_a_connection_twice_is_never_promised_to_resolve` 가 이 경우의 문장 '올려도' 를 요구한다 —
+    그 단언은 F47 뒤에도 그대로다: 두 번 지나지 않는 길이 없다는 것을 끝까지 본 뒤에만 '올려도' 를 말한다.)"""
+    topo = _f18_load(tmp_path, F30_REUSE6)
+    assert [_f18_reach(topo, max_hops=h).verdict for h in (5, 8, 12)] == [Tri.UNKNOWN] * 3
+
+
+# ── F47 · 경로 판정의 이유가 확인하지 않은 것을 말한다 · 진입점에 놓인 표적의 0홉 경로가 목록에서 빠진다
+F47_NET = {"grants": ["network"]}
+F47_SHAPES = {
+    # 이름 → (엣지, 진입점). 검토 탐침 t35(S0 · S1 · S2) · t36(A · B · C)과 F18 · F30 · O13 의 모양이다.
+    "S0-another-entry": ([("E", "T")], ("E", "T")),
+    "S1-loop": ([("T", "A"), ("A", "T")], ("T",)),                 # 진입점 T 에서 나갔다가 되돌아온다
+    "S2-another-entry-beyond-hops": (F18_CHAIN6, ("E", "T")),
+    "A-through-the-device": ([("E", "T", F47_NET), ("T", "X"), ("X", "T")], ("E",)),
+    "B-through-the-device-six-hops": ([("E", "A"), ("A", "B"), ("B", "C"), ("C", "T", F47_NET), ("T", "X"), ("X", "T")],
+                                      ("E",)),
+    "C-capable-chain-six-hops": ([("E", "T", F47_NET), ("E", "A")] + O13_CHAIN6, ("E",)),
+    "reuse-only": (F18_REUSE, ("E",)),
+    "reuse-and-no-capability": ([("E", "T", F47_NET)] + F18_REUSE, ("E",)),
+    "reuse-six-and-simple-eight": (F30_REUSE6 + F30_SIMPLE8, ("E",)),
+    "chain-six": (F18_CHAIN6, ("E",)),
+    "inferred-and-observed-six": ([("E", "T", {"status": "inferred"}), ("NET", "A")] + O13_CHAIN6, ("E", "NET")),
+}
+# 같은 연결을 두 번 지나야 하는 5홉 길 + 따로 단순한 17홉 길 (찾아보는 상한 16홉 밖이다)
+F47_SIMPLE17 = [("E", "Q01")] + [("Q%02d" % i, "Q%02d" % (i + 1)) for i in range(1, 16)] + [("Q16", "T")]
+
+
+def _f47_shape(folder: Path, name: str):
+    edges, entries = F47_SHAPES[name]
+    return _f18_load(folder, edges, entries=entries, name="f47-%s.json" % name)
+
+
+def _f47_dense(folder: Path, entries=("A", "T")):
+    """A → B00..B22 → C00..C22 → T: 3홉 경로 529개(> 500) — 이름이 앞선 진입점 A 가 목록 상한을 다 쓴다 (검토 탐침 S3)."""
+    edges = [("A", "B%02d" % i) for i in range(23)]
+    edges += [("B%02d" % i, "C%02d" % j) for i in range(23) for j in range(23)]
+    edges += [("C%02d" % j, "T") for j in range(23)]
+    return _f18_load(folder, edges, entries=entries, name="f47-dense.json")
+
+
+def _f47_min_hops(topo, target: str, cap=None, observed=False):
+    """홉 수 · 엣지 재사용 제한 없이, 조건(능력 · 관측 엣지만)에 맞게 표적에 닿는 가장 짧은 길의 홉 수. 없으면 None."""
+    frontier = {(n.node_id, frozenset({"network"})) for n in topo.entry_points}
+    seen, depth = set(frontier), 0
+    while frontier:
+        depth += 1
+        grown = set()
+        for node, caps in sorted(frontier, key=lambda s: (s[0], sorted(s[1]))):
+            for e in topo.out_edges(node):
+                if (observed and e.status != "observed") or not set(e.requires) <= caps:
+                    continue
+                state = (e.dst, caps | set(e.grants))
+                if e.dst == target and (cap is None or cap in state[1]):
+                    return depth
+                if state not in seen:
+                    seen.add(state)
+                    grown.add(state)
+        frontier = grown
+    return None
+
+
+def _f47_walks(topo, target: str, max_hops: int, cap=None, observed=False):
+    """엣지를 두 번 지나지 않는 길 전부 — **표적을 지나가도 된다**. [(엣지들, 그 전에 표적을 지나갔는가)] · 가지치기 없음."""
+    out = []
+    for entry in sorted(n.node_id for n in topo.entry_points):
+        stack = [(entry, frozenset({"network"}), (), False)]
+        while stack:
+            node, caps, hops, passed = stack.pop()
+            if len(hops) >= max_hops:
+                continue
+            for e in topo.out_edges(node):
+                if (observed and e.status != "observed") or not set(e.requires) <= caps or any(h.key == e.key for h in hops):
+                    continue
+                new_caps, new_hops = caps | set(e.grants), hops + (e,)
+                if e.dst == target and (cap is None or cap in new_caps):
+                    out.append((new_hops, passed))
+                stack.append((e.dst, new_caps, new_hops, passed or e.dst == target))
+    return out
+
+
+def _f47_claims(topo, target: str, max_hops: int, cap, label: str):
+    """판정의 이유가 말하는 것을 하나씩 전수 열거로 확인한다. 돌려주는 것: (어긋난 곳, 확인한 주장의 종류)."""
+    from otai.paths import evaluate_reachability
+    r = evaluate_reachability(topo, topo.nodes[target].asset_id, as_of=AS_OF, max_hops=max_hops, require_capability=cap)
+    bad, kinds = [], set()
+    cause, reason = getattr(r, "cause", ""), r.reason
+
+    def simple(hops, observed=False, with_cap=None):          # 목록에 실리는 길: 표적에 처음 닿는 데서 끝난다
+        return [p for p in _f18_brute(topo, target, hops)
+                if (with_cap is None or with_cap in p[3]) and (not observed or _f18_confirmed(p[2]))]
+
+    def number(pattern):
+        m = re.search(pattern, reason)
+        return int(m.group(1)) if m else None
+
+    def claim(kind, ok, what):
+        kinds.add(kind)
+        if not ok:
+            bad.append(f"{label}: [{kind}] {what} — {reason}")
+
+    if cause == "entry_point":
+        confirmed = [p for p in simple(max_hops) if _f18_confirmed(p[2])]
+        more, loops = number(r"그 밖에 관측 엣지만으로 이루어진 경로 (\d+)개"), number(r"그 가운데 (\d+)개는")
+        claim("entry-point", (more or 0) == len(confirmed) - 1, "'그 밖에 N개' 가 전수와 다르다")
+        claim("entry-point", (loops or 0) == sum(1 for p in confirmed if p[0] == target and p[1]),
+              "'되돌아오는 경로 N개' 가 전수와 다르다")
+    elif cause == "beyond_max_hops":
+        shortest, some = number(r"가장 짧은 것 (\d+)홉"), number(r"찾은 것 (\d+)홉")
+        claim("beyond", not simple(max_hops), "홉 수 안에 경로가 있다")
+        if shortest is not None:
+            claim("beyond-shortest", shortest > max_hops and bool(simple(shortest)) and not simple(shortest - 1),
+                  "그 홉 수로 열거되는 가장 짧은 경로가 아니다")
+        else:
+            reuse = number(r"더 짧은 길\((\d+)홉\)도 있으나 같은 연결을 두 번")
+            claim("beyond-found", some is not None and some > max_hops and any(len(p[1]) == some for p in simple(some)),
+                  "'찾은 것 N홉' 인 경로가 없다")
+            claim("beyond-found", reuse is not None and reuse == _f47_min_hops(topo, target) and not simple(reuse),
+                  "'더 짧은 길은 같은 연결을 두 번 지나야 한다' 가 전수와 다르다")
+    elif cause == "unlisted_path":
+        reuse = number(r"같은 연결을 두 번 지나야 닿는 길이 있습니다 \((\d+)홉\)")
+        claim("unlisted", reuse is not None and reuse == _f47_min_hops(topo, target) and not simple(max(reuse, max_hops)),
+              "'가장 짧은 길(N홉)은 같은 연결을 두 번 지나야 한다' 가 전수와 다르다")
+        upto = number(r"(\d+)홉까지 찾아도 없습니다")
+        if "올려도" in reason:
+            claim("unlisted-none-at-all", not simple(len(topo.edges)), "'올려도 확인되지 않는다' 는데 두 번 지나지 않는 길이 있다")
+        elif upto is not None:
+            claim("unlisted-none-up-to", not simple(upto) and "찾지 않았습니다" in reason, "'N홉까지 없다' 가 전수와 다르다")
+        else:
+            claim("unlisted-unsaid", False, "두 번 지나지 않는 길을 어디까지 봤는지 말하지 않는다")
+    elif cause in ("no_capability_evidence", "unconfirmed_path") and not r.truncated:
+        observed = cause == "unconfirmed_path"
+        best = _f47_min_hops(topo, target, cap, observed)
+        longer, why = getattr(r, "longer_hops", None), getattr(r, "longer_why", None)
+        claim("tail", longer == best, f"확정할 수 있는 길의 최소 홉 수 {longer} ≠ 전수 {best}")
+        if longer is not None and getattr(r, "longer_listable", False):
+            claim("tail-listable", longer > max_hops and bool(simple(longer, observed, cap))
+                  and "max_hops 를 %d 이상으로" % longer in reason, "'올리면 그 길까지 본다' 는데 그 홉 수로 열거되지 않는다")
+        elif longer is not None:
+            walks = _f47_walks(topo, target, longer, cap, observed)
+            claim("tail-unlisted", not simple(max(longer, max_hops), observed, cap), "목록에 실리는 길인데 실리지 않는다고 한다")
+            if why == "through_target":
+                claim("tail-through-the-device", bool(walks) and all(passed for _, passed in walks)
+                      and "되돌아오는" in reason and "같은 연결을 두 번" not in reason,
+                      "'이 장비를 지나갔다가 되돌아오는 길' 이 전수와 다르다")
+            else:
+                claim("tail-reuse", why == "reuses_connection" and not walks and "같은 연결을 두 번 지나야" in reason,
+                      "'같은 연결을 두 번 지나야 한다' 는데 두 번 지나지 않는 길이 있다(또는 까닭을 싣지 않았다)")
+    return bad, kinds
+
+
+def test_f47_the_zero_hop_route_is_listed_when_another_entry_fills_the_list(tmp_path):
+    """이름이 앞선 진입점 A 의 경로 529개가 목록 상한(500)을 다 써도, 진입점에 놓인 표적 T 의 0홉 경로는 목록에 있다 —
+    판정의 까닭이 '진입점' 이고 나머지를 '499개 이상' 이라고 말한다 (검토 탐침 S3 · 한도를 줄이지 않았다)."""
+    from otai.paths import MAX_PATHS, find_paths
+    topo = _f47_dense(tmp_path)
+    found = find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    r = _f18_reach(topo)
+    if (len(found), found.truncated, r.verdict) != (MAX_PATHS, True, Tri.TRUE):
+        pytest.fail(f"전제 깨짐: {len(found)}개 · 잘림 {found.truncated} · {r.verdict}")
+    assert [len(p.hops) for p in found if p.entry == "T"] == [0]
+    assert getattr(r, "cause", None) == "entry_point" and "499개 이상" in r.reason, r.reason
+
+
+def test_f47_the_zero_hop_route_survives_a_search_cut_in_another_entry(tmp_path, monkeypatch):
+    """이름이 앞선 진입점 A 의 열거가 작업량 한도에 걸려도, 진입점에 놓인 표적은 '예'(진입점)다 — '모름' 이 아니다 (탐침 S5)."""
+    from otai import paths
+    topo = _f18_load(tmp_path, [("A", "B"), ("B", "C"), ("C", "T")], entries=("A", "T"))
+    monkeypatch.setattr(paths, "MAX_STEPS", 2)
+    found = paths.find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    if not found.truncated:
+        pytest.fail("전제 깨짐: 열거가 한도에 걸리지 않았습니다")
+    r = _f18_reach(topo)
+    assert (r.verdict, getattr(r, "cause", None)) == (Tri.TRUE, "entry_point"), r.reason
+    assert [(p.entry, len(p.hops)) for p in found] == [("T", 0)] and r.truncated is True
+
+
+def test_f47_control_the_zero_hop_route_was_already_listed_when_its_entry_comes_first(tmp_path, monkeypatch):
+    """대조군: 표적의 이름이 다른 진입점(Z)보다 앞서면 한도에 걸려도 0홉 경로는 전부터 있었다 (탐침 S4)."""
+    from otai import paths
+    topo = _f18_load(tmp_path, [("Z", "B"), ("B", "C"), ("C", "T")], entries=("T", "Z"))
+    monkeypatch.setattr(paths, "MAX_STEPS", 2)
+    r = _f18_reach(topo)
+    assert (r.verdict, r.cause, r.truncated) == (Tri.TRUE, "entry_point", True), r.reason
+
+
+def test_f47_control_a_route_that_leaves_the_entry_point_and_returns_is_listed(tmp_path):
+    """대조군(정한 것): 진입점에 놓인 표적에서 나갔다가 되돌아오는 경로(T→A→T)는 목록에 **싣는다** — 전수 열거와 같다."""
+    from otai.paths import find_paths
+    topo = _f47_shape(tmp_path, "S1-loop")
+    found = find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    want = [("T", ()), ("T", ("T->A:can_reach", "A->T:can_reach"))]
+    assert sorted((p.entry, p.edge_keys) for p in found) == sorted((e, k) for e, k, _, _ in _f18_brute(topo, "T", 5)) == want
+
+
+def test_f47_control_the_returning_route_is_what_proves_control_write(tmp_path):
+    """대조군(싣는 까닭): 0홉 경로의 능력은 네트워크뿐이다. 제어 쓰기를 요구하는 판정은 되돌아오는 경로로 '예' 가 된다 —
+    이 경로를 목록에서 빼면 같은 입력의 판정이 '예' 에서 내려간다(H02 가 발화하지 않는다)."""
+    topo = _f47_shape(tmp_path, "S1-loop")
+    r = _f18_reach(topo, cap="control_write")
+    assert (r.verdict, r.cause, [p.edge_keys for p in r.confirmed_paths]) == (
+        Tri.TRUE, "confirmed_path", [("T->A:can_reach", "A->T:can_reach")])
+    assert "H02" in _f18_rules(_f18_item(topo))[0]
+
+
+def test_f47_the_reason_says_which_routes_return_to_the_entry_point(tmp_path):
+    """되돌아오는 경로는 '다른 진입점에서 오는 경로' 가 아니다 — 판정 이유와 경로가 그렇다고 말한다."""
+    from otai.paths import find_paths
+    topo = _f47_shape(tmp_path, "S1-loop")
+    found = sorted(find_paths(topo, "T", as_of=AS_OF, max_hops=5), key=lambda p: len(p.hops))
+    r = _f18_reach(topo)
+    if r.verdict is not Tri.TRUE or "그 밖에 관측 엣지만으로 이루어진 경로 1개" not in r.reason:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    assert [getattr(p, "loops_back", None) for p in found] == [False, True]
+    assert "그 가운데 1개는 이 노드에서 나갔다가 되돌아오는 경로입니다" in r.reason, r.reason
+
+
+def test_f47_control_a_route_from_another_entry_is_not_called_returning(tmp_path):
+    """대조군: 다른 진입점에서 오는 경로(E→T)의 이유는 한 글자도 바뀌지 않는다."""
+    r = _f18_reach(_f47_shape(tmp_path, "S0-another-entry"))
+    assert r.reason == ("이 자산의 노드가 진입점으로 선언돼 있습니다 — 공격자가 지나야 할 연결이 없습니다 (0홉) · "
+                        "그 밖에 관측 엣지만으로 이루어진 경로 1개")
+
+
+@pytest.mark.parametrize("shape", ["S0-another-entry", "S1-loop", "S2-another-entry-beyond-hops"])
+def test_f47_control_blocking_candidates_of_an_entry_point_match_brute_force_and_never_reach_zero(tmp_path, shape):
+    """대조군(정한 것과 맞는가): 진입점에 놓인 표적의 차단 후보는 목록의 경로(되돌아오는 경로 포함)에 나오는 엣지이고,
+    두 수는 전수 열거와 같다. 0홉 경로는 어떤 엣지도 지나지 않으므로 '남는 경로' 가 0 이 되지 않는다."""
+    from otai.paths import blocking_candidates
+    topo = _f47_shape(tmp_path, shape)
+    for hops in (5, 8):
+        blocks = blocking_candidates(topo, ["T"], as_of=AS_OF, top=99, max_hops=hops)
+        assert _f18_compare(topo, "T", hops, f"{shape} · {hops}홉") == []
+        assert all(b.paths_remaining >= 1 and not b.longer_remains and not b.at_least for b in blocks), blocks
+    assert {b.edge.key for b in blocking_candidates(topo, ["T"], as_of=AS_OF, top=99, max_hops=5)} == {
+        "S0-another-entry": {"E->T:can_reach"}, "S1-loop": {"T->A:can_reach", "A->T:can_reach"},
+        "S2-another-entry-beyond-hops": set()}[shape]
+
+
+# 뒤따르는 탐색이 한도에 걸렸을 때 — '같은 연결을 두 번 지나야 한다' 는 확인한 것이 아니다
+def test_f47_a_follow_up_search_cut_by_its_work_limit_is_a_cut_search(tmp_path, monkeypatch):
+    """6홉 사슬 · 5홉: 열거(1걸음)는 끝났고, '6홉으로 올리면 실리는가' 를 보는 탐색이 작업량 한도(3걸음)에 걸린다.
+    까닭은 '끊긴 탐색' 이다 — '같은 연결을 두 번 지나야 닿는 길 · 올려도 확인되지 않는다' 가 아니다(6홉으로 보면 '예' 다)."""
+    from otai import exposure, paths
+    from otai.model import load_asset
+    topo = _f18_load(tmp_path, F18_CHAIN6)
+    if _f18_reach(topo, max_hops=6).verdict is not Tri.TRUE:
+        pytest.fail("전제 깨짐: 6홉으로 보면 '예' 가 아닙니다")
+    monkeypatch.setattr(paths, "MAX_STEPS", 3)
+    found = paths.find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    r = _f18_reach(topo)
+    if len(found) or found.truncated or r.verdict is not Tri.UNKNOWN:
+        pytest.fail(f"전제 깨짐: 5홉 열거가 끊겼거나 판정이 '모름' 이 아닙니다 — {len(found)} {found.truncated} {r.verdict}")
+    assert getattr(r, "cause", None) == "search_cut", (r.cause, r.reason)
+    assert "같은 연결을 두 번" not in r.reason and "올려도" not in r.reason, r.reason
+    assert "가장 짧은 것 6홉" in r.reason and "탐색 한도에 걸려" in r.reason, r.reason
+    words = exposure._reachable(load_asset(REPO / asset_path(FW48)), topo, AS_OF, 5).evidence
+    assert words == "경로 탐색을 끝까지 하지 못했습니다 — 닿지 않는다고 단정하지 않습니다", words
+
+
+def test_f47_controls_calls_a_cut_follow_up_search_a_cut_search(sandbox, monkeypatch):
+    """`controls` 의 도달성 근거 줄도 같은 까닭을 말한다 — '경로 탐색을 끝까지 하지 못했습니다'."""
+    from otai import paths
+    monkeypatch.setattr(paths, "MAX_STEPS", 3)
+    out = _o11_controls(sandbox, edges=F18_CHAIN6)
+    assert "경로 탐색을 끝까지 하지 못했습니다 — 닿지 않는다고 단정하지 않습니다. 그래서" in out, out
+    assert "같은 연결을 두 번" not in out and "경로 일부가 추론이라" not in out
+
+
+def test_f47_a_capable_longer_route_whose_follow_up_search_was_cut_is_not_called_a_reused_connection(tmp_path, monkeypatch):
+    """제어 쓰기를 주는 단순한 6홉 사슬 · 5홉 · 작업량 한도 4걸음: 이유의 끝과 노출 찾기의 문장이 '탐색 한도에 걸려 확인하지
+    못했다' 고 말한다 — '가장 짧은 것(6홉)은 같은 연결을 두 번 지나야 합니다' 가 아니다 (검토 탐침 t36 C)."""
+    from otai import paths
+    topo = _f47_shape(tmp_path, "C-capable-chain-six-hops")
+    if _f18_reach(topo, max_hops=6, cap="control_write").verdict is not Tri.TRUE:
+        pytest.fail("전제 깨짐: 6홉으로 보면 '예' 가 아닙니다")
+    monkeypatch.setattr(paths, "MAX_STEPS", 4)
+    r = _f18_reach(topo, cap="control_write")
+    if r.verdict is not Tri.UNKNOWN or O13_NO_CAP not in r.reason or r.truncated:
+        pytest.fail(f"전제 깨짐: {r.verdict} · 잘림 {r.truncated} · {r.reason}")
+    words = paths.why_unknown(r)
+    assert "같은 연결을 두 번" not in r.reason and "같은 연결을 두 번" not in words, (r.reason, words)
+    assert "가장 짧은 것 6홉" in r.reason and "탐색 한도에 걸려 확인하지 못했습니다" in r.reason, r.reason
+    assert (r.longer_hops, r.longer_listable, getattr(r, "longer_why", None)) == (6, False, "unchecked")
+    assert "탐색 한도에 걸려 확인하지 못했습니다" in words and "올리면" not in words, words
+
+
+# 표적을 지나갔다가 되돌아오는 길 — 어떤 연결도 두 번 지나지 않는다
+@pytest.mark.parametrize("shape,hops", [("A-through-the-device", 3), ("B-through-the-device-six-hops", 6)])
+def test_f47_a_route_through_the_device_and_back_is_not_called_a_reused_connection(tmp_path, shape, hops):
+    """E→T 는 네트워크만 주고 T→X→T 가 제어 쓰기를 준다. 능력을 주는 가장 짧은 길은 **이 장비를 지나갔다가 되돌아오는**
+    길이고 어떤 연결도 두 번 지나지 않는다 — 목록에 없는 까닭을 '같은 연결을 두 번 지나야 합니다' 라고 하지 않는다 (탐침 t36 A · B)."""
+    from otai.paths import why_unknown
+    topo = _f47_shape(tmp_path, shape)
+    r = _f18_reach(topo, cap="control_write")
+    walks = _f47_walks(topo, "T", hops, "control_write")
+    if r.verdict is not Tri.UNKNOWN or O13_NO_CAP not in r.reason or r.longer_hops != hops:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.longer_hops} {r.reason}")
+    if not walks or not all(passed for _, passed in walks):
+        pytest.fail(f"전제 깨짐: 엣지를 두 번 지나지 않는 {hops}홉 길이 표적을 지나가는 길뿐이 아닙니다 — {len(walks)}")
+    words = why_unknown(r)
+    assert "같은 연결을 두 번 지나야" not in r.reason and "같은 연결을 두 번 지나야" not in words, (r.reason, words)
+    assert "가장 짧은 것(%d홉)은 이 장비를 지나갔다가 되돌아오는 길입니다" % hops in r.reason, r.reason
+    assert "이 장비를 지나갔다가 되돌아오는 길입니다" in words and "올리면" not in words, words
+    assert (r.longer_listable, getattr(r, "longer_why", None)) == (False, "through_target")
+    assert "올리면" not in r.reason and "올려도" not in r.reason, r.reason
+
+
+def test_f47_control_a_route_through_the_device_stays_unknown_at_any_hop_limit(tmp_path):
+    """대조군(남은 한계): 표적을 지나갔다가 되돌아오는 길은 홉 수를 늘려도 목록에 실리지 않는다 — 판정은 '모름' 에 머문다."""
+    topo = _f47_shape(tmp_path, "A-through-the-device")
+    assert [_f18_reach(topo, max_hops=h, cap="control_write").verdict for h in (3, 5, 12)] == [Tri.UNKNOWN] * 3
+    assert _f18_hops(topo, max_hops=12) == [1]
+
+
+def test_f47_exposure_keeps_the_caveat_that_a_longer_simple_route_was_not_searched(tmp_path):
+    """노출 찾기 · controls 의 문장(`why_unknown`)도 판정 이유와 같은 단서를 단다: 두 번 지나지 않는 더 긴 길은 찾지 않았다.
+    단서가 없으면 '올려도 소용없다' 로 읽힌다 — 재사용 5홉 길 옆에 단순한 7홉 길이 있으면 7홉에서 '예' 다."""
+    from otai.paths import why_unknown
+    simple7 = [("E", "P1"), ("P1", "P2"), ("P2", "P3"), ("P3", "P4"), ("P4", "P5"), ("P5", "P6"), ("P6", "T")]
+    topo = _f18_load(tmp_path, [("E", "T", F47_NET)] + F18_REUSE + simple7)
+    r = _f18_reach(topo, cap="control_write")
+    if r.verdict is not Tri.UNKNOWN or _f18_reach(topo, max_hops=7, cap="control_write").verdict is not Tri.TRUE:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    words = why_unknown(r)
+    assert "같은 연결을 두 번 지나야 합니다" in words, words
+    assert "같은 연결을 두 번 지나지 않는 더 긴 길이 있는지는 찾지 않았습니다" in words and "올리면" not in words, words
+
+
+# 끝까지 따라가지 못한 탐색(MAX_STATES) — 조건을 건 탐색의 두 문장
+def test_f47_control_a_conditioned_search_cut_before_it_finds_anything_says_so(tmp_path, monkeypatch):
+    """대조군(문장 확인): 추론 경로 1개 · 관측 엣지만으로 닿는 길을 찾는 탐색이 상태 수 한도에 걸려 아무것도 찾지 못했다 —
+    '더 긴 길이 있는지는 탐색 한도에 걸려 끝까지 보지 못했습니다' 라고 말하고 길이 있다고도 없다고도 하지 않는다."""
+    from otai import paths
+    topo = _f18_load(tmp_path, [("E", "T", {"status": "inferred"}), ("E", "A"), ("A", "B")])
+    monkeypatch.setattr(paths, "MAX_STATES", 1)
+    r = _f18_reach(topo)
+    assert (r.verdict, r.cause, r.longer_hops) == (Tri.UNKNOWN, "unconfirmed_path", None), r.reason
+    assert r.reason.endswith(" · 5홉 밖에 관측 엣지만으로 닿는 더 긴 길이 있는지는 탐색 한도에 걸려 끝까지 보지 못했습니다"), r.reason
+
+
+def test_f47_a_conditioned_search_cut_after_it_found_a_route_does_not_call_it_the_shortest(tmp_path, monkeypatch):
+    """제어 쓰기를 주는 6홉 길을 찾았지만 상태 수 한도에 걸려 끝까지 따라가지 못했다 — 그 길이 '가장 짧은 것' 인지,
+    목록에 실리는 길인지는 확인한 것이 아니다. '찾은 것 6홉 · 탐색 한도' 라고 말한다."""
+    from otai import paths
+    side = [("T", "Z1")] + [("Z%d" % i, "Z%d" % (i + 1)) for i in range(1, 8)]
+    topo = _f18_load(tmp_path, [("E", "T", F47_NET), ("E", "A")] + O13_CHAIN6 + side)
+    monkeypatch.setattr(paths, "MAX_STATES", 15)
+    closure = paths._closure(topo, "T", ["E"], False, "control_write")
+    if closure[1] != (("E", 6),) or closure[2]:
+        pytest.fail(f"전제 깨짐: 한도에서 6홉 길을 찾고 '다 못 봤다' 여야 합니다 — {closure[1]} {closure[2]}")
+    r = _f18_reach(topo, cap="control_write")
+    if r.verdict is not Tri.UNKNOWN or O13_NO_CAP not in r.reason:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    assert "가장 짧은 것" not in r.reason and "올리면" not in r.reason, r.reason
+    assert "찾은 것 6홉" in r.reason and "탐색 한도에 걸려 끝까지 보지 못했습니다" in r.reason, r.reason
+    assert (r.longer_hops, r.longer_listable, getattr(r, "longer_why", None)) == (6, False, "unchecked")
+
+
+def test_f47_control_an_observed_and_capable_longer_route_is_named_with_both_conditions(tmp_path):
+    """대조군(문장 확인): 제어 쓰기를 주는 1홉 길이 추론이고 6홉 길이 전부 관측이면, 이유가 두 조건을 다 말한다 —
+    '관측 엣지만으로 control_write 능력을 얻고 닿는 더 긴 길 … 올리면 그 길이 확인된 경로로 잡힙니다'."""
+    topo = _f47_shape(tmp_path, "inferred-and-observed-six")
+    r = _f18_reach(topo, cap="control_write")
+    assert (r.verdict, r.cause, r.longer_hops, r.longer_listable) == (Tri.UNKNOWN, "unconfirmed_path", 6, True), r.reason
+    assert "관측 엣지만으로 control_write 능력을 얻고 닿는 **더 긴 길이 있습니다** (가장 짧은 것 6홉)" in r.reason, r.reason
+    assert r.reason.endswith("정책의 max_hops 를 6 이상으로 올리면 그 길이 확인된 경로로 잡힙니다"), r.reason
+    assert _f18_reach(topo, max_hops=6, cap="control_write").verdict is Tri.TRUE
+
+
+# F30 의 나머지 — 두 번 지나지 않는 더 긴 길을 찾아보고, 본 만큼만 말한다
+def test_f47_a_longer_simple_route_beside_a_reuse_route_is_named_with_its_hop_count(tmp_path):
+    """재사용 6홉 길 + 단순한 8홉 길 · 5홉: 까닭은 '홉 수 밖' 이고 이유가 찾은 길의 홉 수(8)와 max_hops 를 말한다."""
+    topo = _f47_shape(tmp_path, "reuse-six-and-simple-eight")
+    r = _f18_reach(topo)
+    if r.verdict is not Tri.UNKNOWN or _f18_reach(topo, max_hops=8).verdict is not Tri.TRUE:
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.reason}")
+    assert getattr(r, "cause", None) == "beyond_max_hops", (r.cause, r.reason)
+    assert "찾은 것 8홉" in r.reason and "max_hops 를 8 이상으로 올리면" in r.reason, r.reason
+    assert "더 짧은 길(6홉)도 있으나 같은 연결을 두 번 지나야" in r.reason, r.reason
+
+
+def test_f47_no_simple_route_within_the_search_limit_is_not_called_none_at_all(tmp_path):
+    """재사용 5홉 길 + 단순한 17홉 길(찾아보는 상한 16홉 밖) · 4 · 5홉: '16홉까지 찾아도 없다 — 그보다 긴 길은 찾지 않았다' 고
+    말한다. '올려도 확인되지 않는다' 고 하면 거짓이다 — 17홉으로 보면 '예' 다."""
+    from otai import paths
+    topo = _f18_load(tmp_path, F18_REUSE + F47_SIMPLE17)
+    if _f18_reach(topo, max_hops=17).verdict is not Tri.TRUE or getattr(paths, "SIMPLE_ROUTE_HOPS", 16) != 16:
+        pytest.fail("전제 깨짐: 17홉으로 보면 '예' 여야 하고, 찾아보는 상한은 16홉이어야 합니다")
+    for hops in (4, 5):
+        r = _f18_reach(topo, max_hops=hops)
+        if r.verdict is not Tri.UNKNOWN or r.cause != "unlisted_path":
+            pytest.fail(f"전제 깨짐: {hops}홉 — {r.verdict} {r.cause}")
+        assert "올려도" not in r.reason and "올리면" not in r.reason, r.reason
+        assert "같은 연결을 두 번 지나지 않는 길은 16홉까지 찾아도 없습니다" in r.reason, r.reason
+        assert "그보다 긴 길이 있는지는 찾지 않았습니다" in r.reason, r.reason
+
+
+@pytest.mark.parametrize("max_hops", [5, 12])
+def test_f47_a_reuse_route_alone_is_said_to_be_the_only_kind_at_every_hop_limit(tmp_path, max_hops):
+    """재사용 길(5홉)뿐인 그래프(엣지 4개): 두 번 지나지 않는 길은 엣지 수보다 길 수 없다 — 끝까지 본 것이므로
+    5 · 12홉에서도 '두 번 지나지 않는 길은 없습니다 — 올려도 확인되지 않습니다' 라고 말한다(전에는 4홉에서만 말했다)."""
+    r = _f18_reach(_f18_load(tmp_path, F18_REUSE), max_hops=max_hops)
+    if r.verdict is not Tri.UNKNOWN or getattr(r, "cause", None) != "unlisted_path":
+        pytest.fail(f"전제 깨짐: {r.verdict} {r.cause}")
+    assert "같은 연결을 두 번 지나지 않는 길은 없습니다 — 정책의 max_hops 를 올려도 이 길은 확인되지 않습니다" in r.reason, r.reason
+
+
+def test_f47_a_search_for_a_longer_simple_route_cut_by_its_work_limit_says_so(tmp_path, monkeypatch):
+    """재사용 6홉 길 + 단순한 8홉 길 · 5홉 · 작업량 한도 7걸음: 6홉 열거는 끝났고(가장 짧은 길은 두 번 지나야 한다) 더 긴
+    길을 찾다가 한도에 걸렸다 — '끝까지 보지 못했다' 고 말하고 '올려도 확인되지 않는다' 고 단정하지 않는다."""
+    from otai import paths
+    topo = _f47_shape(tmp_path, "reuse-six-and-simple-eight")
+    monkeypatch.setattr(paths, "MAX_STEPS", 7)
+    found = paths.find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    follows = paths._search(topo, "T", None, 6, ["E"], 1, stop_on_first=True)
+    if len(found) or found.truncated or len(follows) or follows.truncated:
+        pytest.fail(f"전제 깨짐: 5홉 · 6홉 열거가 끝나지 않았습니다 — {found.truncated} {follows.truncated}")
+    r = _f18_reach(topo)
+    assert "올려도" not in r.reason and "올리면" not in r.reason, r.reason
+    assert (r.verdict, getattr(r, "cause", None)) == (Tri.UNKNOWN, "unlisted_path"), (r.cause, r.reason)
+    assert "같은 연결을 두 번 지나지 않는 더 긴 길이 있는지는 탐색 한도에 걸려 끝까지 보지 못했습니다" in r.reason, r.reason
+
+
+# 이유가 말하는 것 전부를 전수 열거로 — 손으로 만든 모양 · 커밋된 토폴로지 · 무작위 그래프, 5 · 8홉
+F47_CLAIM_KINDS = {"entry-point", "beyond", "beyond-shortest", "beyond-found", "unlisted", "unlisted-none-at-all",
+                   "tail", "tail-listable", "tail-unlisted", "tail-through-the-device", "tail-reuse"}
+
+
+def test_f47_every_claim_in_a_reason_holds_against_brute_force(tmp_path):
+    """판정 이유가 말하는 것 — '가장 짧은 것 N홉' · '찾은 것 N홉' · '같은 연결을 두 번 지나야 한다' · '이 장비를 지나갔다가
+    되돌아온다' · '올려도 확인되지 않는다' · 'N 이상으로 올리면' · '되돌아오는 경로 N개' — 을 하나씩 전수 열거로 확인한다.
+    손으로 만든 모양 11개 · 커밋된 토폴로지의 자산 전부 · 무작위 그래프 400개 × 5 · 8홉 × 능력 유무."""
+    from otai.topology import load_topology
+    bad, kinds = [], set()
+    cases = [(name, _f47_shape(tmp_path, name), "T") for name in sorted(F47_SHAPES)]
+    for path in sorted((REPO / "fixtures" / "topology").glob("*.json")):
+        topo = load_topology(path)
+        cases += [(f"{path.name} · {n}", topo, n) for n in sorted(topo.nodes) if topo.nodes[n].asset_id]
+    cases += [(f"seed {seed}", *_f18_random_topology(seed)) for seed in F18_SEEDS]
+    for label, topo, target in cases:
+        for hops in (5, 8):
+            for cap in (None, "control_write"):
+                b, k = _f47_claims(topo, target, hops, cap, f"{label} · {hops}홉 · 능력 {cap}")
+                bad += b
+                kinds |= k
+    assert bad == [], "%d곳이 다르다 — 처음 5곳: %s" % (len(bad), bad[:5])
+    assert kinds >= F47_CLAIM_KINDS, sorted(F47_CLAIM_KINDS - kinds)
+
+
+# 홉 수를 올려도 경로 · 판정을 잃지 않는다 (1~8홉)
+def test_f47_control_raising_the_hop_limit_never_loses_a_path_or_a_verdict():
+    """대조군: 무작위 그래프 400개 · 1~8홉 — 홉 수를 올리면 목록은 늘기만 하고, '예' 는 '예' 로 남고, '아니오' 는 어느 홉
+    수에서나 '아니오' 다(홉 수는 '어디까지 열거하나' 이지 '어디부터 없다고 하나' 가 아니다)."""
+    from otai.paths import evaluate_reachability, find_paths
+    bad = []
+    for seed in F18_SEEDS:
+        topo, target = _f18_random_topology(seed)
+        listed = [{(p.entry, p.edge_keys) for p in find_paths(topo, target, as_of=AS_OF, max_hops=h)} for h in range(1, 9)]
+        if any(not a <= b for a, b in zip(listed, listed[1:])):
+            bad.append(f"seed {seed}: 홉 수를 올리자 목록에서 경로가 사라졌다")
+        for cap in (None, "control_write"):
+            verdicts = [evaluate_reachability(topo, "tgt", as_of=AS_OF, max_hops=h, require_capability=cap).verdict
+                        for h in range(1, 9)]
+            if any(a is Tri.TRUE and b is not Tri.TRUE for a, b in zip(verdicts, verdicts[1:])):
+                bad.append(f"seed {seed} · 능력 {cap}: '예' 가 홉 수를 올리자 내려갔다 {verdicts}")
+            if Tri.FALSE in verdicts and set(verdicts) != {Tri.FALSE}:
+                bad.append(f"seed {seed} · 능력 {cap}: '아니오' 가 홉 수에 따라 바뀐다 {verdicts}")
+    assert bad == [], "%d곳 — 처음 5곳: %s" % (len(bad), bad[:5])
+
+
+def test_f47_control_the_short_route_is_found_when_it_is_explored_first(tmp_path):
+    """대조군: F18_ORDERS 의 두 모양은 먼 갈래를 먼저 들어간다(열거는 이름이 뒤인 엣지부터 꺼낸다). 짧은 갈래를 먼저
+    들어가는 모양에서도 5홉에 4홉 경로 하나 · 8홉에 둘이다."""
+    edges = [("E", "B"), ("B", "X"), ("X", "Y"), ("Y", "C"), ("E", "Z"), ("Z", "C"), ("C", "D"), ("D", "T")]
+    topo = _f18_load(tmp_path, edges)
+    assert (_f18_reach(topo).verdict, _f18_hops(topo), _f18_hops(topo, max_hops=8)) == (Tri.TRUE, [4], [4, 6])
+
+
+# 잘린 목록에서 센 차단 후보 — '0개 남음' 은 그 엣지 없이 다시 본 뒤에만
+F47_TWINS = [("E", "A"), ("A", "T"), ("A", "T", {"edge_type": "administers"})]      # 경로 둘이 E→A 를 함께 지난다
+F47_SIX_MORE = [("E", "B"), ("B", "C"), ("C", "D"), ("D", "F"), ("F", "G"), ("G", "T")]
+
+
+@pytest.mark.parametrize("extra,remaining", [([], "0"), (F47_SIX_MORE, "0 (더 긴 길이 남습니다)")],
+                         ids=["nothing-else", "a-six-hop-route-remains"])
+def test_f47_control_blocking_candidates_on_a_truncated_listing(tmp_path, monkeypatch, extra, remaining):
+    """대조군: 목록이 잘렸으면(상한 1 · 경로 2) 두 수는 '이상' 이다. '남는 경로 0' 은 그 엣지 없이 다시 찾아 본 뒤의 0 이고,
+    홉 수 밖의 길이 남으면 그렇다고 말한다. 다른 엣지를 끊으면 남는 경로가 있다 — '1개 이상'."""
+    from otai import paths
+    topo = _f18_load(tmp_path, F47_TWINS + extra)
+    monkeypatch.setattr(paths, "MAX_PATHS", 1)
+    found = paths.find_paths(topo, "T", as_of=AS_OF, max_hops=5)
+    if (len(found), found.truncated, len(_f18_brute(topo, "T", 5))) != (1, True, 2):
+        pytest.fail("전제 깨짐: 경로 2개 가운데 1개만 실린 잘린 목록이어야 합니다")
+    blocks = {b.edge.key: b for b in paths.blocking_candidates(topo, ["T"], as_of=AS_OF, top=9, max_hops=5)}
+    assert set(blocks) == set(found[0].edge_keys) and all(b.at_least for b in blocks.values())
+    shared, other = blocks["E->A:can_reach"], blocks[found[0].edge_keys[1]]
+    assert len(_f18_brute(topo.without("E->A:can_reach"), "T", 5)) == 0
+    assert (shared.paths_remaining, shared.remaining_text) == (0, remaining) and "1개 이상 차단" in shared.describe()
+    assert len(_f18_brute(topo.without(other.edge.key), "T", 5)) == 1
+    assert (other.paths_remaining, other.remaining_text, other.longer_remains) == (1, "1개 이상", False)
