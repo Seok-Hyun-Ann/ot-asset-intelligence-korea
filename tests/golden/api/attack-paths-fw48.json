@@ -1,0 +1,715 @@
+{
+ "available": true,
+ "blocks": [
+  {
+   "cut": 6,
+   "edge": "vpn-gw->jump-host:can_reach",
+   "legit": 1,
+   "remaining": 0
+  },
+  {
+   "cut": 4,
+   "edge": "hmi-l2-003->plc-fw48:can_reach",
+   "legit": 1,
+   "remaining": 2
+  },
+  {
+   "cut": 4,
+   "edge": "jump-host->ews-l3-002:can_reach",
+   "legit": 1,
+   "remaining": 2
+  },
+  {
+   "cut": 3,
+   "edge": "internet->vpn-gw:can_reach",
+   "legit": 1,
+   "remaining": 3
+  },
+  {
+   "cut": 3,
+   "edge": "vendor-remote->vpn-gw:can_reach",
+   "legit": 1,
+   "remaining": 3
+  }
+ ],
+ "graph": {
+  "edges": [
+   {
+    "id": "ews-l3-002->hmi-l2-003:can_reach",
+    "label": "can_reach smb/445",
+    "source": "ews-l3-002",
+    "state": "observed",
+    "target": "hmi-l2-003",
+    "techniques": []
+   },
+   {
+    "id": "ews-l3-002->plc-eol:administers",
+    "label": "administers modbus_tcp/502",
+    "source": "ews-l3-002",
+    "state": "inferred",
+    "target": "plc-eol",
+    "techniques": []
+   },
+   {
+    "id": "ews-l3-002->plc-fw48:administers",
+    "label": "administers modbus_tcp/502",
+    "source": "ews-l3-002",
+    "state": "observed",
+    "target": "plc-fw48",
+    "techniques": []
+   },
+   {
+    "id": "historian->hmi-l2-003:depends_on",
+    "label": "depends_on opcua/4840",
+    "source": "historian",
+    "state": "observed",
+    "target": "hmi-l2-003",
+    "techniques": []
+   },
+   {
+    "id": "hmi-l2-003->plc-fw48:can_reach",
+    "label": "can_reach modbus_tcp/502",
+    "source": "hmi-l2-003",
+    "state": "observed",
+    "target": "plc-fw48",
+    "techniques": []
+   },
+   {
+    "id": "hmi-l2-003->plc-r08pcpu:can_reach",
+    "label": "can_reach modbus_tcp/502",
+    "source": "hmi-l2-003",
+    "state": "observed",
+    "target": "plc-r08pcpu",
+    "techniques": []
+   },
+   {
+    "id": "internet->vpn-gw:can_reach",
+    "label": "can_reach ipsec/500",
+    "source": "internet",
+    "state": "observed",
+    "target": "vpn-gw",
+    "techniques": []
+   },
+   {
+    "id": "it-workstation->jump-host:can_reach",
+    "label": "can_reach rdp/3389",
+    "source": "it-workstation",
+    "state": "inferred",
+    "target": "jump-host",
+    "techniques": []
+   },
+   {
+    "id": "jump-host->ews-l3-002:can_reach",
+    "label": "can_reach rdp/3389",
+    "source": "jump-host",
+    "state": "observed",
+    "target": "ews-l3-002",
+    "techniques": []
+   },
+   {
+    "id": "jump-host->historian:can_reach",
+    "label": "can_reach https/443",
+    "source": "jump-host",
+    "state": "observed",
+    "target": "historian",
+    "techniques": []
+   },
+   {
+    "id": "plc-eol->cell-conveyor:controls",
+    "label": "controls",
+    "source": "plc-eol",
+    "state": "observed",
+    "target": "cell-conveyor",
+    "techniques": []
+   },
+   {
+    "id": "plc-fw48->cell-press:controls",
+    "label": "controls",
+    "source": "plc-fw48",
+    "state": "observed",
+    "target": "cell-press",
+    "techniques": []
+   },
+   {
+    "id": "plc-lowrisk->cell-testrig:controls",
+    "label": "controls",
+    "source": "plc-lowrisk",
+    "state": "observed",
+    "target": "cell-testrig",
+    "techniques": []
+   },
+   {
+    "id": "plc-r08pcpu->cell-press:controls",
+    "label": "controls",
+    "source": "plc-r08pcpu",
+    "state": "observed",
+    "target": "cell-press",
+    "techniques": []
+   },
+   {
+    "id": "vendor-remote->vpn-gw:can_reach",
+    "label": "can_reach ipsec/500",
+    "source": "vendor-remote",
+    "state": "observed",
+    "target": "vpn-gw",
+    "techniques": []
+   },
+   {
+    "id": "vpn-gw->jump-host:can_reach",
+    "label": "can_reach rdp/3389",
+    "source": "vpn-gw",
+    "state": "observed",
+    "target": "jump-host",
+    "techniques": []
+   },
+   {
+    "id": "vpn-gw->plc-eol:can_reach",
+    "label": "can_reach modbus_tcp/502",
+    "source": "vpn-gw",
+    "state": "unknown",
+    "target": "plc-eol",
+    "techniques": []
+   }
+  ],
+  "nodes": [
+   {
+    "critical": true,
+    "entry": false,
+    "id": "cell-conveyor",
+    "label": "컨베이어 셀 (물리)",
+    "level": 0.0,
+    "type": "cell",
+    "zone": "Cell-L5"
+   },
+   {
+    "critical": true,
+    "entry": false,
+    "id": "cell-press",
+    "label": "프레스 셀 (물리)",
+    "level": 0.0,
+    "type": "cell",
+    "zone": "Cell-L2"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "cell-testrig",
+    "label": "시험 지그 (물리)",
+    "level": 0.0,
+    "type": "cell",
+    "zone": "Lab"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "ews-l3-002",
+    "label": "엔지니어링 워크스테이션",
+    "level": 3.0,
+    "type": "workstation",
+    "zone": "Site-Ops"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "historian",
+    "label": "Historian",
+    "level": 3.0,
+    "type": "server",
+    "zone": "Site-Ops"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "hmi-l2-003",
+    "label": "HMI",
+    "level": 2.0,
+    "type": "workstation",
+    "zone": "Cell-L2"
+   },
+   {
+    "critical": false,
+    "entry": true,
+    "id": "internet",
+    "label": "인터넷",
+    "level": 5.0,
+    "type": "external",
+    "zone": "External"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "it-workstation",
+    "label": "사무망 PC",
+    "level": 4.0,
+    "type": "workstation",
+    "zone": "Enterprise"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "jump-host",
+    "label": "점프 서버 (IDMZ)",
+    "level": 3.5,
+    "type": "server",
+    "zone": "IDMZ"
+   },
+   {
+    "critical": true,
+    "entry": false,
+    "id": "plc-eol",
+    "label": "MELSEC iQ-R (EOL)",
+    "level": 1.0,
+    "type": "plc",
+    "zone": "Cell-L5"
+   },
+   {
+    "critical": true,
+    "entry": false,
+    "id": "plc-fw48",
+    "label": "MELSEC iQ-R (fw48)",
+    "level": 1.0,
+    "type": "plc",
+    "zone": "Cell-L2"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "plc-lowrisk",
+    "label": "MELSEC iQ-R (실험실)",
+    "level": 1.0,
+    "type": "plc",
+    "zone": "Lab"
+   },
+   {
+    "critical": true,
+    "entry": false,
+    "id": "plc-r08pcpu",
+    "label": "MELSEC iQ-R R08PCPU",
+    "level": 1.0,
+    "type": "plc",
+    "zone": "Cell-L2"
+   },
+   {
+    "critical": false,
+    "entry": true,
+    "id": "vendor-remote",
+    "label": "협력사 원격 유지보수",
+    "level": 5.0,
+    "type": "external",
+    "zone": "External"
+   },
+   {
+    "critical": false,
+    "entry": false,
+    "id": "vpn-gw",
+    "label": "VPN 집중장치",
+    "level": 4.0,
+    "type": "network",
+    "zone": "Enterprise"
+   }
+  ]
+ },
+ "label": "MELSEC iQ-R (fw48)",
+ "node": "plc-fw48",
+ "paths": [
+  {
+   "confidence": 0.9,
+   "edges": [
+    "internet->vpn-gw:can_reach",
+    "vpn-gw->jump-host:can_reach",
+    "jump-host->ews-l3-002:can_reach",
+    "ews-l3-002->plc-fw48:administers"
+   ],
+   "hops": [
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "vpn-gw",
+     "label": "can_reach ipsec/500",
+     "src": "internet",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "jump-host",
+     "label": "can_reach rdp/3389",
+     "src": "vpn-gw",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "credentials",
+      "network"
+     ],
+     "dst": "ews-l3-002",
+     "label": "can_reach rdp/3389",
+     "src": "jump-host",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "code_exec",
+      "control_write",
+      "credentials",
+      "network"
+     ],
+     "dst": "plc-fw48",
+     "label": "administers modbus_tcp/502",
+     "src": "ews-l3-002",
+     "state": "observed"
+    }
+   ],
+   "nodes": [
+    "internet",
+    "vpn-gw",
+    "jump-host",
+    "ews-l3-002",
+    "plc-fw48"
+   ],
+   "status": "confirmed",
+   "weakest": "jump-host->ews-l3-002:can_reach"
+  },
+  {
+   "confidence": 0.9,
+   "edges": [
+    "vendor-remote->vpn-gw:can_reach",
+    "vpn-gw->jump-host:can_reach",
+    "jump-host->ews-l3-002:can_reach",
+    "ews-l3-002->plc-fw48:administers"
+   ],
+   "hops": [
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "vpn-gw",
+     "label": "can_reach ipsec/500",
+     "src": "vendor-remote",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "jump-host",
+     "label": "can_reach rdp/3389",
+     "src": "vpn-gw",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "credentials",
+      "network"
+     ],
+     "dst": "ews-l3-002",
+     "label": "can_reach rdp/3389",
+     "src": "jump-host",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "code_exec",
+      "control_write",
+      "credentials",
+      "network"
+     ],
+     "dst": "plc-fw48",
+     "label": "administers modbus_tcp/502",
+     "src": "ews-l3-002",
+     "state": "observed"
+    }
+   ],
+   "nodes": [
+    "vendor-remote",
+    "vpn-gw",
+    "jump-host",
+    "ews-l3-002",
+    "plc-fw48"
+   ],
+   "status": "confirmed",
+   "weakest": "jump-host->ews-l3-002:can_reach"
+  },
+  {
+   "confidence": 0.9,
+   "edges": [
+    "internet->vpn-gw:can_reach",
+    "vpn-gw->jump-host:can_reach",
+    "jump-host->ews-l3-002:can_reach",
+    "ews-l3-002->hmi-l2-003:can_reach",
+    "hmi-l2-003->plc-fw48:can_reach"
+   ],
+   "hops": [
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "vpn-gw",
+     "label": "can_reach ipsec/500",
+     "src": "internet",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "jump-host",
+     "label": "can_reach rdp/3389",
+     "src": "vpn-gw",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "credentials",
+      "network"
+     ],
+     "dst": "ews-l3-002",
+     "label": "can_reach rdp/3389",
+     "src": "jump-host",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "credentials",
+      "network"
+     ],
+     "dst": "hmi-l2-003",
+     "label": "can_reach smb/445",
+     "src": "ews-l3-002",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "control_write",
+      "credentials",
+      "network"
+     ],
+     "dst": "plc-fw48",
+     "label": "can_reach modbus_tcp/502",
+     "src": "hmi-l2-003",
+     "state": "observed"
+    }
+   ],
+   "nodes": [
+    "internet",
+    "vpn-gw",
+    "jump-host",
+    "ews-l3-002",
+    "hmi-l2-003",
+    "plc-fw48"
+   ],
+   "status": "confirmed",
+   "weakest": "ews-l3-002->hmi-l2-003:can_reach"
+  },
+  {
+   "confidence": 0.9,
+   "edges": [
+    "vendor-remote->vpn-gw:can_reach",
+    "vpn-gw->jump-host:can_reach",
+    "jump-host->ews-l3-002:can_reach",
+    "ews-l3-002->hmi-l2-003:can_reach",
+    "hmi-l2-003->plc-fw48:can_reach"
+   ],
+   "hops": [
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "vpn-gw",
+     "label": "can_reach ipsec/500",
+     "src": "vendor-remote",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "jump-host",
+     "label": "can_reach rdp/3389",
+     "src": "vpn-gw",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "credentials",
+      "network"
+     ],
+     "dst": "ews-l3-002",
+     "label": "can_reach rdp/3389",
+     "src": "jump-host",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "credentials",
+      "network"
+     ],
+     "dst": "hmi-l2-003",
+     "label": "can_reach smb/445",
+     "src": "ews-l3-002",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "control_write",
+      "credentials",
+      "network"
+     ],
+     "dst": "plc-fw48",
+     "label": "can_reach modbus_tcp/502",
+     "src": "hmi-l2-003",
+     "state": "observed"
+    }
+   ],
+   "nodes": [
+    "vendor-remote",
+    "vpn-gw",
+    "jump-host",
+    "ews-l3-002",
+    "hmi-l2-003",
+    "plc-fw48"
+   ],
+   "status": "confirmed",
+   "weakest": "ews-l3-002->hmi-l2-003:can_reach"
+  },
+  {
+   "confidence": 0.85,
+   "edges": [
+    "internet->vpn-gw:can_reach",
+    "vpn-gw->jump-host:can_reach",
+    "jump-host->historian:can_reach",
+    "historian->hmi-l2-003:depends_on",
+    "hmi-l2-003->plc-fw48:can_reach"
+   ],
+   "hops": [
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "vpn-gw",
+     "label": "can_reach ipsec/500",
+     "src": "internet",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "jump-host",
+     "label": "can_reach rdp/3389",
+     "src": "vpn-gw",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "historian",
+     "label": "can_reach https/443",
+     "src": "jump-host",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "hmi-l2-003",
+     "label": "depends_on opcua/4840",
+     "src": "historian",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "control_write",
+      "network"
+     ],
+     "dst": "plc-fw48",
+     "label": "can_reach modbus_tcp/502",
+     "src": "hmi-l2-003",
+     "state": "observed"
+    }
+   ],
+   "nodes": [
+    "internet",
+    "vpn-gw",
+    "jump-host",
+    "historian",
+    "hmi-l2-003",
+    "plc-fw48"
+   ],
+   "status": "confirmed",
+   "weakest": "historian->hmi-l2-003:depends_on"
+  },
+  {
+   "confidence": 0.85,
+   "edges": [
+    "vendor-remote->vpn-gw:can_reach",
+    "vpn-gw->jump-host:can_reach",
+    "jump-host->historian:can_reach",
+    "historian->hmi-l2-003:depends_on",
+    "hmi-l2-003->plc-fw48:can_reach"
+   ],
+   "hops": [
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "vpn-gw",
+     "label": "can_reach ipsec/500",
+     "src": "vendor-remote",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "jump-host",
+     "label": "can_reach rdp/3389",
+     "src": "vpn-gw",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "historian",
+     "label": "can_reach https/443",
+     "src": "jump-host",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "network"
+     ],
+     "dst": "hmi-l2-003",
+     "label": "depends_on opcua/4840",
+     "src": "historian",
+     "state": "observed"
+    },
+    {
+     "caps": [
+      "control_write",
+      "network"
+     ],
+     "dst": "plc-fw48",
+     "label": "can_reach modbus_tcp/502",
+     "src": "hmi-l2-003",
+     "state": "observed"
+    }
+   ],
+   "nodes": [
+    "vendor-remote",
+    "vpn-gw",
+    "jump-host",
+    "historian",
+    "hmi-l2-003",
+    "plc-fw48"
+   ],
+   "status": "confirmed",
+   "weakest": "historian->hmi-l2-003:depends_on"
+  }
+ ],
+ "warning": "표준의 계층 구조를 따른 합성 토폴로지입니다. 공개 데이터셋이 아니며 실제 공장의 관측 결과가 아닙니다. 경로 탐지 정확도의 근거로 사용할 수 없습니다 (ADR-013)."
+}

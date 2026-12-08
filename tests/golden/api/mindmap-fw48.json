@@ -1,0 +1,279 @@
+{
+ "edges": [
+  {
+   "source": "root",
+   "state": "observed",
+   "target": "identity"
+  },
+  {
+   "source": "identity",
+   "state": "observed",
+   "target": "id_vendor_raw"
+  },
+  {
+   "source": "identity",
+   "state": "observed",
+   "target": "id_family_raw"
+  },
+  {
+   "source": "identity",
+   "state": "observed",
+   "target": "id_model_raw"
+  },
+  {
+   "source": "identity",
+   "state": "unknown",
+   "target": "id_order_number"
+  },
+  {
+   "source": "root",
+   "state": "observed",
+   "target": "components"
+  },
+  {
+   "source": "components",
+   "state": "observed",
+   "target": "c0"
+  },
+  {
+   "source": "root",
+   "state": "observed",
+   "target": "vulns"
+  },
+  {
+   "source": "vulns",
+   "state": "observed",
+   "target": "v_ICSA-26-036-02"
+  },
+  {
+   "source": "root",
+   "state": "observed",
+   "target": "paths"
+  },
+  {
+   "source": "paths",
+   "state": "observed",
+   "target": "p_verdict"
+  },
+  {
+   "source": "paths",
+   "state": "observed",
+   "target": "p0"
+  },
+  {
+   "source": "paths",
+   "state": "observed",
+   "target": "p1"
+  },
+  {
+   "source": "paths",
+   "state": "observed",
+   "target": "p2"
+  },
+  {
+   "source": "paths",
+   "state": "observed",
+   "target": "p3"
+  },
+  {
+   "source": "root",
+   "state": "observed",
+   "target": "impact"
+  },
+  {
+   "source": "impact",
+   "state": "observed",
+   "target": "i_safety"
+  },
+  {
+   "source": "impact",
+   "state": "observed",
+   "target": "i_life"
+  },
+  {
+   "source": "root",
+   "state": "observed",
+   "target": "action"
+  },
+  {
+   "source": "action",
+   "state": "observed",
+   "target": "a_ICSA-26-036-02"
+  },
+  {
+   "source": "root",
+   "state": "observed",
+   "target": "evidence"
+  },
+  {
+   "source": "evidence",
+   "state": "observed",
+   "target": "e_a19eb4b23f27"
+  },
+  {
+   "source": "evidence",
+   "state": "observed",
+   "target": "ev_ev-diagnostic-export-20260820"
+  }
+ ],
+ "legend": {
+  "inferred": "추론",
+  "observed": "확인",
+  "settled": "해당 없음",
+  "unknown": "정보 부족"
+ },
+ "nodes": [
+  {
+   "id": "root",
+   "kind": "root",
+   "label": "melsec-iqr-fw48"
+  },
+  {
+   "id": "identity",
+   "kind": "identity",
+   "label": "식별"
+  },
+  {
+   "detail": "",
+   "id": "id_vendor_raw",
+   "kind": "leaf",
+   "label": "제조사 Mitsubishi Electric",
+   "state": "observed"
+  },
+  {
+   "detail": "",
+   "id": "id_family_raw",
+   "kind": "leaf",
+   "label": "제품군 MELSEC iQ-R Series",
+   "state": "observed"
+  },
+  {
+   "detail": "",
+   "id": "id_model_raw",
+   "kind": "leaf",
+   "label": "모델 MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "state": "observed"
+  },
+  {
+   "detail": "",
+   "id": "id_order_number",
+   "kind": "leaf",
+   "label": "주문번호 미상",
+   "state": "unknown"
+  },
+  {
+   "id": "components",
+   "kind": "components",
+   "label": "구성요소"
+  },
+  {
+   "detail": "ev-diagnostic-export-20260820",
+   "id": "c0",
+   "kind": "leaf",
+   "label": "controller_firmware 48",
+   "state": "observed"
+  },
+  {
+   "id": "vulns",
+   "kind": "vulns",
+   "label": "취약점"
+  },
+  {
+   "detail": "CVE-2025-15080",
+   "id": "v_ICSA-26-036-02",
+   "kind": "leaf",
+   "label": "ICSA-26-036-02 적용 확인",
+   "state": "observed"
+  },
+  {
+   "id": "paths",
+   "kind": "paths",
+   "label": "공격 경로"
+  },
+  {
+   "detail": "관측 엣지만으로 이루어진 경로 6개",
+   "id": "p_verdict",
+   "kind": "leaf",
+   "label": "도달성 예",
+   "state": "observed"
+  },
+  {
+   "detail": "internet → vpn-gw → jump-host → ews-l3-002 → plc-fw48",
+   "id": "p0",
+   "kind": "leaf",
+   "label": "4홉 · 확신도 0.90",
+   "state": "observed"
+  },
+  {
+   "detail": "vendor-remote → vpn-gw → jump-host → ews-l3-002 → plc-fw48",
+   "id": "p1",
+   "kind": "leaf",
+   "label": "4홉 · 확신도 0.90",
+   "state": "observed"
+  },
+  {
+   "detail": "internet → vpn-gw → jump-host → ews-l3-002 → hmi-l2-003 → plc-fw48",
+   "id": "p2",
+   "kind": "leaf",
+   "label": "5홉 · 확신도 0.90",
+   "state": "observed"
+  },
+  {
+   "detail": "vendor-remote → vpn-gw → jump-host → ews-l3-002 → hmi-l2-003 → plc-fw48",
+   "id": "p3",
+   "kind": "leaf",
+   "label": "5홉 · 확신도 0.90",
+   "state": "observed"
+  },
+  {
+   "id": "impact",
+   "kind": "impact",
+   "label": "공정 영향"
+  },
+  {
+   "detail": "",
+   "id": "i_safety",
+   "kind": "leaf",
+   "label": "안전 중요도 high",
+   "state": "observed"
+  },
+  {
+   "detail": "",
+   "id": "i_life",
+   "kind": "leaf",
+   "label": "수명주기 supported",
+   "state": "observed"
+  },
+  {
+   "id": "action",
+   "kind": "action",
+   "label": "조치"
+  },
+  {
+   "detail": "H02, H03",
+   "id": "a_ICSA-26-036-02",
+   "kind": "leaf",
+   "label": "P0 지금 격리 또는 비상 검토",
+   "state": "observed"
+  },
+  {
+   "id": "evidence",
+   "kind": "evidence",
+   "label": "증거"
+  },
+  {
+   "detail": "2026-02-05T07:00:00.000000Z",
+   "id": "e_a19eb4b23f27",
+   "kind": "leaf",
+   "label": "ICSA-26-036-02 a19eb4b23f27…",
+   "state": "observed"
+  },
+  {
+   "detail": "2026-08-20T09:00:00Z",
+   "id": "ev_ev-diagnostic-export-20260820",
+   "kind": "leaf",
+   "label": "ev-diagnostic-export-20260820",
+   "state": "observed"
+  }
+ ]
+}

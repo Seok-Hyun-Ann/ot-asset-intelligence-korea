@@ -1,0 +1,91 @@
+{
+ "addresses": [],
+ "findings": [
+  {
+   "advisory_id": "ICSA-26-036-02",
+   "advisory_sha256": "a19eb4b23f27c0978782d132a92db59c8be1bdd8eff3a1dd178b91e9eda63d76",
+   "advisory_title": "Mitsubishi Electric MELSEC iQ-R Series",
+   "as_of": "2026-09-11",
+   "bucket": "P0",
+   "bucket_phrase": "지금 격리 또는 비상 검토",
+   "conditions": [
+    "식별 수준 Deterministic — 제조사와 제품명이 정규화 후 완전 일치",
+    "버전 48 가 영향 범위 <=48 에 포함됩니다."
+   ],
+   "cves": [
+    "CVE-2025-15080"
+   ],
+   "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:H",
+   "fields": {
+    "matched": [
+     "vendor=Mitsubishi Electric",
+     "product_name=MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+     "controller_firmware=48 ∈ <=48"
+    ],
+    "mismatched": [],
+    "missing": []
+   },
+   "fired_rules": [
+    "H02",
+    "H03"
+   ],
+   "floor_if_confirmed": null,
+   "identity_confidence": 0.92,
+   "identity_level": "Deterministic",
+   "input_hash": "6c5e65b3219375dba95a9f5a0ab5b1eaa0e247e44d65ae0bf61be16a250fb16e",
+   "kev_cves": [],
+   "known_at": {
+    "current_release_date": "2026-02-05",
+    "existed": "true",
+    "initial_release_date": "2026-02-05",
+    "reason": "그 시점에 이미 나와 있던 문서입니다",
+    "revision_uncertain": false
+   },
+   "lens_score": 4.71,
+   "max_cvss": 9.4,
+   "n_cves": 1,
+   "next_question": null,
+   "pending": [],
+   "phrase": "적용 확인",
+   "policy_version": "policy/91b69293f2a4",
+   "publisher": "CISA",
+   "rationale": [
+    "강제규칙 H02 발화 (무인증 원격 쓰기가 중요 자산에 도달) → 최소 P0",
+    "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
+   ],
+   "raw_expression": "<=48",
+   "rule_version": "applicability/1.1.0",
+   "status": "affected_confirmed"
+  }
+ ],
+ "lifecycle": {
+  "claims": [
+   {
+    "basis": "자산 입력 lifecycle_status=supported",
+    "role": "field",
+    "source": "asset",
+    "state": "supported",
+    "structured": true
+   }
+  ],
+  "conflicting": false,
+  "reason": "현장 기록만 있습니다 — 제조사 선언으로 확인된 값이 아닙니다 (표 13 은 제조사를 1차 근거로 둡니다).",
+  "state": "supported",
+  "vendor_confirmed": false
+ },
+ "question": {
+  "field": "identity.order_number",
+  "help": "명판에 있습니다. 예: 6ES7518-4AX00-1AB0",
+  "kind": "text",
+  "label": "주문번호(품번)를 아십니까?",
+  "options": [],
+  "skippable": true,
+  "why": "제조사가 주문번호를 공개한 권고문이 있습니다. 주문번호가 있으면 제품 식별이 '자동 연결 가능' 수준으로 올라갑니다."
+ },
+ "scanned": {
+  "considered": 1,
+  "excluded": 1,
+  "not_yet_published": 0,
+  "total": 2
+ }
+}

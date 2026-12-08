@@ -1,0 +1,12 @@
+﻿등급,자산,구역,공장,식별 완성도,권고문,판정,강제규칙,KEV,확정 시 최소,기준 시점
+P0,melsec-iqr-fw48,Cell-L2,Factory-A,L5,ICSA-26-036-02,affected_confirmed,"H02, H03",,,2026-09-11
+P?,melsec-iqr-partial,Cell-L1,Factory-B,L3,ICSA-26-036-02,affected_likely,,,P0,2026-09-11
+P1,melsec-iqr-eol-remote,Cell-L5,Factory-C,L5,ICSA-26-036-02,insufficient_information,H04,,,2026-09-11
+P1,melsec-iqr-r08pcpu,Cell-L2,Factory-A,L3,ICSA-26-036-02,affected_confirmed,H03,,,2026-09-11
+P3,melsec-iqr-fwunknown,Cell-L2,Factory-A,L2,ICSA-26-036-02,insufficient_information,,,,2026-09-11
+P3,melsec-iqr-family-only,Cell-L1,Factory-B,L1,ICSA-26-036-02,candidate,,,,2026-09-11
+P3,melsec-iqr-stale,Cell-L4,Factory-C,L3,ICSA-26-036-02,stale,,,,2026-09-11
+P4,melsec-iqr-fw49,Cell-L2,Factory-A,L5,ICSA-26-036-02,not_affected_confirmed,,,,2026-09-11
+P4,s7-1518-mfp-v316,Cell-L3,Factory-A,L3,ICSA-26-071-04,not_affected_confirmed,,,,2026-09-11
+P4,melsec-iqr-patched,Cell-L2,Factory-A,L3,ICSA-26-036-02,fixed,,,,2026-09-11
+P4,melsec-iqr-lowrisk,Lab,Factory-D,L5,ICSA-26-036-02,not_affected_confirmed,,,,2026-09-11

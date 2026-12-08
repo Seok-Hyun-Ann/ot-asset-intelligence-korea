@@ -1,0 +1,48 @@
+{
+  "as_of": "2026-09-11",
+  "asset_id": "s7-1518-mfp-v316",
+  "cves": [
+    "CVE-2025-40943"
+  ],
+  "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H",
+  "decisive_conditions": [
+    "식별 수준 Exact — 주문번호 6ES7518-4AX00-1AB0 가 벤더 model_numbers 와 일치",
+    "버전 V3.1.6 가 영향 범위 vers:intdot/<3.1.6 밖입니다."
+  ],
+  "evidence": {
+    "advisory_id": "ICSA-26-071-04",
+    "advisory_sha256": "0c930a4df7d31d27a6c1a36fddba992e8643a08c5aefdc63bc56aa045e272766",
+    "advisory_title": "Siemens SIMATIC",
+    "current_release_date": "2026-05-14T06:00:00.000000Z",
+    "publisher": "CISA",
+    "publisher_category": "other",
+    "raw_expression": "vers:intdot/<3.1.6",
+    "source_path": "icsa-26-071-04.json"
+  },
+  "fields": {
+    "matched": [
+      "vendor=Siemens",
+      "product_name=SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0)"
+    ],
+    "mismatched": [
+      "controller_firmware=V3.1.6 ∉ vers:intdot/<3.1.6"
+    ],
+    "missing": []
+  },
+  "grants": [
+    "code_exec",
+    "control_write"
+  ],
+  "identity_confidence": 0.99,
+  "identity_level": "Exact",
+  "input_hash": "b000c00ad52f41e2f6a5c477353f95c9c51a04297c4fdb3495cef44583d2a4d0",
+  "max_cvss": 9.6,
+  "next_best_question": null,
+  "parser_version": "csaf-2.0/2",
+  "phrase_ko": "비영향 확인",
+  "requires": [
+    "network"
+  ],
+  "rule_version": "applicability/1.1.0",
+  "status": "not_affected_confirmed"
+}

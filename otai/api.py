@@ -1255,16 +1255,25 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     # 기본은 Vite 빌드 결과(`web/dist`)다. 경로는 해시 라우팅이라 서버에
     # catch-all 이 필요 없다 — `/ui/#/asset/plc-01` 은 그냥 `/ui/index.html` 이다.
     # 외부 자원은 여전히 0개다: 번들은 전부 로컬에서 만들어 함께 배포한다.
-    if DIST.exists():
-        app.mount("/ui", StaticFiles(directory=str(DIST), html=True), name="ui")
-    else:
-        # 빌드가 없으면 /ui 는 404 였다 — README 를 보고 온 사람이 첫 화면에서 막힌다.
-        # 폴백(UMD) 화면이 있는 / 로 보낸다. 해시 경로는 그대로 살아남는다.
-        @app.get("/ui")
-        @app.get("/ui/")
-        @app.get("/ui/{path:path}")
-        def ui_fallback(path: str = ""):
-            return RedirectResponse("/")
+    #
+    # **빌드가 있는지는 요청 때마다 본다.** 앱을 만들 때 한 번 보고 굳히면, 서버를
+    # 켠 채 `npm run build` 를 했을 때 `/` 는 `/ui/` 로, `/ui/` 는 `/` 로 보내
+    # 끝없이 돈다. `/` 와 `/ui` 가 `_ui_built()` 하나만 묻는다.
+    def _ui_built() -> bool:
+        return (DIST / "index.html").is_file()
+
+    # `check_dir=False` — 아직 없는 디렉터리로도 만들 수 있고 요청 때 파일을 찾는다.
+    _ui_static = StaticFiles(directory=str(DIST), html=True, check_dir=False)
+
+    async def ui(scope, receive, send):
+        if scope["type"] == "http" and not _ui_built():
+            # 빌드가 없으면 /ui 는 404 였다 — README 를 보고 온 사람이 첫 화면에서
+            # 막힌다. 폴백(UMD) 화면이 있는 / 로 보낸다. 해시 경로는 그대로 살아남는다.
+            await RedirectResponse("/")(scope, receive, send)
+            return
+        await _ui_static(scope, receive, send)
+
+    app.mount("/ui", ui, name="ui")
 
     # UMD 판(빌드 없이 도는 폴백)은 /legacy 로 남긴다.
     if (WEB / "vendor").exists():
@@ -1272,7 +1281,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     @app.get("/")
     def index():
-        if DIST.exists():
+        if _ui_built():
             return RedirectResponse("/ui/")
         return FileResponse(str(WEB / "index.html"))
 

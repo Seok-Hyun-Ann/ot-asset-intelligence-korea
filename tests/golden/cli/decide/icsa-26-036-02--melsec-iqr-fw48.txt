@@ -1,0 +1,25 @@
+========================================================================
+[!!] 적용 확인  (affected_confirmed)
+========================================================================
+자산        : melsec-iqr-fw48
+권고        : ICSA-26-036-02 — Mitsubishi Electric MELSEC iQ-R Series
+공급자      : CISA (coordinator)
+식별 수준   : Deterministic (확신 0.92)
+
+[결론을 바꾼 조건]
+  · 식별 수준 Deterministic — 제조사와 제품명이 정규화 후 완전 일치
+  · 버전 48 가 영향 범위 <=48 에 포함됩니다.
+
+[조건 대조]
+  일치    : vendor=Mitsubishi Electric, product_name=MELSEC iQ-R Series R08/16/32/120PCPU firmware, controller_firmware=48 ∈ <=48
+  불일치   : -
+  누락    : -
+
+[근거]
+  영향 범위 원문 : '<=48'
+  권고 원문 해시 : a19eb4b23f27c0978782d132a92db59c8be1bdd8eff3a1dd178b91e9eda63d76
+  권고 개정일    : 2026-02-05T07:00:00.000000Z
+
+[재현 정보]
+  as_of=2026-09-11  rule=applicability/1.1.0  parser=csaf-2.0/2
+  input_hash=6c5e65b3219375dba95a9f5a0ab5b1eaa0e247e44d65ae0bf61be16a250fb16e

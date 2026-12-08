@@ -1,0 +1,62 @@
+{
+ "assets": 12,
+ "audit": [],
+ "authenticated": false,
+ "backend": "sqlite",
+ "sources": [
+  {
+   "count": 2,
+   "detail": "발행처 1곳 · 대상 제품 158개 · 고유 CVE 2개",
+   "extra": "모든 발행처를 KNOWN_PUBLISHERS 표로 판단했습니다.",
+   "name": "CSAF 권고문",
+   "ok": true,
+   "unit": "건",
+   "used": 2,
+   "used_label": "그중 발행처 권위를 확인한 것"
+  },
+  {
+   "count": 1705,
+   "detail": "카탈로그 2026.09.10 — CISA 가 실제 악용을 확인한 CVE 전체입니다",
+   "extra": "겹친다고 해서 전부 발견이 되는 것은 아닙니다 — 그 권고문에 해당하는 자산이 있어야 큐에 뜹니다.",
+   "name": "CISA KEV",
+   "ok": true,
+   "unit": "개",
+   "used": 0,
+   "used_label": "그중 우리 권고문 범위와 겹치는 CVE"
+  },
+  {
+   "count": 0,
+   "detail": "미로드",
+   "extra": null,
+   "name": "ATT&CK ICS",
+   "ok": false,
+   "unit": "기법",
+   "used": 0,
+   "used_label": "그중 엣지 타입에 매핑한 기법"
+  },
+  {
+   "count": 15,
+   "detail": "엣지 17개 · 합성 — 실제 공장 관측이 아닙니다",
+   "name": "토폴로지",
+   "ok": true,
+   "unit": "노드",
+   "used": 15,
+   "used_label": "경로 계산에 씁니다"
+  }
+ ],
+ "sweep": {
+  "done": 12,
+  "evaluated": 11,
+  "excluded": 13,
+  "findings": 11,
+  "kev_findings": 0,
+  "pairs": 24,
+  "seconds": 0.0,
+  "state": "완료",
+  "total": 12
+ },
+ "versions": {
+  "parser": "csaf-2.0/2",
+  "policy": "policy/91b69293f2a4"
+ }
+}

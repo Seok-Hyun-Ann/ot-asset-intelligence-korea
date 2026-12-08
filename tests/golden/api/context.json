@@ -1,0 +1,82 @@
+{
+ "advisories": [
+  {
+   "cves": 1,
+   "id": "ICSA-26-036-02",
+   "products": 1,
+   "publisher": "CISA",
+   "title": "Mitsubishi Electric MELSEC iQ-R Series"
+  },
+  {
+   "cves": 1,
+   "id": "ICSA-26-071-04",
+   "products": 157,
+   "publisher": "CISA",
+   "title": "Siemens SIMATIC"
+  }
+ ],
+ "as_of": "2026-09-11",
+ "assets": 12,
+ "assets_demo": 12,
+ "attack": null,
+ "authenticated": false,
+ "backend": "sqlite",
+ "bucket_order": {
+  "P0": 0,
+  "P1": 2,
+  "P2": 3,
+  "P3": 4,
+  "P4": 5,
+  "P?": 1
+ },
+ "buckets": {
+  "P0": "지금 격리 또는 비상 검토",
+  "P1": "정기 창 밖 조치",
+  "P2": "다음 정비 창",
+  "P3": "확인 또는 모니터",
+  "P4": "비해당·수용·종결",
+  "P?": "확인 필요 — 막힌 강제규칙"
+ },
+ "kev": "2026.09.10",
+ "lens_presets": {
+  "default": {
+   "기술": 1.0,
+   "도달성": 1.0,
+   "수명": 1.0,
+   "악용": 1.0,
+   "안전": 1.0,
+   "정비": 1.0
+  },
+  "ops": {
+   "기술": 0.5,
+   "도달성": 1.0,
+   "수명": 1.0,
+   "악용": 1.0,
+   "안전": 2.0,
+   "정비": 2.0
+  },
+  "security": {
+   "기술": 1.5,
+   "도달성": 2.0,
+   "수명": 1.0,
+   "악용": 2.5,
+   "안전": 1.0,
+   "정비": 0.3
+  }
+ },
+ "phrases": {
+  "affected_confirmed": "적용 확인",
+  "affected_likely": "적용 가능성 높음",
+  "candidate": "후보",
+  "conflicting_evidence": "근거 충돌",
+  "fixed": "수정 확인",
+  "insufficient_information": "정보 부족",
+  "no_known_match": "현재 일치 항목 없음",
+  "not_affected_confirmed": "비영향 확인",
+  "stale": "정보 오래됨"
+ },
+ "policy": "policy/91b69293f2a4",
+ "topology": "purdue-62443-reference.json",
+ "topology_synthetic": true,
+ "topology_warning": "표준의 계층 구조를 따른 합성 토폴로지입니다. 공개 데이터셋이 아니며 실제 공장의 관측 결과가 아닙니다. 경로 탐지 정확도의 근거로 사용할 수 없습니다 (ADR-013)."
+}

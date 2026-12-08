@@ -1,0 +1,37 @@
+{
+ "advisory_id": "ICSA-26-071-04",
+ "products": 157,
+ "publisher": "CISA",
+ "publisher_category": "other",
+ "released_at": "2026-05-14T06:00:00.000000Z",
+ "sha256": "0c930a4df7d31d27a6c1a36fddba992e8643a08c5aefdc63bc56aa045e272766",
+ "title": "Siemens SIMATIC",
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2025-40943",
+   "cvss": 9.6,
+   "kev": false,
+   "remediations": [
+    {
+     "category": "mitigation",
+     "details": "Disable the webserver if not required on the affected systems. Restrict the access to Port 80/tcp and 443/tcp to trusted IP address only",
+     "url": null
+    },
+    {
+     "category": "mitigation",
+     "details": "Only upload trusted trace files",
+     "url": null
+    },
+    {
+     "category": "none_available",
+     "details": "Currently no fix is available",
+     "url": null
+    }
+   ],
+   "status": [
+    "known_affected"
+   ],
+   "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H"
+  }
+ ]
+}

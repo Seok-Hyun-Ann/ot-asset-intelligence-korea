@@ -1,0 +1,183 @@
+<!doctype html><html lang='ko'><head><meta charset='utf-8'>
+<title>공격 경로 — MELSEC iQ-R (fw48)</title><style>
+body{font-family:'Malgun Gothic','Segoe UI',sans-serif;margin:0;padding:24px;color:#1a1a1a;background:#fff}
+h1{font-size:19px;margin:0 0 4px}h2{font-size:15px;margin:26px 0 8px;border-bottom:1px solid #ddd;padding-bottom:4px}
+.meta{color:#666;font-size:12px;margin-bottom:16px}
+.warn{background:#fff8e1;border-left:4px solid #f0ad4e;padding:10px 14px;font-size:12.5px;margin:14px 0}
+svg{border:1px solid #e0e0e0;border-radius:6px;background:#fcfcfc;max-width:100%;height:auto}
+.level{font-size:10.5px;fill:#999}
+.nlabel{font-size:11.5px;font-weight:600;fill:#111}
+.nsub{font-size:9.5px;fill:#777}
+.elabel{font-size:9px;fill:#888}
+table{border-collapse:collapse;font-size:12.5px;margin-top:6px;width:100%}
+th,td{border:1px solid #e2e2e2;padding:5px 9px;text-align:left;vertical-align:top}
+th{background:#f6f6f6;font-weight:600}
+code{background:#f2f2f2;padding:1px 4px;border-radius:3px;font-size:11.5px}
+.legend span{display:inline-block;margin-right:18px;font-size:12px}
+ol.path{font-size:12.5px;line-height:1.6}
+</style></head><body>
+<h1>공격 경로 — MELSEC iQ-R (fw48)</h1>
+<div class='meta'>as_of=2026-09-11 · 토폴로지=purdue-62443-reference.json · 경로 6개</div>
+<div class='warn'><b>합성 토폴로지</b> — 표준의 계층 구조를 따른 합성 토폴로지입니다. 공개 데이터셋이 아니며 실제 공장의 관측 결과가 아닙니다. 경로 탐지 정확도의 근거로 사용할 수 없습니다 (ADR-013).<br>근거: Purdue Enterprise Reference Architecture Level 0~5 + ISA/IEC 62443-3-2 Zone/Conduit model</div>
+<div class='legend'><span>── 확인됨(observed)</span><span>─ ─ 규칙 추론(inferred)</span><span>· · 정보 부족(unknown)</span><span>▶ 진입점</span><span>⚠ 안전 중요</span></div>
+<svg viewBox="0 0 854 1032" width="854" height="1032" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="공격 경로 그래프">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#666"/></marker></defs>
+<text x="8" y="66" class="level">L5 인터넷 / 외부</text>
+<line x1="0" y1="70" x2="854" y2="70" stroke="#eeeeee"/>
+<text x="8" y="206" class="level">L4 전사 IT</text>
+<line x1="0" y1="210" x2="854" y2="210" stroke="#eeeeee"/>
+<text x="8" y="346" class="level">L3.5 IDMZ</text>
+<line x1="0" y1="350" x2="854" y2="350" stroke="#eeeeee"/>
+<text x="8" y="486" class="level">L3 사이트 운영</text>
+<line x1="0" y1="490" x2="854" y2="490" stroke="#eeeeee"/>
+<text x="8" y="626" class="level">L2 감시 제어</text>
+<line x1="0" y1="630" x2="854" y2="630" stroke="#eeeeee"/>
+<text x="8" y="766" class="level">L1 기본 제어</text>
+<line x1="0" y1="770" x2="854" y2="770" stroke="#eeeeee"/>
+<text x="8" y="906" class="level">L0 물리 공정</text>
+<line x1="0" y1="910" x2="854" y2="910" stroke="#eeeeee"/>
+<g class="edge"><title>ews-l3-002 → hmi-l2-003
+can_reach smb/445
+상태: 확인됨
+증거: pcap (2026-08-20T09:00:00Z)</title><path d="M 124 538 C 124 586, 124 586, 124 634" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="130" y="586" class="elabel">smb</text></g>
+<g class="edge"><title>ews-l3-002 → plc-eol
+administers modbus_tcp/502
+상태: 규칙 추론
+증거: interview (2026-05-10T00:00:00Z)</title><path d="M 124 538 C 124 656, 528 656, 528 774" fill="none" stroke="#a06a00" stroke-width="1.4" stroke-dasharray="7,4" marker-end="url(#arrow)"/><text x="332" y="656" class="elabel">modbus_tcp</text></g>
+<g class="edge"><title>ews-l3-002 → plc-fw48
+administers modbus_tcp/502
+상태: 확인됨
+증거: pcap (2026-08-20T09:00:00Z)</title><path d="M 124 538 C 124 656, 124 656, 124 774" fill="none" stroke="#c1121f" stroke-width="3.2" marker-end="url(#arrow)"/><text x="130" y="656" class="elabel">modbus_tcp</text></g>
+<g class="edge"><title>historian → hmi-l2-003
+depends_on opcua/4840
+상태: 확인됨
+증거: pcap (2026-08-20T09:00:00Z)</title><path d="M 326 538 C 326 586, 124 586, 124 634" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="231" y="586" class="elabel">opcua</text></g>
+<g class="edge"><title>hmi-l2-003 → plc-fw48
+can_reach modbus_tcp/502
+상태: 확인됨
+증거: pcap (2026-08-20T09:00:00Z)</title><path d="M 124 678 C 124 726, 124 726, 124 774" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="130" y="726" class="elabel">modbus_tcp</text></g>
+<g class="edge"><title>hmi-l2-003 → plc-r08pcpu
+can_reach modbus_tcp/502
+상태: 확인됨
+증거: pcap (2026-08-20T09:00:00Z)</title><path d="M 124 678 C 124 726, 326 726, 326 774" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="231" y="726" class="elabel">modbus_tcp</text></g>
+<g class="edge"><title>internet → vpn-gw
+can_reach ipsec/500
+상태: 확인됨
+증거: firewall_config (2026-08-18T00:00:00Z)</title><path d="M 124 118 C 124 166, 326 166, 326 214" fill="none" stroke="#c1121f" stroke-width="3.2" marker-end="url(#arrow)"/><text x="231" y="166" class="elabel">ipsec</text></g>
+<g class="edge"><title>it-workstation → jump-host
+can_reach rdp/3389
+상태: 규칙 추론
+증거: diagram (2026-06-01T00:00:00Z)</title><path d="M 124 258 C 124 306, 124 306, 124 354" fill="none" stroke="#a06a00" stroke-width="1.4" stroke-dasharray="7,4" marker-end="url(#arrow)"/><text x="130" y="306" class="elabel">rdp</text></g>
+<g class="edge"><title>jump-host → ews-l3-002
+can_reach rdp/3389
+상태: 확인됨
+증거: pcap (2026-08-20T09:00:00Z)</title><path d="M 124 398 C 124 446, 124 446, 124 494" fill="none" stroke="#c1121f" stroke-width="3.2" marker-end="url(#arrow)"/><text x="130" y="446" class="elabel">rdp</text></g>
+<g class="edge"><title>jump-host → historian
+can_reach https/443
+상태: 확인됨
+증거: pcap (2026-08-20T09:00:00Z)</title><path d="M 124 398 C 124 446, 326 446, 326 494" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="231" y="446" class="elabel">https</text></g>
+<g class="edge"><title>plc-eol → cell-conveyor
+controls
+상태: 확인됨
+증거: io_list (2026-07-01T00:00:00Z)</title><path d="M 528 818 C 528 866, 326 866, 326 914" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="433" y="866" class="elabel">controls</text></g>
+<g class="edge"><title>plc-fw48 → cell-press
+controls
+상태: 확인됨
+증거: io_list (2026-07-01T00:00:00Z)</title><path d="M 124 818 C 124 866, 124 866, 124 914" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="130" y="866" class="elabel">controls</text></g>
+<g class="edge"><title>plc-lowrisk → cell-testrig
+controls
+상태: 확인됨
+증거: io_list (2026-07-01T00:00:00Z)</title><path d="M 730 818 C 730 866, 528 866, 528 914" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="635" y="866" class="elabel">controls</text></g>
+<g class="edge"><title>plc-r08pcpu → cell-press
+controls
+상태: 확인됨
+증거: io_list (2026-07-01T00:00:00Z)</title><path d="M 326 818 C 326 866, 124 866, 124 914" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="231" y="866" class="elabel">controls</text></g>
+<g class="edge"><title>vendor-remote → vpn-gw
+can_reach ipsec/500
+상태: 확인됨
+증거: firewall_config (2026-08-18T00:00:00Z)</title><path d="M 326 118 C 326 166, 326 166, 326 214" fill="none" stroke="#1f4e79" stroke-width="1.4" marker-end="url(#arrow)"/><text x="332" y="166" class="elabel">ipsec</text></g>
+<g class="edge"><title>vpn-gw → jump-host
+can_reach rdp/3389
+상태: 확인됨
+증거: firewall_config (2026-08-18T00:00:00Z)</title><path d="M 326 258 C 326 306, 124 306, 124 354" fill="none" stroke="#c1121f" stroke-width="3.2" marker-end="url(#arrow)"/><text x="231" y="306" class="elabel">rdp</text></g>
+<g class="edge"><title>vpn-gw → plc-eol
+can_reach modbus_tcp/502
+상태: 정보 부족
+증거: none (시점 미상)</title><path d="M 326 258 C 326 516, 528 516, 528 774" fill="none" stroke="#8a8a8a" stroke-width="1.4" stroke-dasharray="2,5" marker-end="url(#arrow)"/><text x="433" y="516" class="elabel">modbus_tcp</text></g>
+<g class="node"><title>컨베이어 셀 (물리)
+zone=Cell-L5  level=L0.0
+자산=-
+안전중요도=high</title><rect x="242" y="914" width="168" height="44" rx="6" fill="#eeeeee" stroke="#444444" stroke-width="1.0"/><text x="250" y="933" class="nlabel">컨베이어 셀 (물리) ⚠</text><text x="250" y="949" class="nsub">Cell-L5</text></g>
+<g class="node"><title>프레스 셀 (물리)
+zone=Cell-L2  level=L0.0
+자산=-
+안전중요도=high</title><rect x="40" y="914" width="168" height="44" rx="6" fill="#eeeeee" stroke="#444444" stroke-width="1.0"/><text x="48" y="933" class="nlabel">프레스 셀 (물리) ⚠</text><text x="48" y="949" class="nsub">Cell-L2</text></g>
+<g class="node"><title>시험 지그 (물리)
+zone=Lab  level=L0.0
+자산=-
+안전중요도=low</title><rect x="444" y="914" width="168" height="44" rx="6" fill="#eeeeee" stroke="#444444" stroke-width="1.0"/><text x="452" y="933" class="nlabel">시험 지그 (물리)</text><text x="452" y="949" class="nsub">Lab</text></g>
+<g class="node"><title>엔지니어링 워크스테이션
+zone=Site-Ops  level=L3.0
+자산=-
+안전중요도=미상</title><rect x="40" y="494" width="168" height="44" rx="6" fill="#e6f0e2" stroke="#c1121f" stroke-width="2.4"/><text x="48" y="513" class="nlabel">엔지니어링 워크스테이션</text><text x="48" y="529" class="nsub">Site-Ops</text></g>
+<g class="node"><title>Historian
+zone=Site-Ops  level=L3.0
+자산=-
+안전중요도=미상</title><rect x="242" y="494" width="168" height="44" rx="6" fill="#e2eef6" stroke="#444444" stroke-width="1.0"/><text x="250" y="513" class="nlabel">Historian</text><text x="250" y="529" class="nsub">Site-Ops</text></g>
+<g class="node"><title>HMI
+zone=Cell-L2  level=L2.0
+자산=-
+안전중요도=미상</title><rect x="40" y="634" width="168" height="44" rx="6" fill="#e6f0e2" stroke="#444444" stroke-width="1.0"/><text x="48" y="653" class="nlabel">HMI</text><text x="48" y="669" class="nsub">Cell-L2</text></g>
+<g class="node"><title>인터넷
+zone=External  level=L5.0
+자산=-
+안전중요도=미상</title><rect x="40" y="74" width="168" height="44" rx="6" fill="#f4d7d7" stroke="#c1121f" stroke-width="2.4"/><text x="48" y="93" class="nlabel">▶ 인터넷</text><text x="48" y="109" class="nsub">External</text></g>
+<g class="node"><title>사무망 PC
+zone=Enterprise  level=L4.0
+자산=-
+안전중요도=미상</title><rect x="40" y="214" width="168" height="44" rx="6" fill="#e6f0e2" stroke="#444444" stroke-width="1.0"/><text x="48" y="233" class="nlabel">사무망 PC</text><text x="48" y="249" class="nsub">Enterprise</text></g>
+<g class="node"><title>점프 서버 (IDMZ)
+zone=IDMZ  level=L3.5
+자산=-
+안전중요도=미상</title><rect x="40" y="354" width="168" height="44" rx="6" fill="#e2eef6" stroke="#c1121f" stroke-width="2.4"/><text x="48" y="373" class="nlabel">점프 서버 (IDMZ)</text><text x="48" y="389" class="nsub">IDMZ</text></g>
+<g class="node"><title>MELSEC iQ-R (EOL)
+zone=Cell-L5  level=L1.0
+자산=melsec-iqr-eol-remote
+안전중요도=high</title><rect x="444" y="774" width="168" height="44" rx="6" fill="#fdf0d5" stroke="#444444" stroke-width="1.0"/><text x="452" y="793" class="nlabel">MELSEC iQ-R (EOL) ⚠</text><text x="452" y="809" class="nsub">Cell-L5</text></g>
+<g class="node"><title>MELSEC iQ-R (fw48)
+zone=Cell-L2  level=L1.0
+자산=melsec-iqr-fw48
+안전중요도=high</title><rect x="40" y="774" width="168" height="44" rx="6" fill="#fdf0d5" stroke="#c1121f" stroke-width="2.4"/><text x="48" y="793" class="nlabel">MELSEC iQ-R (fw48) ⚠</text><text x="48" y="809" class="nsub">Cell-L2</text></g>
+<g class="node"><title>MELSEC iQ-R (실험실)
+zone=Lab  level=L1.0
+자산=melsec-iqr-lowrisk
+안전중요도=low</title><rect x="646" y="774" width="168" height="44" rx="6" fill="#fdf0d5" stroke="#444444" stroke-width="1.0"/><text x="654" y="793" class="nlabel">MELSEC iQ-R (실험실)</text><text x="654" y="809" class="nsub">Lab</text></g>
+<g class="node"><title>MELSEC iQ-R R08PCPU
+zone=Cell-L2  level=L1.0
+자산=melsec-iqr-r08pcpu
+안전중요도=high</title><rect x="242" y="774" width="168" height="44" rx="6" fill="#fdf0d5" stroke="#444444" stroke-width="1.0"/><text x="250" y="793" class="nlabel">MELSEC iQ-R R08PCPU ⚠</text><text x="250" y="809" class="nsub">Cell-L2</text></g>
+<g class="node"><title>협력사 원격 유지보수
+zone=External  level=L5.0
+자산=-
+안전중요도=미상</title><rect x="242" y="74" width="168" height="44" rx="6" fill="#f4d7d7" stroke="#444444" stroke-width="1.0"/><text x="250" y="93" class="nlabel">▶ 협력사 원격 유지보수</text><text x="250" y="109" class="nsub">External</text></g>
+<g class="node"><title>VPN 집중장치
+zone=Enterprise  level=L4.0
+자산=-
+안전중요도=미상</title><rect x="242" y="214" width="168" height="44" rx="6" fill="#e8e8f0" stroke="#c1121f" stroke-width="2.4"/><text x="250" y="233" class="nlabel">VPN 집중장치</text><text x="250" y="249" class="nsub">Enterprise</text></g>
+</svg>
+<h2>최우선 경로 (confirmed, 확신도 0.90)</h2>
+<ol class='path'>
+<li><code>internet</code> → <code>vpn-gw</code> (can_reach ipsec/500, 확인됨) — 획득 능력: network</li>
+<li><code>vpn-gw</code> → <code>jump-host</code> (can_reach rdp/3389, 확인됨) — 획득 능력: network</li>
+<li><code>jump-host</code> → <code>ews-l3-002</code> (can_reach rdp/3389, 확인됨) — 획득 능력: credentials, network</li>
+<li><code>ews-l3-002</code> → <code>plc-fw48</code> (administers modbus_tcp/502, 확인됨) — 획득 능력: code_exec, control_write, credentials, network</li>
+</ol>
+<div class='meta'>가장 약한 엣지: <code>jump-host-&gt;ews-l3-002:can_reach</code> — 경로 확신도는 이 엣지가 결정합니다.</div>
+<h2>차단 후보</h2>
+<table><tr><th>엣지</th><th>끊기는 공격 경로</th><th>영향받는 정상 통신</th><th>남는 경로</th></tr>
+<tr><td><code>vpn-gw-&gt;jump-host:can_reach</code></td><td>6</td><td>1</td><td>0</td></tr>
+<tr><td><code>hmi-l2-003-&gt;plc-fw48:can_reach</code></td><td>4</td><td>1</td><td>2</td></tr>
+<tr><td><code>jump-host-&gt;ews-l3-002:can_reach</code></td><td>4</td><td>1</td><td>2</td></tr>
+</table>
+<div class='meta'>점수 대신 정수 두 개로 제시합니다 — "경로 N개를 끊고 정상 통신 M개를 끊습니다" (설계 원칙 P6).</div>
+</body></html>

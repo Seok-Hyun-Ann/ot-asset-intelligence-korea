@@ -22,3 +22,6 @@
 # 그 값이 모든 decision 의 input_hash 에 들어간다. 줄바꿈이 바뀌면 다른 기계에서
 # '판정 재현 100%' 가 깨진다. 지금은 CR 0 이지만, 규칙으로 못 박는다.
 data/** -text
+# 골든(기대 출력)은 바이트 그대로 비교한다. CSV 는 BOM·CRLF 를 쓰는데
+# `* text=auto eol=lf` 가 커밋 때 CRLF 를 LF 로 바꾸면 골든이 깨진다.
+tests/golden/** -text

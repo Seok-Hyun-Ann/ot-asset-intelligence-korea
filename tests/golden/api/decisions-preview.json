@@ -1,0 +1,168 @@
+{
+ "a": [
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-fw48",
+   "bucket": "P0",
+   "score": 3.94
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-partial",
+   "bucket": "P?",
+   "score": 3.04
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-eol-remote",
+   "bucket": "P1",
+   "score": 4.94
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-r08pcpu",
+   "bucket": "P1",
+   "score": 3.94
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-fwunknown",
+   "bucket": "P3",
+   "score": 3.44
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-family-only",
+   "bucket": "P3",
+   "score": 3.04
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-stale",
+   "bucket": "P3",
+   "score": 2.64
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-fw49",
+   "bucket": "P4",
+   "score": 3.94
+  },
+  {
+   "advisory": "ICSA-26-071-04",
+   "asset_id": "s7-1518-mfp-v316",
+   "bucket": "P4",
+   "score": 3.46
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-patched",
+   "bucket": "P4",
+   "score": 3.44
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-lowrisk",
+   "bucket": "P4",
+   "score": 2.14
+  }
+ ],
+ "b": [
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-fw48",
+   "bucket": "P0",
+   "score": 4.71
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-partial",
+   "bucket": "P?",
+   "score": 3.31
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-eol-remote",
+   "bucket": "P1",
+   "score": 5.71
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-r08pcpu",
+   "bucket": "P1",
+   "score": 4.71
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-fwunknown",
+   "bucket": "P3",
+   "score": 3.71
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-family-only",
+   "bucket": "P3",
+   "score": 3.31
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-stale",
+   "bucket": "P3",
+   "score": 2.91
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-fw49",
+   "bucket": "P4",
+   "score": 4.71
+  },
+  {
+   "advisory": "ICSA-26-071-04",
+   "asset_id": "s7-1518-mfp-v316",
+   "bucket": "P4",
+   "score": 3.74
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-patched",
+   "bucket": "P4",
+   "score": 3.71
+  },
+  {
+   "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-lowrisk",
+   "bucket": "P4",
+   "score": 1.91
+  }
+ ],
+ "bucket_changed": [],
+ "lens_a": "default",
+ "lens_b": "security",
+ "moved": [],
+ "presets": {
+  "default": {
+   "기술": 1.0,
+   "도달성": 1.0,
+   "수명": 1.0,
+   "악용": 1.0,
+   "안전": 1.0,
+   "정비": 1.0
+  },
+  "ops": {
+   "기술": 0.5,
+   "도달성": 1.0,
+   "수명": 1.0,
+   "악용": 1.0,
+   "안전": 2.0,
+   "정비": 2.0
+  },
+  "security": {
+   "기술": 1.5,
+   "도달성": 2.0,
+   "수명": 1.0,
+   "악용": 2.5,
+   "안전": 1.0,
+   "정비": 0.3
+  }
+ }
+}

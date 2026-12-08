@@ -1,0 +1,37 @@
+{
+ "advisory_id": "ICSA-26-036-02",
+ "products": 1,
+ "publisher": "CISA",
+ "publisher_category": "coordinator",
+ "released_at": "2026-02-05T07:00:00.000000Z",
+ "sha256": "a19eb4b23f27c0978782d132a92db59c8be1bdd8eff3a1dd178b91e9eda63d76",
+ "title": "Mitsubishi Electric MELSEC iQ-R Series",
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2025-15080",
+   "cvss": 9.4,
+   "kev": false,
+   "remediations": [
+    {
+     "category": "vendor_fix",
+     "details": "Mitsubishi Electric recommends users of the affected products follow the procedure below to update firmware version 49 or later. Download the update file for the fixed version, the engineering software for firmware upgrade, and the manual from the download website at https://www.mitsubishielectric.c",
+     "url": "https://www.mitsubishielectric.com/fa/download/index.html"
+    },
+    {
+     "category": "mitigation",
+     "details": "Mitsubishi Electric recommends the following mitigations to reduce the risk of exploiting this vulnerability: Use a firewall or virtual private network (VPN) block access from untrusted networks and hosts using a firewall. Use the product within a LAN and block access from untrusted networks and hos",
+     "url": null
+    },
+    {
+     "category": "mitigation",
+     "details": "For specific update instructions and additional details see the Mitsubishi Electric advisory at https://www.mitsubishielectric.com/psirt/vulnerability/pdf/2025-020_en.pdf .",
+     "url": "https://www.mitsubishielectric.com/psirt/vulnerability/pdf/2025-020_en.pdf"
+    }
+   ],
+   "status": [
+    "known_affected"
+   ],
+   "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:H"
+  }
+ ]
+}

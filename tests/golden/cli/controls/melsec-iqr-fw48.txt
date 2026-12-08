@@ -1,0 +1,147 @@
+==============================================================================
+점검 항목 근거   자산=melsec-iqr-fw48   as_of=2026-09-11
+==============================================================================
+**준수 여부 판정이 아닙니다.** 취약점 분석·평가는 정보통신기반 보호법에
+따라 자격을 갖춘 평가기관이 수행합니다. 이 화면은 그 평가에 **낼 수 있는
+근거**를 모아 보여줍니다.
+
+무엇을 보고 답했나: 권고문 1건 대조 · 토폴로지 있음 · 캡처 없음 · 노출 1건
+
+──────────────────────────────────────────────────────────────────────────────
+주요정보통신기반시설 기술적 취약점 분석·평가 방법 상세가이드
+  06. 제어시스템
+  항목 51개 중 — ● 근거 있음 8 · ◐ 근거 없음 1 · ○ 도구가 답할 수 없음 42
+
+  ● C-08    상  근거 있음          불필요·취약한 서비스 제거 또는 보완대책
+        · 암호 없이 제어 명령이 오가는 통신 1건을 찾았습니다.
+        → 할 일 → 장비가 놓인 방식
+
+  ● C-12    중  근거 있음          제어 명령 등 중요 정보의 위변조·replay 방지 대책
+        · 암호 없이 제어 명령이 오가는 통신 1건을 찾았습니다.
+        → 할 일 → 장비가 놓인 방식
+
+  ● C-18    상  근거 있음          알려진 취약점에 보안패치 또는 상응하는 대응책 적용
+        · 이 장비에 해당하는 권고문 1건의 판정과 근거가 있습니다.
+        · 패치로 없앨 수 없는 통신 방식 위험 1건과 보상 통제 제안이 있습니다.
+        · 경로를 끊는 차단 후보와, 그때 영향받는 정상 통신을 함께 셉니다.
+        → 자산 상세 → 이 자산에 대한 판정
+        → 할 일 → 장비가 놓인 방식
+        → 공격 경로 → 차단 후보
+
+  ● C-19    중  근거 있음          안정성 확인된 최신 버전 사용 · 기술지원 종료 제품 미사용
+        · 수명주기 상태가 'supported' 로 기록돼 있습니다.
+        · '최신 버전인가' 는 판단하지 않습니다 — 최신이 무엇인지 아는 출처가 없고, 추정하면 없는 사실을 만듭니다.
+        → 자산 상세 → 지금까지 아는 것
+
+  ● C-21    상  근거 있음          제어 네트워크를 외부망과 물리적으로 분리
+        · 바깥에서 이 장비까지 **모든 구간이 확인된 경로**가 있습니다 — 분리되어 있지 않다는 근거입니다.
+        → 공격 경로
+
+  ◐ C-24    상  근거 없음          비인가 시스템/기기의 연결·접속 차단
+        · 이 항목에 댈 근거를 아직 만들지 못했습니다. **미달이라는 뜻이 아닙니다** — 필요한 입력이 없을 수 있습니다.
+
+  ● C-26    하  근거 있음          제어 네트워크 세분화 및 필요한 통신만 허용
+        · 관측된 통신 상대 2개가 있습니다.
+        · 경로를 끊는 차단 후보와, 그때 영향받는 정상 통신을 함께 셉니다.
+        → 마인드맵 · 공격 경로
+        → 공격 경로 → 차단 후보
+
+  ● C-43    상  근거 있음          구성요소 자산정보(담당자·제조사·모델명·펌웨어·설치 SW) 최신 유지
+        · 식별 정보: 제조사, 모델명.
+        · 펌웨어/소프트웨어 버전 1건이 출처·시점과 함께 있습니다.
+        · 담당자와 설치 SW 목록은 아직 담지 못합니다.
+        → 자산 목록 → 식별 완성도 L0~L5
+
+  ● C-50    상  근거 있음          허가에 의한 로직 변경 정책 수립
+        · 무인증 원격 쓰기가 중요 자산에 도달해 H02 가 발화했습니다 — 로직 변경이 허가 없이 가능한 상태입니다.
+        · 패치로 없앨 수 없는 통신 방식 위험 1건과 보상 통제 제안이 있습니다.
+        · 제어 명령 통로가 열려 있는지는 통신 방식 위험에서 함께 봅니다.
+        → 할 일 → P0
+        → 할 일 → 장비가 놓인 방식
+
+  ○ 나머지 42개는 정책·절차·물리·교육 항목입니다 — 도구가 답할 수
+     없습니다. **통과도 미달도 아닙니다.** `--all` 로 전부 봅니다.
+
+
+──────────────────────────────────────────────────────────────────────────────
+NIST SP 800-82 Rev. 3 — Guide to Operational Technology (OT) Security
+  Appendix F. OT Overlay
+  항목 229개 중 — ● 근거 있음 11 · ◐ 근거 없음 0 · ○ 도구가 답할 수 없음 218
+
+  ● AC-4     근거 있음          Information Flow Enforcement
+        · 관측된 통신 상대 2개가 있습니다.
+        · 경로를 끊는 차단 후보와, 그때 영향받는 정상 통신을 함께 셉니다.
+        → 마인드맵 · 공격 경로
+        → 공격 경로 → 차단 후보
+        → 공격 경로
+        원문: "industrial OT protocols may be restricted using inbound and outbound traffic rules on a network control device between OT and IT networks"
+
+  ● CM-7     근거 있음          Least Functionality
+        · 패치로 없앨 수 없는 통신 방식 위험 1건과 보상 통제 제안이 있습니다.
+        · '운영에 필요한 통신인가' 는 판단하지 않습니다 — 공정 요구를 알아야 하고, 모르는 것을 불필요로 단정하면 가동을 멈추는 조치를 권하게 됩니다.
+        → 할 일 → 장비가 놓인 방식
+        원문: "The organization implements least functionality by allowing only the specified functions, protocols, and/or services required for OT operations … Ports are part of the address space"
+
+  ● CM-8     근거 있음          System Component Inventory
+        · 식별 정보: 제조사, 모델명.
+        · 펌웨어/소프트웨어 버전 1건이 출처·시점과 함께 있습니다.
+        · 설치 소프트웨어 목록은 아직 담지 못합니다 — SBOM 입력이 필요합니다.
+        → 자산 목록 → 식별 완성도 L0~L5
+
+  ● IA-3     근거 있음          Device Identification And Authentication
+        · 패치로 없앨 수 없는 통신 방식 위험 1건과 보상 통제 제안이 있습니다.
+        · MAC 은 랜카드 제조사까지만 말합니다 — 장비 인증의 대체물이 아닙니다.
+        → 할 일 → 장비가 놓인 방식
+        원문: "OT devices may not inherently support device authentication … physical security measures that prevent unauthorized communication between devices can be used as compensating controls"
+
+  ● RA-3     근거 있음          Risk Assessment
+        · 이 장비에 해당하는 권고문 1건의 판정과 근거가 있습니다.
+        · 관측된 통신 상대 2개가 있습니다.
+        · 등급의 정확도는 주장하지 않습니다 — 위험평가의 입력이지 위험평가 자체가 아닙니다.
+        → 자산 상세 → 이 자산에 대한 판정
+        → 마인드맵 · 공격 경로
+        → 공격 경로
+
+  ● RA-5     근거 있음          Vulnerability Monitoring And Scanning
+        · 이 장비에 해당하는 권고문 1건의 판정과 근거가 있습니다.
+        · **능동 스캔은 하지 않습니다** — 현장 안전 때문에 금지입니다. 이 통제의 스캐닝 요구는 다른 수단으로 채워야 합니다.
+        → 자산 상세 → 이 자산에 대한 판정
+
+  ● SA-22    근거 있음          Unsupported System Components
+        · 수명주기 상태가 'supported' 로 기록돼 있습니다.
+        · 무조건 패치를 권하지 않습니다 — 오버레이가 말하는 대체 수단과 보상 통제를 함께 냅니다.
+        → 자산 상세 → 지금까지 아는 것
+        원문: "OT systems may contain system components that are no longer supported by the developer, vendor, or manufacturer … Organizations identify alternative methods … and consider additional compensating controls"
+
+  ● SC-7     근거 있음          Boundary Protection
+        · 바깥에서 이 장비까지 **모든 구간이 확인된 경로**가 있습니다 — 경계가 서 있지 않다는 근거입니다.
+        · 관측된 통신 상대 2개가 있습니다.
+        → 공격 경로
+        → 마인드맵 · 공격 경로
+        원문: "The organization selects an appropriate failure mode (e.g., permit or block all communications)."
+
+  ● SC-8     근거 있음          Transmission Confidentiality And Integrity
+        · 암호 없이 제어 명령이 오가는 통신 1건을 찾았습니다.
+        → 할 일 → 장비가 놓인 방식
+        원문: "Example compensating controls include physical protections, such as a secure conduit"
+
+  ● SI-2     근거 있음          Flaw Remediation
+        · 이 장비에 해당하는 권고문 1건의 판정과 근거가 있습니다.
+        · 경로를 끊는 차단 후보와, 그때 영향받는 정상 통신을 함께 셉니다.
+        · 패치를 적용하지는 않습니다 — 조치 실행은 사람이 승인하고 수행합니다.
+        → 자산 상세 → 이 자산에 대한 판정
+        → 공격 경로 → 차단 후보
+        원문: "Flaw remediation, or patching, is complicated since many OT employ OSs and other software that are no longer maintained by the vendors … the organization has no choice but to accept additional risk if no vendor patch is available"
+
+  ● SI-4     근거 있음          System Monitoring
+        · 관측된 통신 상대 2개가 있습니다.
+        · 지속 탐지는 하지 않습니다. 사용자가 준 캡처의 시간 창만 읽고 망에 아무것도 보내지 않습니다 — 그래서 운영 성능에 영향이 없습니다.
+        → 마인드맵 · 공격 경로
+        원문: "The organization ensures that the use of monitoring tools and techniques does not adversely impact the operational performance of the OT."
+
+  ○ 나머지 218개는 정책·절차·물리·교육 항목입니다 — 도구가 답할 수
+     없습니다. **통과도 미달도 아닙니다.** `--all` 로 전부 봅니다.
+
+──────────────────────────────────────────────────────────────────────────────
+'근거 없음' 은 **미달이 아닙니다** — 필요한 입력이 없을 수 있습니다.
+표준 본문은 싣지 않습니다. 항목 요약은 우리가 쓴 것입니다 (ADR-043/044).

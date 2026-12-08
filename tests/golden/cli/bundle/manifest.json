@@ -1,0 +1,1 @@
+{"bundle_version":"1","created_as_of":"2026-09-11","files":[{"bytes":11223,"path":"csaf/icsa-26-036-02.json","sha256":"a19eb4b23f27c0978782d132a92db59c8be1bdd8eff3a1dd178b91e9eda63d76"},{"bytes":1714060,"path":"kev/kev.json","sha256":"30f1fbd6104b59507bbb6ad0ced75c39834fe7bb8962a8f2ef1027d81a996211"}],"sig_alg":"ed25519"}

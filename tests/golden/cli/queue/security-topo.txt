@@ -1,0 +1,32 @@
+==============================================================================
+행동 큐   렌즈=security   as_of=2026-09-11   KEV=2026.09.10
+==============================================================================
+
+── [!!!] P0 — 지금 격리 또는 비상 검토 ────────────────────
+  melsec-iqr-fw48            affected_confirmed      강제규칙 H02,H03
+
+── [ ? ] P? — 확인 필요 — 막힌 강제규칙 ────────────────────
+  melsec-iqr-partial         affected_likely         확정 시 최소 P0
+      보류 H02 → P0 : 무인증 원격 쓰기, 중요 자산 도달 미확인
+      보류 H03 → P1 : 공정 안전 영향, 외부 상위 Zone 도달 미확인
+
+── [!! ] P1 — 정기 창 밖 조치 ────────────────────
+  melsec-iqr-eol-remote      insufficient_information강제규칙 H04
+  melsec-iqr-r08pcpu         affected_confirmed      강제규칙 H03
+      보류 H02 → P0 : 무인증 원격 쓰기 미확인
+
+── [ ~ ] P3 — 확인 또는 모니터 ────────────────────
+  melsec-iqr-fwunknown       insufficient_information
+  melsec-iqr-family-only     candidate               
+  melsec-iqr-stale           stale                   
+
+── [ok ] P4 — 비해당·수용·종결 ────────────────────
+  melsec-iqr-fw49            not_affected_confirmed  
+  s7-1518-mfp-v316           not_affected_confirmed  
+  melsec-iqr-patched         fixed                   
+  melsec-iqr-lowrisk         not_affected_confirmed  
+
+──────────────────────────────────────────────────────────────────────────────
+확인 필요 1건 — 전제조건이 미상이라 강제규칙을 보류했습니다.
+경로 엔진(슬라이스 3)이 붙으면 이 항목들이 실제 등급으로 확정됩니다.
+정책=policy/91b69293f2a4  렌즈는 같은 버킷 안의 정렬만 바꿉니다 (SPEC 11.3).

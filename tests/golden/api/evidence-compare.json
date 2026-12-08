@@ -1,0 +1,13 @@
+{
+ "groups": [],
+ "totals": {
+  "advisories": 2,
+  "conflicts": 0,
+  "disjoint": 0,
+  "groups": 0,
+  "multivalued": 0,
+  "products": 0,
+  "undecidable": 0,
+  "with_conflict": 0
+ }
+}
