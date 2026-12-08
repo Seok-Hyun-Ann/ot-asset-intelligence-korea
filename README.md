@@ -150,6 +150,9 @@ python -m otai import --xlsx "자산대장.xlsx" --out out/assets --as-of 2026-0
 #   → 시트별 머리글 후보를 보여줍니다. 고른 뒤 --sheet 1공장:4 --save-profile 1공장
 #   → 다음 달에는 --profile 1공장 만 주면 끝입니다
 python -m otai import --csv fixtures/csv/assets-sample.csv --out out/assets --as-of 2026-09-11
+#   → 미리보기입니다 — 무엇이 들어갈지 보여 주고 아무것도 쓰지 않습니다
+python -m otai import --csv fixtures/csv/assets-sample.csv --out out/assets --as-of 2026-09-11 --apply
+#   → out/assets/ 에 자산 파일을 씁니다 (아래 topology 가 이 폴더를 읽습니다)
 ```
 
 ### 해석기를 쓰지 않고 프로토콜 15종 — CISA 가 공짜로 줍니다
@@ -176,7 +179,7 @@ Synchrophasor · Profinet IO CM** 을 해석하고 **Modbus·DNP3** 는 Zeek 코
 
 ```bash
 python -m otai topology --assets out/assets --site-template site.json --as-of 2026-09-11
-#   → 대장에 보이는 구역을 설비 수와 함께 나열합니다. Purdue 레벨은 **비워 둡니다**
+#   → 대장에 보이는 구역을 설비 수와 함께 site.json 에 적습니다. Purdue 레벨은 **비워 둡니다**
 python -m otai topology --assets out/assets --site site.json --out out/topology.json \
   --as-of 2026-09-11
 ```
@@ -189,7 +192,8 @@ python -m otai topology --assets out/assets --site site.json --out out/topology.
 실측(자산 12대): 골격만으로는 `P?` 가 **4 → 4** 로 그대로입니다. 줄어드는 것은
 *'왜 막혔는지 모른다'* 쪽입니다 — 이유가 "이 자산이 토폴로지에 없습니다" 에서
 **"이 구간이 미확인입니다" + 막는 엣지 이름**으로 바뀝니다. 사람이 둘 다 확인하면
-그때 `P?` 가 **4 → 2** 로 줄고 `P0` 가 뜹니다.
+그때 `P?` 가 **4 → 2** 로 줄고, 줄어든 것은 `P1` 로 확정됩니다(`P0` 까지 가려면 제어 쓰기
+능력의 근거도 있어야 합니다 — H02).
 
 연결을 적지 않은 것은 **'격리됐다' 가 아닙니다.** 사람이
 `site.conduits_complete: true` 로 *"연결을 전부 열거했다"* 를 책임질 때만 도달성이
@@ -344,7 +348,7 @@ python -m otai report --assets fixtures/assets --advisory data/csaf/cisa/2026 \
 
 | 형식 | 받는 사람 | 담는 것 |
 |---|---|---|
-| `.xlsx` | 실무·감사 제출 | 시트 7장 — 요약 · 할 일 · 자산 대장 · 통신 방식 위험 · **제조사 커버리지** · KISA 점검항목 · NIST OT Overlay |
+| `.xlsx` | 실무·감사 제출 | 시트 7장 — 요약 · 할 일 · 자산 대장 · 통신 방식 위험 · **제조사 커버리지** · NIST OT Overlay · KISA 점검항목 |
 | `.html` | 상사·보고 | 인쇄용. 브라우저 **'인쇄 → PDF 로 저장'** 으로 끝. 외부 자원 0개 |
 | `.csv` | Jira·Redmine | 할 일 평탄표. BOM 을 붙여 한국 Excel 이 바로 엽니다 |
 
