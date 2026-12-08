@@ -34,10 +34,12 @@ from otai.applicability import PHRASES, decide_applicability      # noqa: E402
 from otai.attack import find_bundle, load_attack                  # noqa: E402
 from otai.csaf import load_advisory                               # noqa: E402
 from otai.kev import find_snapshot, load_kev                      # noqa: E402
+from otai.timeline import kev_at, known_at                       # noqa: E402
 from otai.model import load_asset                                 # noqa: E402
 from otai.paths import blocking_candidates, find_paths            # noqa: E402
 from otai.priority import (BUCKET_ORDER, BUCKET_PHRASES,          # noqa: E402
-                           LENS_DIMENSIONS, LENS_PRESETS, evaluate_priority)
+                           LENS_DIMENSIONS, LENS_PRESETS, PRIORITY_ENGINE_VERSION,
+                           evaluate_priority)
 from otai.render import render_svg                                # noqa: E402
 from otai.sources import (compare_products, link_advisories,      # noqa: E402
                           provenance_table)
@@ -144,9 +146,12 @@ def build_records(assets, advisories, topo, kev):
     for a in assets:
         for adv in advisories:
             for as_of in AS_OF_CHOICES:
+                if not known_at(adv, as_of).usable:
+                    continue          # 그 시점에는 아직 나오지 않은 권고문 (ADR-037 · ADR-052 F49)
                 d = decide_applicability(a, adv, as_of=as_of)
                 for topo_on in (False, True):
-                    it = evaluate_priority(d, a, kev=kev,
+                    # 시점마다 그때까지 알려진 KEV 만 쓴다 (ADR-037 · ADR-052 F2)
+                    it = evaluate_priority(d, a, kev=kev_at(kev, as_of),
                                            topology=topo if topo_on else None)
                     records.append({
                         "asset": a.asset_id,
@@ -176,6 +181,7 @@ def build_records(assets, advisories, topo, kev):
                         "advisory_sha": str(d.evidence.get("advisory_sha256"))[:16],
                         "input_hash": d.input_hash[:16],
                         "policy": it.policy_version,
+                        "engine": it.priority_engine_version,
                         "rule_version": d.rule_version,
                     })
     return records
@@ -612,7 +618,7 @@ function render(){
     el.addEventListener('input',e=>{W[d]=+e.target.value;render();});
   });
   const c=ctl();
-  $('#stamp').innerHTML=`규칙 ${D.rule_version} · 정책 ${D.policy_version}<br>KEV ${D.kev||'미로드'} · 경로 ${c.topo?'반영':'미반영'}`;
+  $('#stamp').innerHTML=`규칙 ${D.rule_version} · 정책 ${D.policy_version} · 엔진 ${D.priority_engine_version}<br>KEV ${D.kev||'미로드'} · 경로 ${c.topo?'반영':'미반영'}`;
 }
 function preset(n){W=Object.assign({},D.lens_presets[n]);render();}
 window.addEventListener('DOMContentLoaded',()=>{
@@ -662,6 +668,8 @@ def main() -> int:
         "bucket_short": BUCKET_SHORT,
         "rule_version": records[0]["rule_version"] if records else "-",
         "policy_version": records[0]["policy"] if records else "-",
+        # 등급을 매긴 엔진의 판 — 정책의 판 옆에 싣는다 (ADR-052 F19 · F19b)
+        "priority_engine_version": PRIORITY_ENGINE_VERSION,
         "phrases": PHRASES,
     }
 

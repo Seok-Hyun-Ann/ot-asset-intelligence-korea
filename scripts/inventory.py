@@ -172,15 +172,19 @@ from otai.applicability import PHRASES, decide_applicability   # noqa: E402
 from otai.kev import find_snapshot as _fs, load_kev as _lk     # noqa: E402
 from otai.policy import active_policy                          # noqa: E402
 from otai.priority import evaluate_priority                    # noqa: E402
+from otai.timeline import advisories_at as _adv_at, kev_at as _kev_at   # noqa: E402
 
 AS_OF = "2026-09-11"
 _snap = _fs()
-_kev = _lk(_snap) if _snap else None
+# 판정에 쓰는 KEV 는 기준 시점까지 알려진 것만 (ADR-037 · ADR-052 F2). 위의 '보조 신호' 는
+# 카탈로그를 세어 보여 주는 목록이라 거르지 않는다.
+_kev = _kev_at(_lk(_snap), AS_OF) if _snap else None
 _topo = load_topology(topo_path) if topo_path.exists() else None
 _pol = active_policy(ROOT / "data")
 
 from otai.identity import could_match, index_advisory     # noqa: E402
-_ix = [(a, index_advisory(a)) for _, a in advs]
+# 판정에 쓰는 권고문도 기준 시점에 이미 나와 있던 것만 (ADR-037 · ADR-052 F49). 위의 세는 표들은 거르지 않는다.
+_ix = [(a, index_advisory(a)) for a in _adv_at([a for _, a in advs], AS_OF)[0]]
 
 by_status, by_bucket = Counter(), Counter()
 assets_hit, pairs, skipped = set(), 0, 0
@@ -196,7 +200,7 @@ for row in rows:
             by_status["no_known_match"] += 1
             by_bucket["P4"] += 1
             continue
-        d = decide_applicability(asset, a, as_of=AS_OF)
+        d = decide_applicability(asset, a, as_of=AS_OF, freshness_days=_pol.freshness_days)
         it = evaluate_priority(d, asset, kev=_kev, topology=_topo,
                                lens="default", policy=_pol)
         by_status[d.status] += 1

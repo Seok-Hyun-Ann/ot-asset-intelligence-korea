@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .safeio import (MAX_MEMBERS, UnsafeInput, inspect_zip, reject_dtd)
+from .safeio import (MAX_MEMBERS, UnsafeInput, inspect_zip, open_zip, reading_zip,
+                     reject_dtd)
 
 #: 시트 하나에서 머리글을 찾아볼 범위. 이보다 아래에서 시작하는 대장은 본 적이
 #: 없고, 전부 훑으면 데이터 행을 머리글로 고를 위험만 커진다.
@@ -73,19 +74,25 @@ def _guard(path: Path) -> None:
     xlsx 는 zip 안에 xml 이 들어 있다. `openpyxl` 이 그 xml 을 파싱하므로,
     압축폭탄과 DTD(내부 엔티티 폭탄)는 **우리가 먼저** 막아야 한다 (ADR-038).
     """
-    import zipfile
     infos = inspect_zip(path, max_members=MAX_MEMBERS)
     names = [i.filename for i in infos]
     if not any(n == "[Content_Types].xml" for n in names):
         raise UnsafeInput("xlsx 가 아닙니다 ([Content_Types].xml 이 없습니다)",
                           path.name)
-    with zipfile.ZipFile(path) as zf:
+    with open_zip(path) as zf:
         for info in infos:
-            if not info.filename.endswith(".xml"):
+            if info.filename.endswith("/"):
                 continue
-            with zf.open(info) as fh:
-                head = fh.read(1 << 16)      # 서두만 본다 — DTD 는 앞에 온다
-            reject_dtd(head, member=info.filename)
+            with reading_zip(path.name):         # 무엇을 던지든 '깨진 파일' 이다 (ADR-052 F51)
+                with zf.open(info) as fh:
+                    head = fh.read(1 << 16)      # DTD 는 서두만 본다 — 앞에 온다
+                    # **끝까지 읽는다.** zip 은 멤버를 끝까지 읽어야 CRC 를 맞춰 본다.
+                    # 서두만 읽고 넘기면 뒤쪽이 깨진 시트를 `openpyxl` 이 오류 없이
+                    # 읽어 버린다 — 깨진 자산대장이 조용히 들어온다 (ADR-052 F5).
+                    while fh.read(1 << 20):
+                        pass
+            if info.filename.endswith(".xml"):
+                reject_dtd(head, member=info.filename)
 
 
 def _norm(v) -> str:

@@ -133,10 +133,14 @@ def load_rows(csv_path):
 
 
 def build_report(csv_path, mapping_override: Optional[dict] = None,
-                 existing_ids=()) -> ImportReport:
-    """CSV 한 장을 읽어 dry-run 보고서를 만든다."""
+                 existing_ids=(), source_stem: Optional[str] = None) -> ImportReport:
+    """CSV 한 장을 읽어 dry-run 보고서를 만든다.
+
+    근거 id(`ev-<source_stem>-line<N>`)의 `source_stem` 은 안 주면 파일 이름이다. 파일 이름이
+    출처가 아닌 호출자(웹 — 올린 글자를 임시 파일에 쓴다)는 직접 준다 (ADR-052 F16).
+    """
     headers, rows, encoding = load_rows(csv_path)
-    return build_report_from_rows(headers, rows, Path(csv_path).stem,
+    return build_report_from_rows(headers, rows, source_stem or Path(csv_path).stem,
                                   mapping_override=mapping_override,
                                   existing_ids=existing_ids, encoding=encoding)
 
@@ -171,10 +175,15 @@ def build_report_from_rows(headers, rows, source_stem: str, *,
             field_name = mapping.get(header)
             if field_name is None:
                 continue
-            if is_formula(raw):
+            # **가져오기는 다듬은 글자로 판단한다** (ADR-052 F4). 내보내기는 원문 첫 글자를
+            # 보지만(탭·CR 로 시작하는 칸도 수식으로 읽힐 수 있다), 가져올 때는 어차피 앞뒤
+            # 공백을 다듬어 저장한다 — 다듬기 전의 탭을 보고 `'` 를 붙이면 `'<탭>R08PCPU`
+            # 같은 값이 모델·펌웨어로 들어가 판정이 '정보 부족' 으로 내려간다.
+            text = "" if raw is None else str(raw).strip()
+            if is_formula(text):
                 sanitized.append(header)
                 rep.sanitized_count += 1
-            value = sanitize_csv_cell(raw).strip()
+            value = sanitize_csv_cell(text)
 
             if field_name == "firmware":
                 # 빈 칸은 "" 가 아니라 미상이다
@@ -236,7 +245,7 @@ def apply_report(rep: ImportReport, out_dir) -> List[Path]:
             continue
         p = out_dir / ("%s.json" % r.asset_id)
         p.write_text(json.dumps(r.asset, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                     encoding="utf-8")
+                     encoding="utf-8", newline="\n")
         written.append(p)
     rep.applied = True
     return written
@@ -288,7 +297,7 @@ def save_profile(profile: ImportProfile, root=PROFILE_DIR) -> Path:
     p = profile_path(profile.name, root)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(profile.to_dict(), ensure_ascii=False,
-                            indent=1, sort_keys=True) + "\n", encoding="utf-8")
+                            indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     return p
 
 

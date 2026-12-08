@@ -110,6 +110,7 @@ def _summary(wb, rep: Report):
     row("", "이 보고서에는 '생성 시각' 이 없습니다. 기준 시점만 있고, 같은 입력이면 "
             "같은 파일이 나옵니다 — 해시를 맞춰 재현을 확인할 수 있습니다.")
     row("규칙 버전", rep.policy_version)
+    row("우선순위 엔진", rep.priority_engine_version)
     row("KEV 스냅샷", rep.kev_snapshot or "미로드")
     row("권고문", "%d건" % rep.advisories)
     row("토폴로지", "%s%s" % (rep.topology_source or "없음",
@@ -143,6 +144,25 @@ def _summary(wb, rep: Report):
     for d in rep.disclaimers:
         row("", _plain(d))
     return ws
+
+
+def _neutralize(wb) -> None:
+    """모든 시트의 모든 글자 칸을 무해화한다 — 수식 셀을 하나도 남기지 않는다 (ADR-052 F4).
+
+    `openpyxl` 은 `=` 로 시작하는 문자열을 **수식 셀**로 저장한다. 자산대장의 구역 이름이
+    `=HYPERLINK(...)` 면 보고서를 연 사람의 Excel 에서 그대로 실행된다. 칸을 쓰는 자리마다
+    막지 않고 **저장 직전에 한 번** 훑는다 — 시트를 더하는 사람이 빠뜨릴 수 없게.
+    숫자·빈 칸은 수식이 될 수 없으므로 그대로 둔다 (정렬·필터가 숫자로 동작해야 한다).
+    """
+    from .safeio import sanitize_csv_cell
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    safe = sanitize_csv_cell(cell.value)
+                    if safe != cell.value or cell.data_type != "s":
+                        cell.value = safe
+                        cell.data_type = "s"
 
 
 def build_workbook(rep: Report):
@@ -196,6 +216,7 @@ def build_workbook(rep: Report):
         ws.insert_rows(1)
         ws["A1"] = _plain("%s — 준수 여부 판정이 아닙니다. 근거를 댄 것이고, "
                           "평가는 자격을 갖춘 평가기관이 수행합니다." % std)
+    _neutralize(wb)
     return wb
 
 

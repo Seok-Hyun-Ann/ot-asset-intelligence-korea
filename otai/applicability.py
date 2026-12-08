@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -26,12 +27,24 @@ from typing import Dict, List, Optional, Tuple
 from .csaf import Advisory, ProductEntry
 from .identity import IdentityResult, resolve_product
 from .logic import Tri
-from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, parse_ts
+from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, CLAIMED_METHODS, OBSERVED_METHODS
 from .capability import grants_from_cvss, requires_from_cvss
-from .versions import in_range, parse_range
+from .timeline import as_of_date as read_as_of
+from .versions import above_upper_end, in_range, parse_range
 
 # 1.1.0: vers:all/* 를 와일드카드로 인식 (ADR-023). 판정이 바뀌므로 버전을 올린다.
-RULE_VERSION = "applicability/1.1.0"
+# 1.2.0 (ADR-052) — 같은 입력에 판정 카드가 바뀌는 수정 넷을 한 번에 담는다:
+#   · F7  method "project" 도 설정값이다 — 그 값만으로는 확정에 가지 않는다
+#         (범위 안 → '적용 가능성 높음', 밖 → '정보 부족')
+#   · F10 영향 범위 밖이지만 수정 버전보다 낮은 버전은 '비영향 확인'·'수정 확인' 이 아니라 '정보 부족'
+#   · F11 input_hash 에 부품의 method 를 넣는다 — 판정은 그대로이고 카드의 지문이 바뀐다
+#   · F12 모르는 method 는 관측값이 아니다 — 오타는 거부, 빈칸은 미확인(확정에 가지 않는다)
+# 1.2.0 은 이 가지 밖으로 나간 적이 없다(공개된 판은 1.1.0 이다). 그래서 같은 판에 담는다 (ADR-052 F43):
+#   · F43 기준 시점 뒤의 관측을 되돌릴 때 method 도 되돌린다 — 과거 시점 카드의 지문이 바뀐다. 버전이 없는
+#         카드는 확인 방법의 문장('설정된 값' · '확인 방법이 적혀 있지 않습니다')을 붙이지 않는다 — 판정은 그대로다
+#   · F49 명령줄 · ask · 스크립트도 기준 시점에 아직 나오지 않은 권고문을 판정에 넣지 않는다(웹은 원래 그랬다) —
+#         쌍마다의 판정 · 지문은 그대로이고, 과거 시점의 목록 · 보고서 · 근거에서 그 권고문의 줄이 빠진다
+RULE_VERSION = "applicability/1.2.0"
 
 # 부록 B 한국어 문구 — UI 문자열의 정본
 PHRASES = {
@@ -58,12 +71,15 @@ CONFIRMED_STATES = ("affected_confirmed", "not_affected_confirmed")
 #:
 #: 식별(주문번호)은 여기 해당하지 않는다 — 그건 문서화된 현장 기록이고,
 #: 오래되면 신선도 정책이 따로 잡는다.
-CLAIMED_METHODS = ("project_file",)
+#:
+#: 목록은 `model.py` 에 있다 — 자산을 읽는 쪽이 모르는 값을 거부할 때 같은 목록을 쓴다.
+#: **관측값이라고 아는 것만 관측값이다** (ADR-052 F12). 예전에는 거꾸로 '설정값이라고
+#: 아는 것만 설정값' 이어서, 오타·대문자·빈칸이 전부 관측값으로 통했다.
 
 
 def is_claimed(component) -> bool:
-    """이 부품의 버전이 관측값이 아니라 설정값인가."""
-    return bool(component is not None and component.method in CLAIMED_METHODS)
+    """이 부품의 버전을 확정 근거로 쓸 수 없는가 — 설정값이거나 확인 방법이 비어 있다."""
+    return bool(component is not None and component.method not in OBSERVED_METHODS)
 
 
 @dataclass
@@ -86,6 +102,11 @@ class Decision:
     cvss_vector: Optional[str] = None
     grants: Tuple[str, ...] = ()      # 이 취약점이 공격자에게 주는 능력
     requires: Tuple[str, ...] = ()    # 쓰려면 이미 있어야 하는 능력
+    # 상태가 stale 일 때만 채운다: 오래되기 직전의 확정 판정과 그 관측 시점 (ADR-052 F13).
+    # 우선순위 엔진이 '마지막 확인대로 유지' 에 쓴다. **카드(`to_card`)에는 넣지 않는다** —
+    # 카드의 상태는 stale 그대로이고, 무엇을 유지했는지는 행동 큐 항목의 근거 줄이 말한다.
+    last_confirmed_status: Optional[str] = None
+    last_confirmed_observed_at: Optional[str] = None
 
     def to_card(self) -> dict:
         return {
@@ -170,6 +191,8 @@ def _compute_input_hash(asset: Asset, advisory: Advisory, as_of: str,
                 "version_raw": c.version_raw,
                 "version_state": c.version_state,
                 "observed_at": c.observed_at,
+                # 확인 방법도 입력이다 — 관측값이냐 설정값이냐가 판정을 가른다 (ADR-038 · ADR-052 F11).
+                "method": c.method,
             }
             for c in asset.components
         ],
@@ -180,6 +203,37 @@ def _compute_input_hash(asset: Asset, advisory: Advisory, as_of: str,
     }
     blob = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+#: 조치 문장에서 수정 버전을 읽는 **유일한** 모양: "<버전> or later".
+#: 실제 문장 — "update firmware version 49 or later" (ICSA-26-036-02),
+#: "Update to V3.1.6 or later version" (ICSA-26-071-04).
+_FIX_VERSION_RE = re.compile(
+    r"(?<![A-Za-z0-9.])[vV]?([0-9]+(?:\.[0-9]+)*)\s+or\s+later\b", re.IGNORECASE)
+
+
+def fixed_versions(advisory: Advisory, product_id: str) -> Tuple[str, ...]:
+    """권고문이 이 product 에 대해 말한 **수정 버전** (ADR-052 F10). 모르면 빈 튜플.
+
+    출처는 하나다: 그 product 에 걸린 `remediations[]` 중 `category == "vendor_fix"`
+    인 조치의 `details` 문장에 있는 "<버전> or later". CSAF 에는 수정 버전을 담는
+    전용 칸이 없고(`product_status.fixed` 는 product id 목록이다), 우리가 가진 두
+    권고문은 둘 다 이 문장으로만 말한다.
+
+    **읽지 못하면 지어내지 않는다.** 문장 모양이 다르거나 조치가 없으면 빈 튜플이고,
+    그때는 '범위 끝과 수정 버전 사이' 를 알 수 없어 예전 판정이 그대로 나온다.
+    """
+    found = []
+    for v in advisory.vulnerabilities:
+        for r in v.remediations:
+            if r.get("category") != "vendor_fix":
+                continue
+            if product_id not in (r.get("product_ids") or ()):
+                continue
+            for m in _FIX_VERSION_RE.finditer(str(r.get("details") or "")):
+                if m.group(1) not in found:
+                    found.append(m.group(1))
+    return tuple(found)
 
 
 def _vex_status(advisory: Advisory, product_ids) -> Dict[str, bool]:
@@ -232,9 +286,9 @@ def decide_applicability(
     as_of: str,
     freshness_days: int = DEFAULT_FRESHNESS_DAYS,
 ) -> Decision:
-    as_of_date = parse_ts(as_of)
-    if as_of_date is None:
-        raise ValueError("as_of 를 날짜로 읽을 수 없습니다: %r" % as_of)
+    # 기준 시점은 사람이 준 값이다 — 읽을 수 없으면 입력 오류다 (ADR-052 O9b). 받는 표기는 하나다 (F42):
+    # 이 글자가 그대로 지문에 들어가므로, 같은 날을 두 가지로 적을 수 있으면 같은 판정에 지문이 둘 생긴다.
+    as_of_date = read_as_of(as_of)
 
     projected = asset.as_of(as_of_date)
     input_hash = _compute_input_hash(projected, advisory, as_of, freshness_days)
@@ -246,7 +300,8 @@ def decide_applicability(
     question: Optional[str] = None
     raw_expression: Optional[str] = None
 
-    def build(status: str, level=None, conf=0.0, cves=(), cvss=(None, None)) -> Decision:
+    def build(status: str, level=None, conf=0.0, cves=(), cvss=(None, None),
+              last_confirmed=(None, None)) -> Decision:
         score, vector = cvss
         return Decision(
             status=status,
@@ -276,6 +331,8 @@ def decide_applicability(
             cvss_vector=vector,
             grants=tuple(sorted(grants_from_cvss(vector))),
             requires=tuple(sorted(requires_from_cvss(vector))),
+            last_confirmed_status=last_confirmed[0],
+            last_confirmed_observed_at=last_confirmed[1],
         )
 
     # --- 1. 자산에 식별 재료가 있는가 ---
@@ -321,6 +378,7 @@ def decide_applicability(
     deciding: Optional[Component] = None
     ranges_seen: List[str] = []
     ambiguous_component = False
+    below_fix: List[str] = []      # 범위의 위쪽 끝을 넘었는데 이 수정 버전들보다 낮다 (F10)
     for m in ident.matches:
         comp = select_component(projected, m.product)
         if comp is None and len(projected.components) > 1:
@@ -333,19 +391,45 @@ def decide_applicability(
         results.append(r)
         if deciding is None or r is Tri.TRUE:
             deciding = comp
+        if r is Tri.FALSE and above_upper_end(version_raw, rng):
+            # 범위의 **위쪽 끝을 넘었다**고 끝이 아니다. 권고문이 "N 이상으로 올려라" 고
+            # 했는데 이 버전이 N 보다 낮으면, 범위 끝과 N 사이에 있다 — 권고문이 말하지
+            # 않은 자리다. 범위의 아래쪽 밖(시작보다 낮은 버전)은 해당하지 않는다.
+            # 일치한 product 마다(= 구간마다) 그 product 의 수정 버전으로 따로 본다.
+            # 비교는 범위 평가와 같은 관례(0 채움 · V 접두)를 쓴다.
+            for fix in fixed_versions(advisory, m.product.product_id):
+                if in_range(version_raw, parse_range("<" + fix)) is Tri.TRUE \
+                        and fix not in below_fix:
+                    below_fix.append(fix)
 
     # 여러 product 가 일치하면(Siemens 의 겹치는 범위) 원문을 전부 보존한다
     raw_expression = " | ".join(ranges_seen) if ranges_seen else None
     version_verdict = Tri.or_(*results) if results else Tri.UNKNOWN
 
     comp_desc = deciding.type if deciding else "component"
+    # 영향 범위의 끝과 수정 버전 **사이**에 있는가 (ADR-052 F10): 어느 구간에도 들지
+    # 않고(전체 판정 FALSE), 일치한 product 가운데 하나라도 '그 구간의 위쪽 끝을 넘었고
+    # 그 product 의 수정 버전보다 낮다'. '안전' 쪽 결론(비영향 확인·수정 확인)을 막는다.
+    in_gap = version_verdict is Tri.FALSE and bool(below_fix)
     # 이 버전이 관측값인가 설정값인가. 아래 결론 단계가 이걸 본다 (ADR-038).
     claimed = is_claimed(deciding)
-    if claimed:
+    # 확인 방법이 비어 있는 것은 '프로젝트 파일' 이 아니라 '모른다' 다 — 없는 출처를 지어내지 않는다 (F12).
+    from_project = claimed and deciding.method in CLAIMED_METHODS
+    # 확인 방법의 문장은 **적힌 버전**에 대한 말이다('이 버전은 …'). 버전이 없으면 — 미상이거나, 기준 시점 뒤의 관측이라
+    # 되돌려졌으면(`Asset.as_of`) — 가리킬 버전이 없으므로 말하지 않는다 (ADR-052 F43). 판정은 그대로다:
+    # 버전이 없으면 확인 방법이 무엇이든 '정보 부족' 이고, 아래의 '대조하지 못했습니다' 가 그 이유다.
+    has_version = deciding is not None and deciding.version_raw not in (None, "")
+    if from_project and has_version:
         conditions.append(
             "이 버전은 엔지니어링 프로젝트 파일에 **설정된** 값입니다. 장비에서 읽은 "
             "값이 아니므로 확정 근거로 쓰지 않습니다."
         )
+    elif claimed and has_version:
+        conditions.append(
+            "이 버전을 **어떻게 확인했는지(확인 방법)가 적혀 있지 않습니다.** 장비에서 "
+            "읽은 값인지 알 수 없으므로 확정 근거로 쓰지 않습니다."
+        )
+    stated = "설정된" if from_project else "적힌"
     if version_verdict is Tri.TRUE:
         matched.append("%s=%s ∈ %s" % (comp_desc, deciding.version_raw, raw_expression))
         conditions.append(
@@ -356,6 +440,21 @@ def decide_applicability(
         conditions.append(
             "버전 %s 가 영향 범위 %s 밖입니다." % (deciding.version_raw, raw_expression)
         )
+        if in_gap:
+            fixes = ", ".join(below_fix)
+            missing.append("%s.version — %s 는 영향 범위 %s 와 수정 버전 %s 사이"
+                           % (comp_desc, deciding.version_raw, raw_expression, fixes))
+            conditions.append(
+                "그러나 권고문이 말한 수정 버전 %s 보다 낮습니다. 영향 범위의 끝과 수정 "
+                "버전 사이의 버전에 대해 권고문은 아무 말도 하지 않습니다 — 말하지 않은 "
+                "것을 '비영향 확인' 으로 쓰지 않습니다." % fixes
+            )
+            question = (
+                "%s 의 정확한 버전을 확인해 주세요. 지금 적힌 %s 는 영향 범위 %s 와 수정 "
+                "버전 %s 사이에 있습니다 — 표기가 정확한지, 정확하다면 제조사가 이 버전을 "
+                "어떻게 분류하는지 확인이 필요합니다."
+                % (comp_desc, deciding.version_raw, raw_expression, fixes)
+            )
     else:
         missing.append("%s.version" % comp_desc)
         conditions.append(
@@ -393,7 +492,8 @@ def decide_applicability(
 
     # --- 6. 패치 증거 → fixed (표 10: 설치 증거가 있어야 한다) ---
     remediation = projected.remediation_for(advisory.advisory_id)
-    if remediation and version_verdict is Tri.FALSE and ident.is_matched and not claimed:
+    if remediation and version_verdict is Tri.FALSE and ident.is_matched and not claimed \
+            and not in_gap:      # 수정 버전보다 낮은데 '수정 확인' 일 수는 없다 (F10)
         matched.append("remediation_evidence=%s" % remediation.get("evidence_id"))
         conditions.append(
             "수정 버전 설치 증거(%s)가 확인되었습니다." % remediation.get("evidence_id")
@@ -408,29 +508,34 @@ def decide_applicability(
         if version_verdict is Tri.TRUE:
             status = "affected_likely"
             conditions.append(
-                "설정된 버전이 영향 범위 안이지만, 실제 장비의 버전을 확인하기 "
-                "전에는 '확인'이 아닌 '가능성 높음'으로 유지합니다."
+                "%s 버전이 영향 범위 안이지만, 실제 장비의 버전을 확인하기 "
+                "전에는 '확인'이 아닌 '가능성 높음'으로 유지합니다." % stated
             )
         elif version_verdict is Tri.FALSE:
             # 범위 밖이어도 **비영향으로 확정하지 않는다.** 프로젝트가 최신이
             # 아닐 수 있고, 그 경우 실제 장비는 영향 범위 안에 있다.
             status = "insufficient_information"
             conditions.append(
-                "설정된 버전은 영향 범위 밖이지만, 그것이 실제 장비의 버전이라는 "
-                "증거가 없습니다. 미상을 '해당 없음'으로 처리하지 않습니다."
+                "%s 버전은 영향 범위 밖이지만, 그것이 실제 장비의 버전이라는 "
+                "증거가 없습니다. 미상을 '해당 없음'으로 처리하지 않습니다." % stated
             )
         else:
             # 비교 자체를 못 했다. '범위 밖' 이라고 말하면 거짓이다 — 위쪽 4단계가
             # 이미 "대조하지 못했습니다" 를 달아 뒀으므로 덧붙이지 않는다.
             status = "insufficient_information"
-        question = question or (
+        question = question or ((
             "%s 의 **실제** 펌웨어 버전을 장비에서 확인해 주세요. 프로젝트 파일의 "
-            "설정값(%s)과 다를 수 있습니다." % (comp_desc, deciding.version_raw
-                                        if deciding else "미상")
+            "설정값(%s)과 다를 수 있습니다." if from_project else
+            "%s 의 **실제** 펌웨어 버전을 장비에서 확인해 주세요. 적혀 있는 값(%s)은 "
+            "확인 방법이 비어 있어 근거로 쓰지 못합니다.")
+            % (comp_desc, deciding.version_raw if deciding else "미상")
         )
     elif ident.is_matched:
         if version_verdict is Tri.TRUE:
             status = "affected_confirmed"
+        elif in_gap:
+            # 범위 밖이지만 수정 버전보다 낮다 — 모르는 것은 모른다고 한다 (F10)
+            status = "insufficient_information"
         elif version_verdict is Tri.FALSE:
             status = "not_affected_confirmed"
         else:
@@ -463,6 +568,8 @@ def decide_applicability(
                 % (deciding.observed_at, freshness_days),
             )
             question = "%s 의 버전을 다시 관측해 주세요." % comp_desc
-            return build("stale", level, conf, cves, cvss)
+            # 오래되기 직전의 판정을 버리지 않고 함께 넘긴다 (ADR-052 F13).
+            return build("stale", level, conf, cves, cvss,
+                         last_confirmed=(status, deciding.observed_at))
 
     return build(status, level, conf, cves, cvss)

@@ -102,6 +102,7 @@ def render(rep: Report, *, limit: int = 400) -> str:
     L.append(_table(["", ""], [
         ("기준 시점", rep.as_of),
         ("규칙 버전", rep.policy_version),
+        ("우선순위 엔진", rep.priority_engine_version),
         ("KEV 스냅샷", rep.kev_snapshot or "미로드"),
         ("권고문", "%d건" % rep.advisories),
         ("토폴로지", "%s%s" % (rep.topology_source or "없음",
@@ -200,6 +201,7 @@ def write_csv(rep: Report, path) -> Path:
     임포트로 버티고, 쓸모가 증명된 뒤에 붙이면 된다.
     """
     import csv as _csv
+    from .safeio import sanitize_csv_row
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # BOM 을 붙인다 — 한국 Excel 이 UTF-8 CSV 를 그래야 제대로 연다
@@ -207,10 +209,14 @@ def write_csv(rep: Report, path) -> Path:
         w = _csv.writer(fh)
         w.writerow(["등급", "뜻", "자산", "설비명", "담당자", "구역", "제조사",
                     "모델", "권고문", "판정", "강제규칙", "KEV", "확정 시 최소",
-                    "막고 있는 것", "근거", "기준 시점", "규칙 버전"])
+                    "막고 있는 것", "근거", "기준 시점", "규칙 버전", "우선순위 엔진"])
         for a in rep.actions:
-            w.writerow([a.bucket, a.bucket_phrase, a.asset_id, a.label, a.owner,
-                        a.zone, a.vendor, a.model, a.advisory_id, a.status_ko,
-                        a.fired_rules, a.kev, a.floor_if_confirmed, a.blocked_by,
-                        a.rationale, rep.as_of, rep.policy_version])
+            # 자산대장·프로젝트 파일에서 온 글자가 그대로 칸에 들어간다. `=`·`+`·`-`·`@`
+            # 로 시작하면 Excel 이 수식으로 읽으므로 칸마다 무해화한다 (ADR-052 F4).
+            w.writerow(sanitize_csv_row(
+                [a.bucket, a.bucket_phrase, a.asset_id, a.label, a.owner,
+                 a.zone, a.vendor, a.model, a.advisory_id, a.status_ko,
+                 a.fired_rules, a.kev, a.floor_if_confirmed, a.blocked_by,
+                 a.rationale, rep.as_of, rep.policy_version,
+                 rep.priority_engine_version]))
     return path

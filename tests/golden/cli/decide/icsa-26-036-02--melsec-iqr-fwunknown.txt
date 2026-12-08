@@ -24,5 +24,5 @@
   권고 개정일    : 2026-02-05T07:00:00.000000Z
 
 [재현 정보]
-  as_of=2026-09-11  rule=applicability/1.1.0  parser=csaf-2.0/2
-  input_hash=fb34ec032928779615c88d285531e383a98e3856b65368744abe08394fffad64
+  as_of=2026-09-11  rule=applicability/1.2.0  parser=csaf-2.0/2
+  input_hash=d202dcdb7e598c1e09b9ba6ac0e578319969f6beaf88fd2051c2abfa373f7574

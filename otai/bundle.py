@@ -26,8 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .safeio import (UnsafeInput, bounded_json_load, bounded_json_loads,
-                     inspect_zip, safe_extract)
+from .safeio import (UnsafeInput, bounded_json_load, bounded_json_loads, inspect_zip,
+                     open_zip, reading_zip, safe_extract)
 
 BUNDLE_VERSION = "1"
 SIG_ALG = "ed25519"
@@ -161,20 +161,46 @@ class VerifyResult:
 
 
 def verify_bundle(zip_path, pub_path) -> VerifyResult:
-    """서명 → 파일 해시 → 미신고 멤버 순으로 검증한다."""
-    zip_path = Path(zip_path)
+    """서명 → 파일 해시 → 미신고 멤버 순으로 검증한다.
+
+    **zip 이 깨졌다고 예외를 던지지 않는다** — zip 이 아니거나 멤버가 깨진 번들도
+    `VerifyResult(ok=False)` 로 말한다 (ADR-052 F5). 사전 검사는 중앙 디렉터리만
+    보므로, 내용이 깨진 멤버는 아래에서 읽을 때 드러난다. 받는 것은 zip 을 읽는 줄이 내는
+    `UnsafeInput` 뿐이다 (F51) — 서명 · 매니페스트를 다루는 코드의 오류까지 '깨진 압축 파일' 로
+    바꾸지 않는다.
+    """
     try:
-        infos = inspect_zip(zip_path)
+        return _verify_bundle(zip_path, pub_path)
     except UnsafeInput as exc:
         return VerifyResult(False, None, None, "안전하지 않은 아카이브: %s" % exc)
+
+
+def _manifest_shape(manifest) -> Optional[str]:
+    """매니페스트의 모양이 검증 코드가 읽을 수 있는 것인가 — 아니면 그 까닭. (`files` 가 없는 것은 빈 목록으로 친다 — 전과 같다.)"""
+    if not isinstance(manifest, dict):
+        return "최상위가 객체가 아닙니다"
+    files = manifest.get("files", [])
+    if not isinstance(files, list):
+        return "files 가 목록이 아닙니다"
+    for i, f in enumerate(files):
+        if not isinstance(f, dict) or not isinstance(f.get("path"), str) or not isinstance(f.get("sha256"), str):
+            return "files[%d] 에 글자인 path · sha256 이 없습니다" % i
+    return None
+
+
+def _verify_bundle(zip_path, pub_path) -> VerifyResult:
+    zip_path = Path(zip_path)
+    infos = inspect_zip(zip_path)          # 거부(UnsafeInput)는 verify_bundle 이 결과로 바꾼다
 
     names = {i.filename for i in infos if not i.filename.endswith("/")}
     if MANIFEST_NAME not in names or SIG_NAME not in names:
         return VerifyResult(False, None, None, "매니페스트 또는 서명이 없습니다")
 
-    with zipfile.ZipFile(zip_path) as zf:
-        canonical = zf.read(MANIFEST_NAME)
-        signature = zf.read(SIG_NAME)
+    with open_zip(zip_path) as zf:
+        with reading_zip(MANIFEST_NAME):
+            canonical = zf.read(MANIFEST_NAME)
+        with reading_zip(SIG_NAME):
+            signature = zf.read(SIG_NAME)
 
         # 1) 서명
         if not _verify_sig(canonical, signature, pub_path):
@@ -188,6 +214,12 @@ def verify_bundle(zip_path, pub_path) -> VerifyResult:
         except Exception as exc:
             return VerifyResult(False, None, None, "매니페스트 파싱 실패: %s" % exc)
 
+        # 서명이 맞아도 모양은 본다 — 아래의 코드가 `manifest.get` · `f["path"]` · `f["sha256"]` 을 읽는다.
+        # 틀린 모양에서 파이썬 예외가 새면 "번들 때문에 예외를 던지지 않는다" 가 깨진다 (ADR-052 F51).
+        wrong = _manifest_shape(manifest)
+        if wrong:
+            return VerifyResult(False, None, None, "매니페스트의 모양이 틀렸습니다: %s" % wrong)
+
         if manifest.get("sig_alg") != SIG_ALG:
             return VerifyResult(False, manifest, None,
                                 "지원하지 않는 서명 방식: %r" % manifest.get("sig_alg"))
@@ -200,7 +232,9 @@ def verify_bundle(zip_path, pub_path) -> VerifyResult:
             if f["path"] not in names:
                 return VerifyResult(False, manifest, msha,
                                     "매니페스트가 선언한 파일이 없습니다: %s" % f["path"])
-            digest = hashlib.sha256(zf.read(f["path"])).hexdigest()
+            with reading_zip(f["path"]):
+                data = zf.read(f["path"])
+            digest = hashlib.sha256(data).hexdigest()
             if digest != f["sha256"]:
                 return VerifyResult(False, manifest, msha,
                                     "해시 불일치: %s" % f["path"])
@@ -238,7 +272,7 @@ def _write_current(data_dir, value: str) -> None:
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     tmp = data_dir / (CURRENT_FILE + ".tmp")
-    tmp.write_text(value + "\n", encoding="utf-8")
+    tmp.write_text(value + "\n", encoding="utf-8", newline="\n")
     os.replace(tmp, data_dir / CURRENT_FILE)
 
 

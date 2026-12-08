@@ -36,7 +36,7 @@
   ],
   "identity_confidence": 0.7,
   "identity_level": "Composite",
-  "input_hash": "77ac743e2ee6ca17d4dd13d66d361859f758fa0d71f0b5f44f29b4fbe3c0f50a",
+  "input_hash": "fcd096c7fc6a2b526cf60cc6d88b6ba9cbda6a8a0218f87bc8e2fe11f8cbe162",
   "max_cvss": 9.4,
   "next_best_question": "controller_firmware 의 정확한 버전을 확인해 주세요. 현재 영향 범위는 <=48 이며, 이 값 하나로 적용 확인과 비영향 확인이 갈립니다.",
   "parser_version": "csaf-2.0/2",
@@ -44,6 +44,6 @@
   "requires": [
     "network"
   ],
-  "rule_version": "applicability/1.1.0",
+  "rule_version": "applicability/1.2.0",
   "status": "candidate"
 }

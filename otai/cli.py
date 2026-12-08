@@ -21,31 +21,78 @@ from .attack import find_bundle, load_attack
 from .bundle import (apply_bundle, export_bundle, generate_keypair,
                      read_current, rollback, verify_bundle)
 from .csvimport import apply_report, build_report
-from .safeio import UnsafeInput, bounded_json_load
-from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve,
+from .safeio import InputError, UnsafeInput, bounded_json_load
+from .policy import (DEFAULT_POLICY, active_policy, approve as policy_approve, effective_freshness,
                      load_policy, preview as policy_preview,
                      rollback as policy_rollback, save_policy)
 from .sources import compare_cvss, compare_products, link_advisories, provenance_table
-from .paths import blocking_candidates, evaluate_reachability, find_paths
+from .paths import (ENTRY_BLOCK_PHRASE, LOOP_PHRASE, ZERO_HOP_PHRASE, blocking_candidates, evaluate_reachability,
+                    find_paths, hop_limit_note, search_note)
 from .priority import LENS_PRESETS, evaluate_priority, sort_queue
 from .queue_view import render_queue
 from .render import render_html
+from .timeline import advisories_at, check_as_of, kev_at, known_at
 from .topology import load_topology
 
 
-# 기준 시점 기본값. **시계를 읽지 않는다** — `otai/` 안에서 wall-clock 을 읽는 순간
-# 재현성 게이트가 깨진다 (전용 테스트가 소스를 스캔한다). 데이터를 갱신할 때
-# 사람이 의도적으로 올리는 값이다. KEV 스냅샷을 버전으로 고정하는 것과 같다.
-#
-# 2026-09-11: 권고문 1,304건 · KEV 2026.09.10 기준으로 갱신.
-DEFAULT_AS_OF = "2026-09-11"
+# **기준 시점에는 기본값이 없다** (ADR-052 F2). 예전에는 `ask`·`web`·`policy` 가
+# `--as-of` 를 안 주면 코드에 적힌 날짜(2026-09-11)로 판정했다. KEV 를 기준 시점으로
+# 거르기 시작하면 그 기본값은 "새로 받은 KEV 를 말없이 뺀다" 는 뜻이 된다 —
+# 실제 악용 중인 취약점인데 H01 이 서지 않는다. 날짜를 쓰는 명령은 전부 받는다.
+# 시계는 읽지 않는다 (`otai/` 안에서 wall-clock 을 읽으면 재현성 게이트가 깨진다).
+
+
+def _kev(path, as_of):
+    """KEV 스냅샷을 읽고 **기준 시점까지 알려져 있던 항목만** 남긴다 (ADR-037).
+
+    웹 API 는 처음부터 `kev_at` 을 거쳤고 CLI 만 `load_kev` 결과를 그대로 썼다 —
+    같은 자산·같은 기준 시점인데 `queue`·`report` 에서만 그때 몰랐던 KEV 로 H01 이
+    섰다. KEV 를 읽는 CLI 명령은 전부 이 함수를 거친다. 경로를 안 주면 `data/kev`
+    의 최신 스냅샷을 찾고, 그것도 없으면 None 이다 (H01 은 '미상' 으로 남는다).
+    """
+    snap = path or find_snapshot()
+    return kev_at(load_kev(snap), as_of) if snap else None
+
+
+def _known_advisories(advisories, as_of):
+    """**기준 시점에 이미 나와 있던 권고문만** 남긴다 (ADR-037 · ADR-052 F49). 뺀 것이 있으면 표준 오류에 한 줄로 말한다.
+
+    KEV 의 `_kev` 와 짝이다. 웹은 처음부터 `visible_at` 으로 걸렀고 명령줄은 읽은 권고문을 전부 썼다 —
+    `queue --as-of 2026-01-01` 이 2026-02-05 에 처음 나온 권고문으로 그 시점을 판정했다. 권고문을 읽어
+    판정하는 명령(`queue` · `report` · `controls` · `policy preview`)은 전부 이 함수를 거친다.
+    표준 출력에는 쓰지 않는다 — `--json` 출력과 골든이 그대로다.
+    """
+    kept, late = advisories_at(advisories, as_of)
+    if late:
+        ids = [a.advisory_id for a in late]
+        sys.stderr.write("기준 시점 %s 에는 아직 나오지 않은 권고문 %d건을 판정에 넣지 않았습니다: %s%s\n"
+                         % (as_of, len(ids), ", ".join(ids[:5]), " 외 %d건" % (len(ids) - 5) if len(ids) > 5 else ""))
+    return kept
+
+
+def _freshness(args, pol):
+    """판정에 쓸 신선도(일). 못 받는 값이면 argparse 와 같은 모양의 한 줄을 쓰고 None (ADR-052 F14)."""
+    try:
+        return effective_freshness(pol, getattr(args, "freshness_days", None))
+    except ValueError as exc:
+        sys.stderr.write("otai %s: error: %s\n" % (args.command, exc))
+        return None
 
 
 def _cmd_decide(args) -> int:
+    days = _freshness(args, _policy(args))
+    if days is None:
+        return 2
     asset = load_asset(args.asset)
     advisory = load_advisory(args.advisory)
-    d = decide_applicability(asset, advisory, as_of=args.as_of,
-                             freshness_days=args.freshness_days)
+    known = known_at(advisory, args.as_of)
+    if not known.usable:
+        # 한 쌍을 판정하라는 명령이다 — 뺄 목록이 없다. 그 시점에 없던 문서로 만든 카드를 내지 않고, 빈 출력으로
+        # '해당 없음' 처럼 보이게 하지도 않는다: 한 줄로 말하고 멈춘다 (ADR-052 F49).
+        raise InputError("권고문 %s 은(는) 기준 시점 %s 에는 아직 나오지 않은 문서입니다 (%s 공개) — 그 시점의 판정은 "
+                         "없습니다. 그 문서가 나온 뒤의 기준 시점을 주세요 (%s)"
+                         % (advisory.advisory_id, args.as_of, known.initial, Path(args.advisory).name))
+    d = decide_applicability(asset, advisory, as_of=args.as_of, freshness_days=days)
     out = d.canonical_json() if args.json else render_text(d)
     sys.stdout.write(out + "\n")
     if args.store:
@@ -71,14 +118,14 @@ def _max_cvss(advisory, cves) -> float:
 
 
 def _cmd_queue(args) -> int:
-    kev = None
-    snap = args.kev or find_snapshot()
-    if snap:
-        kev = load_kev(snap)
+    kev = _kev(args.kev, args.as_of)
 
     pol = _policy(args)          # 승인된 정책을 본다 — 웹앱과 같아야 한다
+    days = _freshness(args, pol)
+    if days is None:
+        return 2
     topo = load_topology(args.topology) if args.topology else None
-    advisories = [load_advisory(p) for p in args.advisory]
+    advisories = _known_advisories([load_advisory(p) for p in args.advisory], args.as_of)
     assets = []
     for pattern in args.assets:
         p = Path(pattern)
@@ -94,8 +141,7 @@ def _cmd_queue(args) -> int:
         for adv, ix in zip(advisories, indexes):
             if not could_match(asset, ix) and not args.show_all:
                 continue          # 건너뛴 쌍은 no_known_match 로 확정이다
-            d = decide_applicability(asset, adv, as_of=args.as_of,
-                                     freshness_days=args.freshness_days)
+            d = decide_applicability(asset, adv, as_of=args.as_of, freshness_days=days)
             if d.status == "no_known_match" and not args.show_all:
                 continue
             items.append(
@@ -127,9 +173,12 @@ def _resolve_target(topo, args):
 def _cmd_paths(args) -> int:
     topo = load_topology(args.topology)
     node = _resolve_target(topo, args)
-    paths = find_paths(topo, node.node_id, as_of=args.as_of)
-    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top)
-    reach = evaluate_reachability(topo, node.asset_id, as_of=args.as_of) if node.asset_id else None
+    hops = _policy(args).max_hops          # 승인된 정책의 홉 수 (ADR-052 F14)
+    paths = find_paths(topo, node.node_id, as_of=args.as_of, max_hops=hops)
+    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top,
+                                 max_hops=hops)
+    reach = (evaluate_reachability(topo, node.asset_id, as_of=args.as_of, max_hops=hops)
+             if node.asset_id else None)
 
     L = []
     L.append("=" * 78)
@@ -149,12 +198,30 @@ def _cmd_paths(args) -> int:
     if reach is not None:
         L.append("도달성: %s — %s" % (reach.verdict.ko, reach.reason))
         L.append("")
-    L.append("경로 %d개" % len(paths))
-    for p in paths[: args.limit]:
+    shown = paths[: args.limit]
+    if len(shown) < len(paths):
+        # 줄여 보여 줄 때는 줄였다고 말한다 — 6개 중 3개만 보고 '3개뿐' 으로 읽으면 안 된다.
+        L.append("경로 %d개 — 앞의 %d개만 표시합니다 (확인된 경로 · 짧은 경로 · 확신도 높은 경로 순, "
+                 "더 보려면 --limit)" % (len(paths), len(shown)))
+    else:
+        L.append("경로 %d개" % len(paths))
+    # 몇 홉까지 본 목록인지 늘 적는다 — 더 긴 경로는 여기 없다 (ADR-052 O13)
+    scope = hop_limit_note(paths)
+    if scope:
+        L.append("[범위] %s" % scope)
+    # 목록이 전부가 아니면(홉 수 밖의 길 · 잘린 열거) 그렇다고 말한다 — '0개' 가 '없음' 이 아니다 (ADR-052 F18)
+    note = search_note(paths)
+    if note:
+        L.append("[주의] %s" % note)
+    for p in shown:
         L.append("  [%s] 확신도 %.2f · %d홉  %s" % (p.status, p.confidence, len(p.hops),
                                                  " -> ".join(p.nodes)))
         for h in p.hops:
             L.append("      %s" % h.describe())
+        if not p.hops:
+            L.append("      %s" % ZERO_HOP_PHRASE)
+        if p.loops_back:
+            L.append("      %s" % LOOP_PHRASE)      # 다른 진입점에서 오는 경로가 아니다 (ADR-052 F47 · F48)
         if p.weakest is not None:
             L.append("      가장 약한 엣지: %s" % p.weakest.key)
     if blocks:
@@ -162,6 +229,8 @@ def _cmd_paths(args) -> int:
         L.append("차단 후보 (끊기는 공격 경로 / 영향받는 정상 통신)")
         for b in blocks:
             L.append("  %s" % b.describe())
+        if any(not p.hops for p in paths):
+            L.append("  %s" % ENTRY_BLOCK_PHRASE)
         L.append("  점수가 아니라 정수 두 개로 비교합니다 (설계 원칙 P6).")
     sys.stdout.write("\n".join(L) + "\n")
     return 0
@@ -170,8 +239,10 @@ def _cmd_paths(args) -> int:
 def _cmd_render(args) -> int:
     topo = load_topology(args.topology)
     node = _resolve_target(topo, args)
-    paths = find_paths(topo, node.node_id, as_of=args.as_of)
-    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top)
+    hops = _policy(args).max_hops          # 승인된 정책의 홉 수 (ADR-052 F14)
+    paths = find_paths(topo, node.node_id, as_of=args.as_of, max_hops=hops)
+    blocks = blocking_candidates(topo, [node.node_id], as_of=args.as_of, top=args.top,
+                                 max_hops=hops)
 
     catalog = None
     if not args.no_attack:
@@ -181,10 +252,26 @@ def _cmd_render(args) -> int:
 
     doc = render_html(topo, paths, blocks, as_of=args.as_of,
                       target_label=node.label, attack_catalog=catalog)
-    Path(args.out).write_text(doc, encoding="utf-8")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # 파일은 OS 와 무관하게 같은 바이트여야 한다 — otai/ 의 텍스트 쓰기는 전부 newline 을 적는다
+    # (tests/test_invariants.py 가 소스를 읽어 지킨다 · ADR-052 F8).
+    out.write_text(doc, encoding="utf-8", newline="\n")
     sys.stdout.write("%s 작성 (%d bytes, 경로 %d개)\n"
                      % (args.out, len(doc.encode("utf-8")), len(paths)))
     return 0
+
+
+def _data_dir(args) -> Path:
+    """승인된 정책이 놓이는 자리 — `--data`, 안 주면 **명령을 돌린 폴더의 `./data`**.
+
+    정책을 읽는 명령(판정 명령 전부 · `policy show` · `preview` · `web`)과 쓰는 명령(`policy approve` ·
+    `rollback`)이 전부 이 함수 하나로 자리를 정한다 (ADR-052 F14c). 그전에는 `policy show` · `preview` 가
+    `--data` 없이는 `./data` 를 보지 않았고, `web` 은 패키지가 놓인 폴더의 `data` 를 봤고, `--data` 없는
+    `approve` · `rollback` 은 예외로 죽었다 — 승인한 정책이 띄워 둔 웹에 닿지 않을 수 있었다.
+    """
+    data = getattr(args, "data", None)
+    return Path(data) if data else Path("data")
 
 
 def _policy(args):
@@ -195,11 +282,13 @@ def _policy(args):
     자산이 CLI 와 화면에서 다른 등급**으로 나올 수 있었다. 정책 파일을 고치고
     "왜 안 변하지" 로 반나절 태울 자리다.
     """
-    data = getattr(args, "data", None)
-    if data:
-        return active_policy(Path(data))
-    default = Path("data")
-    return active_policy(default) if default.exists() else DEFAULT_POLICY
+    # 판정하는 명령은 전부 같은 `--data` 를 받는다 (queue · report · decide · controls · paths ·
+    # render · ask). 하나라도 빠지면 그 명령만 ./data 의 정책으로 판정한다 (ADR-052 F14b).
+    try:
+        return active_policy(_data_dir(args))       # 승인된 것이 없으면 기본 정책이다
+    except ValueError as exc:
+        # 안전 하한을 어기는 정책으로는 판정하지 않는다 — 기본값으로 몰래 바꾸지도 않는다
+        raise SystemExit(str(exc))
 
 
 def _audit(args, action, **kw):
@@ -238,7 +327,8 @@ def _cmd_bundle_verify(args) -> int:
     _audit(args, "bundle_verified" if res.ok else "bundle_rejected",
            subject=str(args.bundle), correlation_id=res.manifest_sha256,
            detail={"reason": res.reason})
-    sys.stdout.write("%s — %s\n" % ("검증 통과" if res.ok else "거부", res.reason))
+    # 통과했을 때 res.reason 은 "검증 통과" 다 — 머리말과 겹쳐 같은 말을 두 번 찍지 않는다.
+    sys.stdout.write("검증 통과\n" if res.ok else "거부 — %s\n" % res.reason)
     if res.ok:
         sys.stdout.write("번들 id %s · 파일 %d개\n" % (res.bundle_id, len(res.files)))
         for f in res.files:
@@ -368,7 +458,7 @@ def _cmd_zeek(args) -> int:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(doc, ensure_ascii=False, indent=1,
-                                  sort_keys=True) + "\n", encoding="utf-8")
+                                  sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         sys.stdout.write("\n토폴로지 작성: %s\n" % out)
     _audit(args, "zeek_logs_read",
            subject=str(args.out or args.logs),
@@ -397,9 +487,10 @@ def _cmd_topology(args) -> int:
         return 2
 
     if args.site_template:
+        Path(args.site_template).parent.mkdir(parents=True, exist_ok=True)
         Path(args.site_template).write_text(
             json.dumps(template(bodies), ensure_ascii=False, indent=1) + "\n",
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         sys.stdout.write(
             "사이트 프로파일 서식: %s\n"
             "  구역마다 Purdue 레벨·안전 중요도를 적고, 아는 연결을 conduits 에 "
@@ -455,7 +546,7 @@ def _cmd_topology(args) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True)
-                   + "\n", encoding="utf-8")
+                   + "\n", encoding="utf-8", newline="\n")
     sys.stdout.write("\n토폴로지 작성: %s  (노드 %d · 엣지 %d)\n"
                      % (out, len(doc["nodes"]), len(doc["edges"])))
     _audit(args, "topology_built", subject=str(out),
@@ -472,6 +563,10 @@ def _cmd_report(args) -> int:
     말하게 된다. 확장자로 형식을 고른다.
     """
     from .report import build
+
+    # **정책부터 본다** (ADR-052 F50). 승인된 정책이 안전 하한을 어기면 `_policy` 가 이유 한 줄로 멈추는데,
+    # 그 전에 아래의 진행 줄이 표준 출력에 나가 있었다 — 멈춘 명령의 표준 출력은 비어 있어야 한다.
+    pol = _policy(args)
 
     assets = []
     for pattern in args.assets:
@@ -491,18 +586,16 @@ def _cmd_report(args) -> int:
         p = Path(pattern)
         for q in (sorted(p.glob("*.json")) if p.is_dir() else [p]):
             advisories.append(load_advisory(q))
+    advisories = _known_advisories(advisories, args.as_of)
 
-    kev = None
-    snap = args.kev or find_snapshot()
-    if snap:
-        kev = load_kev(snap)
+    kev = _kev(args.kev, args.as_of)
     topo = load_topology(args.topology) if args.topology else None
 
     sys.stdout.write("보고서를 만듭니다 — 자산 %d대 · 권고문 %d건 · 기준 시점 %s\n"
                      % (len(objs), len(advisories), args.as_of))
     rep = build(bodies=bodies, assets=objs, advisories=advisories,
                 as_of=args.as_of, topology=topo, kev=kev,
-                policy=_policy(args), lens=args.lens)
+                policy=pol, lens=args.lens)
 
     out = Path(args.out)
     suffix = out.suffix.lower()
@@ -567,31 +660,34 @@ def _cmd_controls(args) -> int:
 
     asset = load_asset(args.asset)
     topo = load_topology(args.topology) if args.topology else None
+    pol = _policy(args)          # 승인된 정책 — 신선도 · 홉 수 · 하한이 queue 와 같아야 한다 (ADR-052 F14)
     # **`queue` 와 같은 입력을 준다.** `kev` 와 `max_cvss` 를 빼면 H01·H03 이 절대
     # 발화하지 않는다 — 지금은 `hard_rule_H01` 을 가리키는 항목이 없어서 안 보이지만,
     # 누군가 더하는 순간 CLI 에서만 조용히 침묵하게 된다 (ADR-044 의 그 함정이다).
-    snap = args.kev or find_snapshot()
-    kev = load_kev(snap) if snap else None
+    kev = _kev(args.kev, args.as_of)
 
     # 적용성 판정 — queue 와 같은 사전 필터를 거친다 (ADR-030)
     from .identity import could_match, index_advisory
     findings = []
+    loaded = []
     for pattern in (args.advisory or ()):
         p = Path(pattern)
-        for ap in (sorted(p.glob("*.json")) if p.is_dir() else [p]):
-            adv = load_advisory(ap)
-            if not could_match(asset, index_advisory(adv)):
-                continue              # 건너뛴 쌍은 no_known_match 로 확정이다
-            d = decide_applicability(asset, adv, as_of=args.as_of)
-            findings.append(evaluate_priority(
-                d, asset, kev=kev, max_cvss=_max_cvss(adv, d.cves),
-                topology=topo, lens="default"))
+        loaded.extend(load_advisory(ap) for ap in (sorted(p.glob("*.json")) if p.is_dir() else [p]))
+    for adv in _known_advisories(loaded, args.as_of):
+        if not could_match(asset, index_advisory(adv)):
+            continue                  # 건너뛴 쌍은 no_known_match 로 확정이다
+        d = decide_applicability(asset, adv, as_of=args.as_of,
+                                 freshness_days=pol.freshness_days)
+        findings.append(evaluate_priority(
+            d, asset, kev=kev, max_cvss=_max_cvss(adv, d.cves),
+            topology=topo, lens="default", policy=pol))
 
     # 노출은 (발견, 질문) 튜플을 돌려준다 — 풀어서 넘긴다
     h02 = any("H02" in (f.fired_rules or ()) for f in findings)
     exposures, _questions = find_exposure(asset, topology=topo, as_of=args.as_of,
-                                          h02_fired=h02)
-    reach = (evaluate_reachability(topo, asset.asset_id, as_of=args.as_of)
+                                          h02_fired=h02, max_hops=pol.max_hops)
+    reach = (evaluate_reachability(topo, asset.asset_id, as_of=args.as_of,
+                                   max_hops=pol.max_hops)
              if topo else None)
 
     endpoints = ()
@@ -650,9 +746,10 @@ def _cmd_capture(args) -> int:
         zres = apply_zonemap(doc, load_zonemap(args.zones))
 
     if args.zones_template:
+        Path(args.zones_template).parent.mkdir(parents=True, exist_ok=True)
         Path(args.zones_template).write_text(
             json.dumps(template(doc), ensure_ascii=False, indent=1) + "\n",
-            encoding="utf-8")
+            encoding="utf-8", newline="\n")
         sys.stdout.write("구역 선언 서식: %s — zone 과 purdue_level 을 채워 "
                          "`--zones` 로 주세요\n" % args.zones_template)
 
@@ -758,7 +855,7 @@ def _cmd_capture(args) -> int:
                 body = bounded_json_load(f)
                 if merge_address(body, p["address"]):
                     f.write_text(json.dumps(body, ensure_ascii=False, indent=1,
-                                            sort_keys=True) + "\n", encoding="utf-8")
+                                            sort_keys=True) + "\n", encoding="utf-8", newline="\n")
                     n += 1
             _audit(args, "capture_applied", subject=str(args.file),
                    detail={"sha256": scan.sha256, "addresses": n})
@@ -770,7 +867,7 @@ def _cmd_capture(args) -> int:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1,
-                                       sort_keys=True) + "\n", encoding="utf-8")
+                                       sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         _audit(args, "capture_applied", subject=str(args.file),
                detail={"sha256": scan.sha256, "nodes": len(doc["nodes"]),
                        "edges": len(doc["edges"])})
@@ -846,7 +943,7 @@ def _cmd_project(args) -> int:
                 sys.stdout.write("  이미 있음: %s\n" % path.name)
                 continue
             path.write_text(json.dumps(body, ensure_ascii=False, indent=1,
-                                       sort_keys=True) + "\n", encoding="utf-8")
+                                       sort_keys=True) + "\n", encoding="utf-8", newline="\n")
             n += 1
         _audit(args, "project_file_applied", subject=str(args.file),
                detail={"sha256": scan.sha256, "created": n})
@@ -1144,42 +1241,134 @@ def _cmd_lineage(args) -> int:
     return 0
 
 
+def _policy_needs_as_of(args) -> bool:
+    """`policy` 의 하위 명령 가운데 기준 시점을 **쓰는** 것만 요구한다.
+
+    `preview` 는 그 시점으로 판정하고 KEV 를 거른다. `approve`·`rollback` 은 감사 로그
+    (`--store`)를 남길 때만 그 날짜를 기록에 쓴다. `show` 는 쓰지 않는다.
+    """
+    if args.action == "preview":
+        return True
+    return args.action in ("approve", "rollback") and bool(getattr(args, "store", None))
+
+
+#: `policy approve --candidate default` — 기본 정책을 **일부러** 승인한다는 뜻의 낱말 (ADR-052 F52).
+#: 이름이 `default` 인 파일을 가리키려면 `./default` 라고 적는다.
+DEFAULT_CANDIDATE = "default"
+
+
+def _is_policy_id(value) -> bool:
+    """`policy rollback --to` 가 받는 글자 — 승인이 정책 폴더에 붙이는 이름의 모양(sha256 앞 12자 · 16진수 소문자)."""
+    return isinstance(value, str) and len(value) == 12 and all(c in "0123456789abcdef" for c in value)
+
+
+def _policy_missing(args) -> list:
+    """`policy` 의 하위 명령이 **반드시 받아야 하는데 받지 못한** 인자 (ADR-052 F52).
+
+    `approve` 는 무엇을 승인할지(`--candidate`), `rollback` 은 어디로 되돌릴지(`--to`)를 적어야 한다.
+    안 적었을 때 짐작하지 않는다 — `approve` 가 기본 정책을 승인하면 운영자가 승인해 둔 더 엄격한 정책이
+    말없이 기본값으로 바뀐다. `preview` 는 아무것도 쓰지 않으므로 전처럼 후보가 없으면 기본 정책과 견준다.
+    """
+    missing = []
+    if args.action == "approve" and args.candidate is None:
+        missing.append("--candidate")
+    if args.action == "rollback" and args.to is None:
+        missing.append("--to")
+    if args.as_of is None and _policy_needs_as_of(args):
+        missing.append("--as-of")
+    return missing
+
+
 def _cmd_policy(args) -> int:
+    missing = _policy_missing(args)
+    if missing:
+        # argparse 가 '필수 인자가 없다' 고 말하는 모양 그대로 — 한 줄 · 종료 코드 2. 아무것도 쓰지 않는다.
+        hint = ""
+        if "--candidate" in missing:
+            hint = (" — --candidate 에 승인할 정책 파일을 주세요 (기본 정책으로 되돌리려면 "
+                    "--candidate %s 라고 적습니다)" % DEFAULT_CANDIDATE)
+        elif "--to" in missing:
+            hint = (" — --to 에 되돌아갈 정책의 id 를 주세요 (%s 아래의 폴더 이름입니다)"
+                    % (_data_dir(args) / "policy").as_posix())
+        sys.stderr.write("otai policy %s: error: the following arguments are required: %s%s\n"
+                         % (args.action, ", ".join(missing), hint))
+        return 2
+    if args.action in ("approve", "rollback"):
+        # 쓰는 명령 둘은 쓸 자리부터 본다. 파일을 가리키면 폴더를 만들다 죽었다(FileExistsError 추적 출력).
+        data = _data_dir(args)
+        if data.exists() and not data.is_dir():
+            sys.stderr.write("otai policy %s: error: --data 는 폴더여야 합니다 — 파일을 가리킵니다: %s\n"
+                             % (args.action, data.as_posix()))
+            return 2
+    if args.action == "rollback" and not _is_policy_id(args.to):
+        # id 는 승인할 때 붙는 이름이다(정책 내용의 sha256 앞 12자). 그 모양이 아닌 글자를 경로에 이으면
+        # `..` · `../x` · 절대 경로가 정책 폴더 밖의 policy.json 을 '승인된 정책' 으로 만든다.
+        sys.stderr.write("otai policy rollback: error: --to 는 승인된 정책의 id 여야 합니다 (16진수 소문자 12자 — %s 아래의 "
+                         "폴더 이름): %r — 되돌리지 않았습니다\n" % ((_data_dir(args) / "policy").as_posix(), args.to))
+        return 2
+
+    # **현재 정책은 그것이 필요한 명령만 읽는다** (ADR-052 F3). 검사가 생기기 전에 승인된
+    # 정책이 안전 하한을 어기면 `active_policy` 가 거부하는데, 그 거부가 `approve` ·
+    # `rollback` 까지 막으면 빠져나올 길이 `current` 파일을 손으로 고치는 것뿐이다.
     if args.action == "show":
-        pol = active_policy(args.data) if args.data else DEFAULT_POLICY
+        try:
+            pol = active_policy(_data_dir(args))
+        except ValueError as exc:
+            sys.stderr.write("%s\n" % exc)
+            return 2
         sys.stdout.write("활성 정책 %s\n" % pol.version)
         sys.stdout.write(save_policy.__doc__ or "")
         sys.stdout.write(json.dumps(json.loads(pol.canonical()), ensure_ascii=False,
                                     indent=2, sort_keys=True) + "\n")
         return 0
 
-    candidate = load_policy(args.candidate) if args.candidate else DEFAULT_POLICY
-    current = active_policy(args.data) if args.data else DEFAULT_POLICY
+    if args.action == "rollback":
+        # 돌아갈 정책을 **먼저 읽어 검사한다.** 어기는 정책으로는 되돌리지 않는다.
+        target = _data_dir(args) / "policy" / str(args.to) / "policy.json"
+        if target.exists():
+            try:
+                load_policy(target)
+            except ValueError as exc:
+                sys.stderr.write("정책을 받아들이지 않습니다: %s — 되돌리지 않았습니다\n" % exc)
+                return 2
+        ok = policy_rollback(_data_dir(args), args.to)
+        _audit(args, "policy_rolled_back", subject=args.to, detail={"ok": ok})
+        sys.stdout.write("%s: %s\n" % ("롤백" if ok else "실패", args.to))
+        return 0 if ok else 1
+
+    try:
+        # 후보가 없으면(preview 만 여기까지 온다) 기본 정책이다. `default` 는 그것을 **적어서** 고르는 낱말이다.
+        candidate = (DEFAULT_POLICY if args.candidate in (None, DEFAULT_CANDIDATE)
+                     else load_policy(Path(args.candidate)))
+    except ValueError as exc:
+        sys.stderr.write("정책을 받아들이지 않습니다: %s\n" % exc)
+        return 2
+    except OSError as exc:
+        # 없는 파일 · 폴더 · 권한 — 추적 출력이 아니라 같은 한 줄로 (이 명령의 다른 거부와 같은 종료 코드 2)
+        sys.stderr.write("정책을 받아들이지 않습니다: 후보 정책 파일을 읽을 수 없습니다: %s (%s)\n"
+                         % (args.candidate, exc.strerror or type(exc).__name__))
+        return 2
 
     if args.action == "preview":
-        kev = None
-        snap = find_snapshot()
-        if snap:
-            kev = load_kev(snap)
+        try:
+            current = active_policy(_data_dir(args))
+        except ValueError as exc:
+            sys.stderr.write("%s\n" % exc)
+            return 2
+        kev = _kev(None, args.as_of)
         topo = load_topology(args.topology) if args.topology else None
         rep = policy_preview(_load_assets(args.assets),
-                             [load_advisory(p) for p in args.advisory],
+                             _known_advisories([load_advisory(p) for p in args.advisory], args.as_of),
                              current, candidate, as_of=args.as_of, kev=kev, topology=topo)
         sys.stdout.write(rep.summary() + "\n")
         return 0
 
     if args.action == "approve":
-        version = policy_approve(candidate, args.data)
+        version = policy_approve(candidate, _data_dir(args))
         _audit(args, "policy_approved", subject=version,
                detail={"approved_by": candidate.approved_by})
         sys.stdout.write("승인: %s\n" % version)
         return 0
-
-    if args.action == "rollback":
-        ok = policy_rollback(args.data, args.to)
-        _audit(args, "policy_rolled_back", subject=args.to, detail={"ok": ok})
-        sys.stdout.write("%s: %s\n" % ("롤백" if ok else "실패", args.to))
-        return 0 if ok else 1
     return 1
 
 
@@ -1191,8 +1380,9 @@ def _cmd_ask(args) -> int:
         advs.extend(sorted(pp.rglob("*.json")) if pp.is_dir() else [pp])
     if not advs:
         raise SystemExit("권고문을 찾지 못했습니다: %s" % args.advisory)
+    # ask 도 다른 판정 명령과 같은 자리의 승인된 정책을 쓴다 — --data, 안 주면 ./data (ADR-052 F14b).
     return serve(advs, args.as_of, port=args.port, topology=args.topology,
-                 outdir=args.out, open_browser=not args.no_open)
+                 outdir=args.out, open_browser=not args.no_open, policy=_policy(args))
 
 
 PG_DOWN = """PostgreSQL 에 연결하지 못했습니다: %s
@@ -1203,7 +1393,7 @@ PG_DOWN = """PostgreSQL 에 연결하지 못했습니다: %s
 
   띄우기:  .toolchain/pgsql/bin/pg_ctl.exe -D .toolchain/pgdata \\
              -o "-p 5433 -h 127.0.0.1" -l .toolchain/pg.log start
-  SQLite 로 쓰려면 명시적으로:  python -m otai web --db data/otai.db"""
+  SQLite 로 쓰려면 명시적으로:  python -m otai web --db data/otai.db --as-of 2026-09-11"""
 
 
 def _cmd_web(args) -> int:
@@ -1213,7 +1403,7 @@ def _cmd_web(args) -> int:
     except ImportError:
         raise SystemExit("웹앱에는 fastapi·uvicorn 이 필요합니다:  python -m pip install -e \".[web]\"")
     try:
-        from .api import DIST, build_app
+        from .api import build_app, ui_built
     except ImportError as exc:                    # fastapi 가 없다
         raise SystemExit(
             "웹앱에는 fastapi 가 필요합니다:  python -m pip install -e \".[web]\"\n"
@@ -1238,20 +1428,33 @@ def _cmd_web(args) -> int:
     if args.seed:
         from .repo import Repo
         r = Repo(args.db)
-        n = sum(r.import_dir(d, args.as_of) for d in args.seed)
-        r.close()
+        # 준 폴더 전부를 먼저 읽는다 — 없는 폴더 · 읽지 못하는 파일 · 겹치는 asset_id 가 하나라도 있으면
+        # 아무것도 넣지 않고 한 줄로 멈춘다 (ADR-052 F17 · F17b). 폴더를 하나씩 넣으면 뒤 폴더가 멈춰도
+        # 앞 폴더는 들어가 있다.
+        try:
+            n = r.import_dirs(args.seed, args.as_of)
+        finally:
+            r.close()
         sys.stdout.write("자산 %d건을 %s 에서 불러왔습니다\n"
                          % (n, ", ".join(str(d) for d in args.seed)))
         sys.stdout.flush()
 
-    app = build_app(db=args.db, advisory_paths=advs, as_of=args.as_of,
-                    topology=args.topology, kev_path=args.kev)
+    # 웹도 다른 명령과 같은 자리의 승인된 정책을 읽는다 — --data, 안 주면 ./data (ADR-052 F14c).
+    # 시작할 때의 절대 경로로 굳힌다: 띄워 둔 채 승인한 정책을 요청마다 **이 폴더에서** 다시 읽는다 (F15).
+    policy_dir = _data_dir(args).resolve()
+    try:
+        app = build_app(db=args.db, advisory_paths=advs, as_of=args.as_of,
+                        topology=args.topology, kev_path=args.kev, policy_dir=policy_dir)
+    except ValueError as exc:
+        # 승인된 정책이 안전 하한을 어긴다 — 판정 명령과 같은 한 줄로 멈춘다 (ADR-052 F3)
+        raise SystemExit(str(exc))
 
     url = "http://127.0.0.1:%d/" % args.port
     sys.stdout.write("웹앱: %s   (API 문서 %sapi/docs)\n" % (url, url))
     sys.stdout.write("  저장소 %s\n" % args.db)
-    if not DIST.exists():
-        sys.stdout.write("  web/dist 가 없어 UMD 판으로 뜹니다."
+    sys.stdout.write("  정책 %s\n" % policy_dir)
+    if not ui_built():                            # 라우팅과 같은 기준 — 폴더가 아니라 index.html
+        sys.stdout.write("  web/dist/index.html 이 없어 UMD 판으로 뜹니다."
                          "  빌드:  cd frontend && npm run build\n")
     sys.stdout.write("  127.0.0.1 에만 열려 있습니다. 인증이 없으므로 외부에 노출하지 마세요.\n")
     sys.stdout.flush()
@@ -1263,7 +1466,11 @@ def _cmd_web(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="otai", description="OT 자산 적용성 판정 커널")
+    p = argparse.ArgumentParser(
+        prog="otai", description="OT 자산 적용성 판정 커널",
+        # 종료 코드는 여기 한 곳에 적는다 — main() 이 지킨다 (ADR-052 O9)
+        epilog="종료 코드: 0 성공 · 1 입력(파일 · 값 · 승인된 정책)을 받을 수 없어 멈춤 — 표준 오류에 "
+               "이유 한 줄 · 2 명령줄 사용법 오류 (policy 명령이 정책이나 --candidate · --to 를 받아들이지 않을 때도 2)")
     sub = p.add_subparsers(dest="command", required=True)
 
     d = sub.add_parser("decide", help="자산 1건 + 권고 1건 → 적용성 판정 카드")
@@ -1274,8 +1481,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--json", action="store_true", help="정규 JSON 으로 출력")
     d.add_argument("--store", type=Path, default=None,
                    help="판정을 append-only 저장소에 기록 (SQLite 경로)")
-    d.add_argument("--freshness-days", type=int, default=DEFAULT_FRESHNESS_DAYS,
-                   dest="freshness_days", help="확정 상태에 요구할 관측 신선도(일)")
+    d.add_argument("--freshness-days", type=int, default=None, dest="freshness_days",
+                   help="확정 상태에 요구할 관측 신선도(일). 안 주면 승인된 정책의 값 "
+                        "(기본 %d). 정책보다 길게는 줄 수 없습니다" % DEFAULT_FRESHNESS_DAYS)
+    d.add_argument("--data", type=Path, default=None,
+                   help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     d.set_defaults(func=_cmd_decide)
 
     q = sub.add_parser("queue", help="행동 큐 — P0 → P? → P1 → P2 → P3 → P4")
@@ -1293,8 +1503,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--json", action="store_true")
     q.add_argument("--show-all", action="store_true",
                    help="no_known_match 항목도 표시")
-    q.add_argument("--freshness-days", type=int, default=DEFAULT_FRESHNESS_DAYS,
-                   dest="freshness_days")
+    q.add_argument("--freshness-days", type=int, default=None, dest="freshness_days",
+                   help="확정 상태에 요구할 관측 신선도(일). 안 주면 승인된 정책의 값 "
+                        "(기본 %d). 정책보다 길게는 줄 수 없습니다" % DEFAULT_FRESHNESS_DAYS)
     q.add_argument("--topology", type=Path, default=None,
                    help="토폴로지 JSON — 있으면 P? 가 실제 등급으로 확정된다")
     q.set_defaults(func=_cmd_queue)
@@ -1305,6 +1516,8 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--as-of", required=True, dest="as_of")
     pa.add_argument("--limit", type=int, default=3, help="출력할 경로 수")
     pa.add_argument("--top", type=int, default=3, help="차단 후보 수")
+    pa.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     pa.set_defaults(func=_cmd_paths)
 
     r = sub.add_parser("render", help="결정적 SVG 를 담은 자기완결 HTML 생성")
@@ -1315,6 +1528,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--top", type=int, default=3)
     r.add_argument("--attack", type=Path, default=None, help="ATT&CK ICS STIX 번들")
     r.add_argument("--no-attack", action="store_true")
+    r.add_argument("--data", type=Path, default=None,
+                   help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     r.set_defaults(func=_cmd_render)
 
     k = sub.add_parser("keygen", help="번들 서명 키쌍 생성 (Ed25519)")
@@ -1417,6 +1632,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="도구가 답할 수 없는 항목까지 전부 표시")
     ct.add_argument("--json", action="store_true")
     ct.add_argument("--as-of", required=True, dest="as_of")
+    ct.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     ct.set_defaults(func=_cmd_controls)
 
     cap = _audited(sub.add_parser(
@@ -1505,24 +1722,36 @@ def build_parser() -> argparse.ArgumentParser:
     po.add_argument("--actor", default="unknown")
     po.add_argument("--store", type=Path, default=None, help="감사 로그 SQLite")
     po.add_argument("action", choices=["show", "preview", "approve", "rollback"])
-    po.add_argument("--candidate", type=Path, default=None, help="후보 정책 JSON")
-    po.add_argument("--data", type=Path, default=None, help="정책 저장 디렉터리")
-    po.add_argument("--to", default=None, help="롤백 대상 정책 id")
+    po.add_argument("--candidate", default=None,
+                    help="후보 정책 JSON. approve 에는 반드시 준다 — 기본 정책을 승인하려면 `default` 라고 "
+                         "적는다 (이름이 default 인 파일은 ./default)")
+    po.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). show · preview 는 여기서 읽고 approve · rollback 은 "
+                         "여기에 쓴다 — 판정 명령 · web 의 --data 와 같은 자리다")
+    po.add_argument("--to", default=None, help="롤백 대상 정책 id. rollback 에는 반드시 준다")
     po.add_argument("--assets", nargs="+", type=Path, default=[])
     po.add_argument("--advisory", nargs="+", type=Path, default=[])
     po.add_argument("--topology", type=Path, default=None)
-    po.add_argument("--as-of", default=DEFAULT_AS_OF, dest="as_of")
+    po.add_argument("--as-of", default=None, dest="as_of",
+                    help="기준 시점. preview 에는 반드시, approve·rollback 은 --store 로 "
+                         "감사 로그를 남길 때 반드시 준다 (기본값 없음)")
     po.set_defaults(func=_cmd_policy)
 
     ak = sub.add_parser("ask", help="장치를 직접 입력하고 판정받기 (로컬 서버)")
     ak.add_argument("--advisory", nargs="+", type=Path, default=[Path("data/csaf")],
                     help="권고문 파일 또는 디렉터리 (기본: data/csaf 전체)")
-    ak.add_argument("--as-of", default=DEFAULT_AS_OF, dest="as_of")
+    ak.add_argument("--as-of", required=True, dest="as_of",
+                    help="기준 시점 (기본값 없음 — 이 날짜까지 알려진 권고문·KEV 로 판정한다)")
     ak.add_argument("--port", type=int, default=8765)
     ak.add_argument("--topology", type=Path, default=None)
-    ak.add_argument("--out", type=Path, default=Path("fixtures/assets"),
-                    help="자산 파일 저장 위치")
+    # 사용자의 실제 장비다 — 커밋된 예시 폴더(web --seed · scripts/build_ui.py · demo.py 가 읽는다)에 섞지 않고
+    # git 이 무시하는 out/ 아래에 둔다 (ADR-052 F24). ask 서버(server.STATE)의 기본값도 같다.
+    ak.add_argument("--out", type=Path, default=Path("out/assets"),
+                    help="자산 파일 저장 위치 (기본: out/assets — git 이 무시하는 자리. "
+                         "web --seed out/assets 로 웹에 올린다)")
     ak.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않음")
+    ak.add_argument("--data", type=Path, default=None,
+                    help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다")
     ak.set_defaults(func=_cmd_ask)
 
     w = sub.add_parser("web", help="웹앱 실행 (표 25 화면 · 표 29 API)")
@@ -1535,14 +1764,19 @@ def build_parser() -> argparse.ArgumentParser:
                    default=os.environ.get("OTAI_DB",
                                           "postgresql://otai:otai@127.0.0.1:5433/otai"),
                    help="PostgreSQL DSN (기본) 또는 SQLite 파일 경로")
-    w.add_argument("--as-of", default=DEFAULT_AS_OF, dest="as_of")
+    w.add_argument("--as-of", required=True, dest="as_of",
+                   help="기준 시점 (기본값 없음 — 이 날짜까지 알려진 권고문·KEV 로 판정한다)")
     w.add_argument("--port", type=int, default=8000)
     w.add_argument("--topology", type=Path,
                    default=Path("fixtures/topology/purdue-62443-reference.json"))
     w.add_argument("--kev", type=Path, default=None)
     w.add_argument("--seed", type=Path, nargs="+", default=None,
-                   help="이 디렉터리들의 자산 JSON 을 처음에 불러온다")
+                   help="이 디렉터리들의 자산 JSON 을 처음에 불러온다. 없는 폴더 · 읽지 못하는 파일 · "
+                        "같은 asset_id 를 가진 파일이 있으면 아무것도 넣지 않고 멈춘다")
     w.add_argument("--no-open", action="store_true")
+    w.add_argument("--data", type=Path, default=None,
+                   help="정책 디렉터리 (기본: ./data). 승인된 정책으로 판정한다 — 띄워 둔 채 "
+                        "`otai policy approve` · `rollback` 한 정책도 이 폴더에서 다시 읽는다")
     w.set_defaults(func=_cmd_web)
     return p
 
@@ -1552,4 +1786,19 @@ def main(argv=None) -> int:
     if hasattr(sys.stdout, "buffer"):
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        # 기준 시점은 **어느 명령이든** 같은 모양(2026-09-11)으로만 받는다 (ADR-052 F42). 명령마다 따로 읽으면
+        # 읽지 않는 명령이 생긴다 — `paths --as-of banana` 가 그랬다. argparse 의 `type=` 으로 걸지 않는 것은
+        # 그러면 종료 코드가 2(사용법)가 되기 때문이다: 값이 틀린 것은 입력 오류(1)다.
+        if getattr(args, "as_of", None) is not None:
+            check_as_of(args.as_of)
+        return args.func(args)
+    except (InputError, UnsafeInput) as exc:
+        # **입력 오류는 추적 출력이 아니라 한 줄이다** (ADR-052 O9). 모양은 이 파일의 다른
+        # `SystemExit("<이유>")` 들과 같다: 표준 오류에 한 줄 · 종료 코드 1.
+        #   0  성공
+        #   1  입력(파일 · 값 · 승인된 정책)을 받을 수 없어 멈춤 — 이유 한 줄
+        #   2  명령줄 사용법이 틀림 (argparse 의 `otai <명령>: error: …` 한 줄)
+        # 잡는 것은 입력 오류 두 갈래뿐이다. 그 밖의 예외(그냥 ValueError 포함)는 프로그램의
+        # 결함이므로 잡지 않는다 — 추적 출력이 그대로 나와야 고칠 수 있다.
+        raise SystemExit(" ".join(str(exc).split())) from None

@@ -19,6 +19,7 @@ from typing import List, Optional
 
 from .applicability import Decision
 from .db import Conn, Row, translate_ddl
+from .safeio import InputError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assertion (
@@ -241,7 +242,7 @@ class Store:
         조회는 `history(..., include_lineage=True)` 가 두 계보를 합쳐 보여준다.
         """
         if not approver:
-            raise ValueError("병합에는 승인자가 필요합니다 (FR-ID-003)")
+            raise InputError("병합에는 승인자가 필요합니다 (FR-ID-003)")
         rowid = self.conn.insert_returning_id(
             "INSERT INTO identity_link (event, from_asset_id, to_asset_id, approver,"
             " as_of, reason) VALUES ('merge',?,?,?,?,?)",
@@ -254,7 +255,7 @@ class Store:
     def split_identity(self, asset_id: str, into_asset_id: str, *,
                        approver: str, as_of: str, reason: str) -> int:
         if not approver:
-            raise ValueError("분리에는 승인자가 필요합니다 (FR-ID-003)")
+            raise InputError("분리에는 승인자가 필요합니다 (FR-ID-003)")
         rowid = self.conn.insert_returning_id(
             "INSERT INTO identity_link (event, from_asset_id, to_asset_id, approver,"
             " as_of, reason) VALUES ('split',?,?,?,?,?)",

@@ -9,13 +9,15 @@
 """
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
                                Response)
 from fastapi.staticfiles import StaticFiles
@@ -25,7 +27,7 @@ from .ask import apply_answer, next_question
 from .attack import EDGE_TYPE_TECHNIQUES, find_bundle, load_attack
 from .csaf import load_advisory
 from .csvimport import apply_report, build_report
-from .db import is_postgres
+from .db import StoreReadError, is_postgres
 from .exposure import find as find_exposure
 from .identity import could_match, index_advisory
 from .kev import find_snapshot, load_kev
@@ -33,16 +35,18 @@ from .lifecycle import from_advisory as lifecycle_from_advisory
 from .lifecycle import from_asset as lifecycle_from_asset
 from .lifecycle import resolve as lifecycle_resolve
 from .logic import Tri
-from .paths import blocking_candidates, evaluate_reachability, find_paths
+from .paths import blocking_candidates, evaluate_reachability, find_paths, search_note
 from .policy import DEFAULT_POLICY, active_policy, preview as policy_preview
+from .model import UnknownMethod
 from .priority import BUCKET_ORDER, BUCKET_PHRASES, LENS_PRESETS, evaluate_priority, sort_queue
-from .repo import Repo, completeness
+from .priority import PRIORITY_ENGINE_VERSION
+from .repo import Repo, check_body, completeness
 from .safeio import (MAX_CAPTURE_BYTES, MAX_CSV_BYTES, MAX_JSON_BYTES,
                      MAX_XML_BYTES, UnsafeInput, check_json_bounds)
 from .capture import scan_capture, to_topology as capture_topology
 from .projectfile import (build_vocabulary, devices as project_devices,
                           scan_file, to_asset as project_asset)
-from .timeline import (ORDER as CHANGE_ORDER, diff as timeline_diff, known_at,
+from .timeline import (ORDER as CHANGE_ORDER, check_as_of, diff as timeline_diff, known_at,
                        kev_at, summarize as change_counts, visible_at)
 from .sources import (UNVERIFIED, compare_cvss, compare_products, link_advisories,
                       provenance_table, publisher_role)
@@ -53,7 +57,20 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 DIST = WEB / "dist"          # Vite 빌드 결과 (frontend/ → npm run build)
 
+
+def ui_built() -> bool:
+    """화면 빌드가 있는가 — 폴더가 아니라 `dist/index.html` 파일을 본다.
+
+    라우팅(`/` · `/ui`)과 서버 시작 안내(`cli._cmd_web`)가 이 함수 하나만 묻는다.
+    부를 때마다 `DIST` 를 다시 읽는다 — 서버를 켠 채 빌드해도 맞아야 한다.
+    """
+    return (DIST / "index.html").is_file()
+
 CTX: Dict[str, Any] = {}
+
+#: 행동 큐 · 노출 목록 · 렌즈 비교가 **지금 저장소와 정책에 맞는** 전수 계산을 기다리는 최대 시간(초).
+#: 그 안에 끝나지 않으면 빈 목록(200)이 아니라 상태를 말하는 503 으로 답한다 (ADR-052 F15).
+SWEEP_WAIT_SECONDS = 600.0
 
 
 def audit_dsn(db: str) -> str:
@@ -166,9 +183,15 @@ class BoundedBody:
         await send({"type": "http.response.body", "body": payload})
 
 
+class StoreUnread(Exception):
+    """저장소의 변경 횟수를 읽지 못했다 — 전수 계산이 본 저장소가 지금 저장소인지 알 수 없다 (ADR-052 F15b)."""
+
+
 def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
-              topology: Optional[Path], kev_path: Optional[Path]) -> FastAPI:
+              topology: Optional[Path], kev_path: Optional[Path],
+              policy_dir: Optional[Path] = None) -> FastAPI:
     db = str(db)
+    check_as_of(as_of)        # 저장소를 열기 전에 본다 — 읽을 수 없는 기준 시점으로는 띄우지 않는다 (ADR-052 F42)
     repo = Repo(db)
     store = Store(audit_dsn(db))
     advisories = [load_advisory(p) for p in advisory_paths]
@@ -180,8 +203,12 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     bundle = find_bundle()
     attack = load_attack(bundle) if bundle else None
 
+    # 승인된 정책을 읽는 자리. `otai web` 은 다른 명령과 같은 자리(`--data`, 안 주면 ./data)를 넘긴다
+    # (ADR-052 F14c). 넘기지 않고 이 함수를 직접 부르면 예전처럼 `ROOT/data` 다. 절대 경로로 굳혀 둔다 —
+    # 요청마다 다시 읽는 자리(F15)가 프로세스의 현재 폴더를 따라 옮겨 가지 않는다.
+    policy_dir = Path(policy_dir).resolve() if policy_dir is not None else ROOT / "data"
     CTX.update(repo=repo, store=store, advisories=advisories, kev=kev, topo=topo,
-               attack=attack, as_of=as_of, policy=active_policy(ROOT / "data"))
+               attack=attack, as_of=as_of, policy=active_policy(policy_dir))
 
     # 기준 시점에 **알려져 있던 것만** (ADR-037). 스윕 스레드가 `_at` 보다 먼저
     # 뜨므로 빌드 때 한 번 만들어 둔다. 배제는 `false` 일 때만 한다.
@@ -200,32 +227,76 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                                if publisher_role(a)[0] == UNVERIFIED})
     _unverified_advs = sum(1 for a in advisories if publisher_role(a)[0] == UNVERIFIED)
 
-    # 행동 큐는 전수 계산이 필요하다. 요청 때 돌리면 수십 초 걸리므로 시작할 때
-    # 배경에서 한 번 돌리고 결과를 들고 있는다. 큐 요청은 그것을 기다린다.
-    sweep: Dict[str, Any] = {
-        "state": "준비 중", "done": 0, "total": 0, "pairs": 0, "skipped": 0,
-        "evaluated": 0, "no_match": 0, "rows": [], "error": None, "seconds": 0.0,
-        # 표 4: 노출·구성 위험은 자산 단위이고 권고문과 무관하다
-        "exposures": [], "questions": [],
-    }
-    sweep_ready = threading.Event()
+    # 행동 큐는 전수 계산이 필요하다. 요청 때 돌리면 수십 초 걸리므로 배경에서 돌리고
+    # 결과를 들고 있는다. 큐 요청은 그것을 기다린다.
+    #
+    # **계산은 '세대' 마다 새 기록에 쓴다** (ADR-052 F15). 자산을 넣거나 지우거나 승인된 정책이
+    # 바뀌면 새 세대가 시작되고, 읽는 쪽은 **지금 세대가 끝난 것**으로만 답한다. 옛 세대의
+    # 스레드는 자기 기록에만 쓰므로 새 결과를 덮어쓸 수 없고, 다음 자산에서 스스로 그만둔다.
+    # 그전에는 시작할 때 한 번 돈 결과를 끝까지 들고 있었다 — 계산이 안 끝났거나 저장소가
+    # 바뀐 뒤에도 그것으로 200 을 냈고, 빈 행동 큐는 '할 일 없음' 으로 읽혔다.
+    cond = threading.Condition()
+    # 정책 파일과 저장소의 변경 횟수를 읽고 견주는 일은 한 번에 한 요청만 한다 (ADR-052 F15b). 읽은 순서와
+    # 견주는 순서가 같아야 늦게 도착한 옛 값이 새 세대를 낡은 수로 다시 시작하지 않는다. DB 를 읽는 동안
+    # `cond` 는 쥐지 않는다 — 계산 스레드와 기다리는 요청을 막지 않는다.
+    sync_lock = threading.Lock()
+    live: Dict[str, Any] = {"gen": 0, "sweep": None, "worker": None, "stopped": False}
+    _diff_cache: Dict[Tuple[str, str, str, int], Dict] = {}
 
-    def run_sweep() -> None:
+    def _blank(gen: int, policy, changes: int) -> Dict[str, Any]:
+        return {
+            "gen": gen, "policy": policy, "changes": changes,
+            "state": "계산 중", "done": 0, "total": 0, "pairs": 0, "skipped": 0,
+            "evaluated": 0, "no_match": 0, "rows": [], "error": None, "seconds": 0.0,
+            # 실패의 까닭이 '저장소를 읽지 못했다' 인가 (ADR-052 F44) — 그 자산을 고칠 일이 아니고, 다음 요청이 다시 읽는다
+            "store_unread": False,
+            # 표 4: 노출·구성 위험은 자산 단위이고 권고문과 무관하다
+            "exposures": [], "questions": [],
+        }
+
+    def _unread_sentence(listing) -> Optional[str]:
+        """목록이 읽지 못한 행(`error` 칸 — ADR-052 F23)이 있으면 그 자산들을 말하는 한 문장. 없으면 None.
+
+        그 행을 빼고 계산하면 그 장비는 행동 큐에서 조용히 사라진다 — F12 의 결정과 같이 어느 자산인지 말하고
+        멈춘다. 잘려도 수와 할 일이 남도록 앞에 둔다(실패 문장은 300자에서 자른다)."""
+        unread = [str(r["asset_id"]) for r in listing if r.get("error")]
+        if not unread:
+            return None
+        return ("저장된 자산 %d건을 읽지 못합니다(이유는 /api/assets 의 error 칸) — %s%s"
+                % (len(unread), " · ".join(unread[:5]),
+                   " · 외 %d건" % (len(unread) - 5) if len(unread) > 5 else ""))
+
+    def run_sweep(rec: Dict[str, Any]) -> None:
         import time as _t
         t0 = _t.perf_counter()
+        pol = rec["policy"]                 # 이 세대가 끝까지 쓰는 정책 — 도중에 바뀐 것과 섞지 않는다
+        at = None                           # 지금 보고 있는 자산 — 실패하면 어느 자산인지 말한다
+
+        def superseded() -> bool:
+            return live["gen"] != rec["gen"]
+
         try:
+            if superseded():
+                return
             listing = repo.list()
-            sweep["total"] = len(listing)
+            rec["total"] = len(listing)
+            unread = _unread_sentence(listing)
+            if unread:                      # 그 행을 빼고 답하지 않는다 — 고쳐 넣거나 지우면 다시 계산한다 (F15)
+                raise ValueError(unread)
             rows, pairs, skipped, evaluated, no_match = [], 0, 0, 0, 0
             exposures, questions = [], []
-            sweep["not_yet_published"] = len(advisories) - len(BASE_VIS)
+            rec["not_yet_published"] = len(advisories) - len(BASE_VIS)
             for i, row in enumerate(listing):
-                sweep["done"] = i + 1
+                if superseded():            # 더 새로운 세대가 시작됐다 — 이 결과는 아무도 읽지 않는다
+                    return
+                rec["done"] = i + 1
+                at = row["asset_id"]
                 a = repo.asset(row["asset_id"])
                 if a is None:
                     continue
                 # 표 4 의 노출·구성 위험 — 권고문이 없어도 존재한다
-                ex, qs = find_exposure(a, topology=topo, as_of=as_of)
+                ex, qs = find_exposure(a, topology=topo, as_of=as_of,
+                                       max_hops=pol.max_hops)
                 for f in ex:
                     exposures.append((row, f))
                 questions.extend(qs)
@@ -235,29 +306,189 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                         skipped += 1
                         continue
                     evaluated += 1
-                    d = decide_applicability(a, adv, as_of=as_of)
+                    d = decide_applicability(a, adv, as_of=as_of,
+                                             freshness_days=pol.freshness_days)
                     if d.status == "no_known_match":
                         no_match += 1
                         continue
                     rows.append((row, a, d, adv))
-            # 같은 사실이 CVE 쪽 H02 의 근거로도 쓰였으면 서로를 가리키게 한다
-            h02_assets = {r["asset_id"] for r, _a, d, _adv in rows
-                          if "H02" in _priority_rules(_a, d)}
+            # 같은 사실이 CVE 쪽 H02 의 근거로도 쓰였으면 서로를 가리키게 한다. 이 단계도 자산마다 판정한다 —
+            # 여기서 죽어도 어느 자산인지 말한다 (ADR-052 F37 · F45).
+            h02_assets = set()
+            for r, _a, d, _adv in rows:
+                at = r["asset_id"]
+                if "H02" in _priority_rules(_a, d, pol):
+                    h02_assets.add(r["asset_id"])
+            at = None
             exposures = [(r, replace(f, also_raises_cve=(r["asset_id"] in h02_assets)))
                          for r, f in exposures]
-            sweep.update(rows=rows, pairs=pairs, skipped=skipped, evaluated=evaluated,
-                         no_match=no_match, state="완료",
-                         exposures=exposures, questions=questions,
-                         seconds=round(_t.perf_counter() - t0, 1))
+            with cond:
+                rec.update(rows=rows, pairs=pairs, skipped=skipped, evaluated=evaluated,
+                           no_match=no_match, state="완료",
+                           exposures=exposures, questions=questions,
+                           seconds=round(_t.perf_counter() - t0, 1))
+                cond.notify_all()
         except Exception as exc:                      # 실패해도 서버는 살아 있어야 한다
-            sweep.update(state="실패", error=str(exc)[:300])
+            why = str(exc)
+            unread = isinstance(exc, StoreReadError)
+            if unread:
+                # 저장소가 행을 돌려주지 못했다 (ADR-052 F44). 그전에는 그 읽기가 0행이어서 여기 오지 않고 '완료' 였다 —
+                # 자산 없이. 그 자산의 본문 탓이 아니므로 '고쳐 넣으라' 고 하지 않는다.
+                if at is not None:
+                    why = "%s (자산 %s 을(를) 읽던 중)" % (why, at)
+            elif at is not None and str(at) not in why:   # 모르는 method 는 스스로 자산을 말한다 (F12)
+                why = "자산 %s 을(를) 읽거나 판정하지 못했습니다 (%s: %s)" % (at, type(exc).__name__, why)
+            with cond:
+                rec.update(state="실패", error=why[:300], store_unread=unread)
+                cond.notify_all()
+
+    def _worker() -> None:
+        # 계산 스레드는 한 번에 하나다. 도는 중에 새 세대가 생기면 하던 것을 그만두고 **가장 새 세대**로
+        # 넘어간다 — 연달아 쓴 스무 번이 계산 스무 번이 되지 않는다.
+        try:
+            while True:
+                with cond:
+                    rec = live["sweep"]
+                    if live["stopped"] or rec["state"] != "계산 중":
+                        live["worker"] = None
+                        return
+                run_sweep(rec)
         finally:
-            sweep_ready.set()
+            with cond:
+                if live["worker"] is threading.current_thread():
+                    live["worker"] = None
 
-    threading.Thread(target=run_sweep, name="otai-sweep", daemon=True).start()
+    def _start_generation(changes: int) -> None:
+        """새 세대의 전수 계산을 시작한다. `cond` 를 쥔 채로 부른다.
 
-    app = FastAPI(title="OT 자산 취약점 관리", docs_url="/api/docs", redoc_url=None)
+        `changes` 는 **목록을 읽기 전에** DB 에서 읽어 둔 변경 횟수다. 그 뒤에 들어온 쓰기는 이 세대가
+        봤을 수도 못 봤을 수도 있지만 수가 달라져 있으므로 다음 요청이 다시 계산한다 — 못 본 쓰기를
+        본 것으로 치는 일은 없다.
+        """
+        live["gen"] += 1
+        live["sweep"] = _blank(live["gen"], CTX["policy"], changes)
+        _diff_cache.clear()                 # 시점 비교도 저장소 · 정책이 바뀌면 다시 계산한다
+        if live["worker"] is None:
+            live["worker"] = threading.Thread(target=_worker, name="otai-sweep", daemon=True)
+            live["worker"].start()
+
+    def _stop_sweep() -> None:
+        """저장소를 닫기 전에: 돌고 있는 계산을 그만두게 하고 끝나기를 기다린다."""
+        with cond:
+            live["stopped"] = True
+            live["gen"] += 1                # 어느 기록의 세대도 아니다 — 계산이 다음 자산에서 그만둔다
+            worker = live["worker"]
+        if worker is not None:
+            worker.join(timeout=60)
+
+    # 계산 스레드가 쓰는 중인 SQLite 연결을 닫으면 프로세스가 죽는다 (실측) — 닫기 전에 멈춘다.
+    repo.before_close.append(_stop_sweep)
+
+    def _sync(*, quiet: bool = False) -> None:
+        """승인된 정책과 저장소가 지금 세대가 본 것과 같은지 보고, 다르면 새 세대를 시작한다.
+
+        `/api/` 요청마다 앞뒤로 한 번씩 부른다 — 앞은 읽는 요청이 낡은 계산을 받지 않게, 뒤는
+        방금 쓴 요청이 곧바로 다시 계산을 시작하게. 정책은 **파일을 다시 읽어** 견준다: 서버를
+        띄워 둔 채 `otai policy approve` · `rollback` 한 것이 다음 요청부터 닿는다. 저장소는
+        **DB 의 변경 횟수를 다시 읽어** 견준다: 다른 프로세스 · 다른 연결이 넣거나 지운 것도 다음
+        요청부터 닿는다 (ADR-052 F15b). 읽지 못하면 '바뀌지 않았다' 로 치지 않는다 — `StoreUnread`.
+
+        **저장소를 읽지 못해 실패한 계산은 다음 요청이 다시 시작한다** (ADR-052 F44 · 요청의 앞에서만). 그 실패는 저장소나
+        정책이 바뀌어야 풀리는 것이 아니다 — 잠깐의 잠금이면 다시 읽으면 된다. 들고 있으면 누가 쓸 때까지 503 이다.
+        """
+        with sync_lock:
+            try:
+                pol = active_policy(policy_dir)
+                try:
+                    changes = repo.changes
+                except Exception as exc:
+                    raise StoreUnread("%s: %s" % (type(exc).__name__, exc)) from exc
+            except Exception:
+                if quiet:
+                    return
+                raise
+            with cond:
+                rec = live["sweep"]
+                if pol.version != CTX["policy"].version:
+                    CTX["policy"] = pol
+                read_again = rec["state"] == "실패" and rec["store_unread"] and not quiet
+                if rec["policy"].version != pol.version or rec["changes"] != changes or read_again:
+                    _start_generation(changes)
+
+    def _in_step(request: Request):
+        # 화면 파일(/ · /app.js)은 정책과 무관하다 — 정책이 깨져도 화면은 떠서 이유를 보여 줘야 한다.
+        if not request.url.path.startswith("/api/"):
+            yield
+            return
+        try:
+            _sync()
+        except StoreUnread as exc:
+            # 저장소가 바뀌었는지 알 수 없다(다른 프로세스가 DB 를 잠갔다 등). 모르는 채로 지금 계산을
+            # 답으로 내지 않는다 (ADR-052 F15b).
+            raise HTTPException(
+                503, "저장소의 변경 횟수를 읽지 못했습니다 (%s) — 저장소가 바뀌었는지 알 수 없어 답하지 "
+                     "않습니다. 다시 요청하면 다시 읽습니다" % exc)
+        except ValueError as exc:
+            # 띄워 둔 채 승인된 정책이 안전 하한을 어긴다. 옛 정책으로 조용히 답하지 않는다 —
+            # 시작할 때와 같은 문장으로 멈춘다 (ADR-052 F3 · F15).
+            raise HTTPException(503, str(exc))
+        except Exception as exc:
+            # 정책 파일이 깨졌거나 지금 읽을 수 없다(승인 도중일 수도 있다). 이유 없는 500 도,
+            # 옛 정책으로 내는 답도 아니다.
+            raise HTTPException(
+                503, "승인된 정책을 읽지 못했습니다 (%s: %s) — 정책 파일을 확인하거나 "
+                     "`otai policy rollback` 으로 다른 정책을 골라 주세요. 다시 요청하면 다시 읽습니다"
+                     % (type(exc).__name__, exc))
+        try:
+            yield
+        finally:
+            _sync(quiet=True)
+
+    def _sweep_now() -> Dict[str, Any]:
+        """지금 세대의 **끝난** 전수 계산. 안 끝났거나 실패했으면 503 으로 상태와 할 일을 말한다.
+
+        빈 목록으로 답하면 '할 일 없음' · '노출 없음' 으로 읽힌다 — 이 제품이 가장 피하려는 답이다.
+        """
+        with cond:
+            cond.wait_for(lambda: live["sweep"]["state"] != "계산 중", timeout=SWEEP_WAIT_SECONDS)
+            rec = live["sweep"]
+        if rec["state"] == "실패" and rec["store_unread"]:
+            # 읽지 못한 자산을 빼고 답하지 않는다 (ADR-052 F44). 다음 요청의 `_sync` 가 다시 계산을 시작한다.
+            raise HTTPException(
+                503, "전수 계산이 저장소를 읽지 못해 멈췄습니다: %s — 읽지 못한 자산을 빼고 답하지 않습니다. "
+                     "다시 요청하면 다시 읽고 계산합니다" % rec["error"])
+        if rec["state"] == "실패":
+            raise HTTPException(
+                503, "전수 계산에 실패했습니다: %s — 원인을 고치면(그 자산을 고쳐 넣거나 지우면) "
+                     "다시 계산합니다" % rec["error"])
+        if rec["state"] != "완료":
+            raise HTTPException(
+                503, "전수 계산 중입니다 — 자산 %d/%d. 끝나기 전에는 목록을 내지 않습니다. "
+                     "잠시 뒤 다시 요청해 주세요 (진행 상태: /api/ops)" % (rec["done"], rec["total"]))
+        return rec
+
+    _first_changes = repo.changes
+    with cond:
+        _start_generation(_first_changes)
+
+    app = FastAPI(title="OT 자산 취약점 관리", docs_url="/api/docs", redoc_url=None,
+                  dependencies=[Depends(_in_step)])
     app.add_middleware(BoundedBody)
+
+    @app.exception_handler(UnknownMethod)
+    async def _stored_unknown_method(_request, exc):
+        # 이 검사가 생기기 전에 DB 에 들어간 모르는 method (ADR-052 F12). 관측값으로 읽지도,
+        # 이유 없는 500 으로 죽지도 않는다 — 어느 자산의 어떤 값인지 말한다.
+        return JSONResponse(status_code=503,
+                            content={"detail": "저장된 자산을 읽지 못했습니다: %s" % exc})
+
+    @app.exception_handler(StoreReadError)
+    async def _store_unread(_request, exc):
+        # 저장소가 행을 돌려주지 못했다 (ADR-052 F44). 읽은 것만으로 답하면 읽지 못한 자산이 '없는 자산' 이 된다 —
+        # 목록에서 사라지고, 가져오기는 있는 자산을 새 자산으로 보고 덮어쓴다. 이유 없는 500 도 아니다.
+        return JSONResponse(status_code=503, content={
+            "detail": "저장소를 읽지 못했습니다 (%s) — 읽은 것이 전부인지 알 수 없어 답하지 않습니다. "
+                      "다시 요청하면 다시 읽습니다" % exc})
 
     # ---------------------------------------------------------------- 공통
     def _adv(advisory_id: str):
@@ -266,11 +497,77 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 return a
         raise HTTPException(404, "권고문을 찾지 못했습니다: %s" % advisory_id)
 
+    def _stored_asset(asset_id: str):
+        """저장된 자산을 엔진이 읽는 모양으로. 없으면 None. 읽지 못하면 이유 없는 500 이 아니라 자산을 말하는 503 (ADR-052 F23)."""
+        try:
+            return repo.asset(asset_id)
+        except (UnknownMethod, StoreReadError):
+            # 위의 처리기들이 503 으로 바꾼다 — 모르는 method 는 자산과 값을(F12), DB 오류는 저장소를 말한다(F44).
+            # DB 오류를 아래로 보내면 '그 자산을 고쳐 넣거나 지워 주세요' 라는 틀린 안내가 나간다.
+            raise
+        except Exception as exc:
+            # 검사가 생기기 전에 들어온, 엔진이 읽지 못하는 행 — 고쳐 넣거나 지우면 풀린다
+            raise HTTPException(
+                503, "저장된 자산 %s 을(를) 읽지 못했습니다 (%s: %s) — 그 자산을 고쳐 넣거나 지워 주세요"
+                     % (asset_id, type(exc).__name__, " ".join(str(exc).split())[:200]))
+
     def _asset(asset_id: str):
-        a = repo.asset(asset_id)
+        a = _stored_asset(asset_id)
         if a is None:
             raise HTTPException(404, "자산을 찾지 못했습니다: %s" % asset_id)
         return a
+
+    def _when(value, name: str = "as_of", *, required: bool = False) -> str:
+        """요청이 준 시점. 안 주면(빈칸 포함) 서버를 띄울 때의 기준 시점이다. 읽을 수 없으면 400 과 이유 (ADR-052 F42).
+
+        명령줄의 `--as-of` 와 같은 함수(`timeline.check_as_of`)로 읽는다 — 화면과 명령줄이 같은 글자를 같은 날로 읽는다.
+        요청마다 다른 글자를 그대로 받으면 `_at_cache` 가 그 글자마다 한 벌씩 쌓이기도 한다.
+
+        `required` 면 빈칸도 400 이다. 꼭 줘야 하는 시점(`/api/timeline/diff` 의 `before`)을 비웠을 때 서버의 기준
+        시점으로 채우면, 기준 시점을 자기 자신과 견줘 '달라진 것 0건' 이라고 답하게 된다.
+        """
+        if not required and (value is None or value == ""):
+            return CTX["as_of"]
+        try:
+            return check_as_of(value, name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    def _base_only(value, what: str) -> None:
+        """서버를 띄울 때의 기준 시점으로만 답하는 요청이 **다른 시점**을 받았으면 400 이다 (ADR-052 F49).
+
+        행동 큐와 렌즈 미리보기는 배경의 전수 계산(그 기준 시점 하나)을 읽는다. 예전에는 `as_of` 를 받고는
+        쓰지 않았다 — 2월을 물었는데 9월의 목록이 200 으로 나갔다. 요청마다 그 시점으로 전수 계산을 다시 하는
+        쪽(시점 비교가 그렇게 한다 — 느리다)은 고르지 않았다. 말없이 다른 시점으로 답하지 않는 것이 먼저다.
+        비워 두거나 서버의 기준 시점과 같은 값을 주면 전처럼 답한다.
+        """
+        if _when(value) != CTX["as_of"]:
+            raise HTTPException(
+                400, "%s 은(는) 서버를 띄울 때의 기준 시점(%s)으로만 답합니다 — as_of=%s 로는 답하지 않습니다. 다른 "
+                     "시점은 자산별 판정(/api/assets/<id>/findings?as_of=…)이나 시점 비교(/api/timeline/diff?before=…)"
+                     "로 보세요" % (what, CTX["as_of"], value))
+
+    def _judging_failed(asset_id: str, exc: Exception) -> HTTPException:
+        """저장된 자산을 **판정하다가** 죽었다 — 본문은 읽혔지만 잎 값을 엔진이 읽지 못한다 (ADR-052 F45).
+        읽는 단계의 실패(`_stored_asset` · F23)와 같은 답이다: 이유 없는 500 이 아니라 자산과 고치는 길을 말하는 503."""
+        return HTTPException(
+            503, "저장된 자산 %s 을(를) 판정하지 못했습니다 (%s: %s) — 그 자산을 고쳐 넣거나 지워 주세요"
+                 % (asset_id, type(exc).__name__, " ".join(str(exc).split())[:200]))
+
+    def _judges_one_asset(fn):
+        """저장된 자산 하나(`asset_id`)를 엔진으로 판정하는 길에 붙인다 — 그 판정이 죽으면 `_judging_failed` 로 답한다.
+        이미 이유를 말하는 답(`HTTPException`)과 처리기가 따로 있는 것(모르는 method · 저장소 읽기 실패)은 그대로 둔다."""
+        @functools.wraps(fn)
+        def judged(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except (HTTPException, UnknownMethod, StoreReadError):
+                raise
+            except Exception as exc:
+                if kwargs.get("asset_id") is None:
+                    raise
+                raise _judging_failed(kwargs["asset_id"], exc) from exc
+        return judged
 
     _at_cache: Dict[str, Tuple[list, object]] = {}
 
@@ -300,7 +597,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         for adv, ix, _k in vis:
             if not could_match(asset, ix):
                 continue
-            d = decide_applicability(asset, adv, as_of=as_of_v)
+            d = decide_applicability(asset, adv, as_of=as_of_v,
+                                     freshness_days=CTX["policy"].freshness_days)
             it = evaluate_priority(d, asset, kev=kv,
                                    topology=topo if use_topo else None,
                                    lens=lens, policy=CTX["policy"],
@@ -320,9 +618,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             [lifecycle_from_asset(asset.lifecycle_status)]
             + lifecycle_from_advisory(adv, ids, role=role))
 
-    def _priority_rules(asset, d) -> Tuple[str, ...]:
+    def _priority_rules(asset, d, pol) -> Tuple[str, ...]:
         it = evaluate_priority(d, asset, kev=BASE_KEV, topology=topo,
-                               policy=CTX["policy"])
+                               policy=pol)
         return tuple(it.fired_rules)
 
     def _scanned(asset, as_of_v: Optional[str] = None) -> Dict[str, int]:
@@ -371,6 +669,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             "advisory_sha256": d.evidence.get("advisory_sha256"),
             "input_hash": d.input_hash, "as_of": d.as_of,
             "rule_version": d.rule_version, "policy_version": it.policy_version,
+            "priority_engine_version": it.priority_engine_version,
             "lens_score": round(it.lens_score, 3),
         }
 
@@ -417,7 +716,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     def create_asset(body: dict = Body(...)):
         if not body.get("asset_id"):
             raise HTTPException(400, "asset_id 가 필요합니다")
-        repo.put(body, CTX["as_of"])
+        try:
+            repo.put(body, CTX["as_of"])
+        except ValueError as exc:                 # 모르는 method (F12) · 엔진이나 목록이 읽지 못하는 본문 (ADR-052 F23)
+            raise HTTPException(400, str(exc))
         store.log("import_applied", as_of=CTX["as_of"], actor="web",
                   subject=body["asset_id"], detail={"via": "POST /api/assets"})
         return {"asset_id": body["asset_id"], "level": completeness(body)}
@@ -437,11 +739,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             repo.delete(aid)
         store.log("demo_assets_purged", as_of=CTX["as_of"], actor="web",
                   detail={"count": len(gone)})
-        # 저장소가 바뀌었으니 전수 계산 결과는 더 이상 맞지 않는다.
-        sweep.update(rows=[], pairs=0, skipped=0, evaluated=0, no_match=0,
-                     total=repo.count(), state="다시 계산 필요", seconds=0.0)
+        # 저장소가 바뀌었다 — 요청이 끝나면 `_sync` 가 남은 자산으로 다시 계산을 시작한다 (ADR-052 F15).
         return {"deleted": len(gone), "remaining": repo.count(),
-                "note": "행동 큐를 다시 채우려면 서버를 다시 시작하세요."}
+                "note": "행동 큐와 노출 목록은 남은 자산으로 다시 계산합니다."}
 
     @app.delete("/api/assets/{asset_id}")
     def del_asset(asset_id: str):
@@ -459,16 +759,27 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         updated = apply_answer(asset, field, value, CTX["as_of"])
         cur = repo.body(asset_id) or {}
         merged = _asset_to_body(updated, cur)
-        repo.put(merged, CTX["as_of"])
+        try:
+            repo.put(merged, CTX["as_of"])
+        except ValueError as exc:                 # 저장소의 문이 본문을 거절했다 — 검사 전에 든 숫자 id 등 (ADR-052 F23)
+            try:
+                check_body(cur)
+            except ValueError:
+                # 관측을 더하기 전의 본문부터 문을 지나지 못한다 — 보낸 관측을 고쳐서는 풀리지 않는다 (ADR-052 F45)
+                raise HTTPException(
+                    400, "%s — 보낸 관측이 아니라 이미 저장된 행이 까닭입니다. 그 자산을 고쳐 넣거나"
+                         "(POST /api/assets) 지운 뒤 다시 보내 주세요" % exc)
+            raise HTTPException(400, str(exc))
         store.append_assertion(asset_id, field, str(value), as_of=CTX["as_of"],
                                source="web", method="manual")
         return {"body": merged, "level": completeness(merged)}
 
     @app.get("/api/assets/{asset_id}/findings")
+    @_judges_one_asset
     def findings(asset_id: str, as_of: str = None, lens: str = "default",
                  topology: bool = True):
+        aov = _when(as_of)
         asset = _asset(asset_id)
-        aov = as_of or CTX["as_of"]
         rows = [_finding_json(d, it, adv) for d, it, adv in
                 _findings(asset, aov, lens, topology)]
         order = {"affected_confirmed": 0, "affected_likely": 1, "candidate": 2,
@@ -476,7 +787,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                  "no_known_match": 6, "not_affected_confirmed": 7, "fixed": 8}
         rows.sort(key=lambda r: (order.get(r["status"], 9), r["advisory_id"]))
         vis, _kv = _at(aov)
-        q = next_question(asset, [a for a, _i, _k in vis], aov)
+        q = next_question(asset, [a for a, _i, _k in vis], aov,
+                          freshness_days=CTX["policy"].freshness_days)
         # 수명주기는 권고문마다 근거가 다를 수 있다 — 가장 강한 것을 대표로 싣는다
         lv_best = None
         for adv, ix, _k in vis:
@@ -508,10 +820,11 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     # ---------------------------------------------------------------- 마인드맵
     @app.get("/api/assets/{asset_id}/mindmap")
+    @_judges_one_asset
     def mindmap(asset_id: str, as_of: str = None):
         """그림 5 — 자산 중심 방사형. 축 7개: 식별·구성요소·취약점·경로·공정영향·조치·증거."""
+        aov = _when(as_of)
         asset = _asset(asset_id)
-        aov = as_of or CTX["as_of"]
         body = repo.body(asset_id) or {}
         rows = _findings(asset, aov)
 
@@ -553,7 +866,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             leaf("vulns", "v_" + adv.advisory_id, "%s %s" % (adv.advisory_id, d.phrase_ko),
                  st, ", ".join(d.cves[:3]))
 
-        reach = evaluate_reachability(topo, asset_id, as_of=aov) if topo else None
+        reach = (evaluate_reachability(topo, asset_id, as_of=aov,
+                                       max_hops=CTX["policy"].max_hops) if topo else None)
         # 삼진 값은 `is` 로 비교한다. `.value == "true"` 는 `Tri.__bool__` 가드를
         # 지나쳐 문자열을 보는 것이고, 타입이 바뀌면 조용히 거짓이 된다 — 그리고
         # 여기서 거짓은 안전하지 않은 방향이다.
@@ -603,9 +917,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     # ---------------------------------------------------------------- 취약점
     @app.get("/api/vulnerabilities/{advisory_id}")
+    @_judges_one_asset
     def vulnerability(advisory_id: str, asset_id: str = None, as_of: str = None):
+        aov = _when(as_of)
         adv = _adv(advisory_id)
-        aov = as_of or CTX["as_of"]
         out: Dict[str, Any] = {
             "advisory_id": adv.advisory_id, "title": adv.title,
             "publisher": adv.publisher_name, "publisher_category": adv.publisher_category,
@@ -625,7 +940,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             })
         if asset_id:
             asset = _asset(asset_id)
-            d = decide_applicability(asset, adv, as_of=aov)
+            d = decide_applicability(asset, adv, as_of=aov,
+                                     freshness_days=CTX["policy"].freshness_days)
             it = evaluate_priority(d, asset, kev=_at(aov)[1], topology=topo,
                                    policy=CTX["policy"],
                                    lifecycle=_lifecycle(asset, adv))
@@ -650,7 +966,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     @app.get("/api/exposures")
     def exposures(asset_id: str = None):
         """표 4 의 노출·구성 위험. 권고문과 무관하게 존재한다."""
-        sweep_ready.wait(timeout=600)
+        sweep = _sweep_now()                # 끝난 · 지금 저장소와 정책에 맞는 계산만 (ADR-052 F12 · F15)
         rows = [(r, f) for r, f in sweep["exposures"]
                 if not asset_id or r["asset_id"] == asset_id]
         order = {"P0": 0, "P?": 1, "P1": 2, "P2": 3, "P3": 4, "P4": 5}
@@ -670,8 +986,6 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     # ---------------------------------------------------------------- 행동 큐
     # ------------------------------------------------------------ 시간 축
-    _diff_cache: Dict[Tuple[str, str, str], Dict] = {}
-
     def _rows_at(as_of_v: str):
         """그 시점 기준 전수 판정. 비교에 쓸 최소 필드만 만든다.
 
@@ -680,25 +994,37 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         """
         vis, kv = _at(as_of_v)
         out, fog = [], []
-        for row in repo.list():
-            a = repo.asset(row["asset_id"])
+        listing = repo.list()
+        unread = _unread_sentence(listing)
+        if unread:                          # 그 행을 빼고 비교하지 않는다 (ADR-052 F23)
+            raise HTTPException(503, unread + " — 고쳐 넣거나 지우면 다시 비교합니다")
+        for row in listing:
+            a = _stored_asset(row["asset_id"])
             if a is None:
                 continue
-            for adv, ix, k in vis:
-                if not could_match(a, ix):
-                    continue
-                d = decide_applicability(a, adv, as_of=as_of_v)
-                if d.status == "no_known_match":
-                    continue
-                it = evaluate_priority(d, a, kev=kv, topology=topo,
-                                       policy=CTX["policy"],
-                                       lifecycle=_lifecycle(a, adv))
-                out.append({"asset_id": row["asset_id"], "advisory_id": adv.advisory_id,
-                            "bucket": it.bucket, "status": d.status,
-                            "zone": row.get("zone"), "title": adv.title})
-                if not k.certain:
-                    fog.append((row["asset_id"], adv.advisory_id))
+            try:
+                _rows_of(row, a, vis, kv, as_of_v, out, fog)
+            except Exception as exc:        # 그 자산을 판정하다 죽었다 — 빼고 비교하지 않는다 (ADR-052 F45)
+                raise _judging_failed(row["asset_id"], exc) from exc
         return out, fog
+
+    def _rows_of(row, a, vis, kv, as_of_v: str, out: list, fog: list) -> None:
+        """자산 하나의 그 시점 판정을 `out` · `fog` 에 더한다 (`_rows_at` 의 안쪽)."""
+        for adv, ix, k in vis:
+            if not could_match(a, ix):
+                continue
+            d = decide_applicability(a, adv, as_of=as_of_v,
+                                     freshness_days=CTX["policy"].freshness_days)
+            if d.status == "no_known_match":
+                continue
+            it = evaluate_priority(d, a, kev=kv, topology=topo,
+                                   policy=CTX["policy"],
+                                   lifecycle=_lifecycle(a, adv))
+            out.append({"asset_id": row["asset_id"], "advisory_id": adv.advisory_id,
+                        "bucket": it.bucket, "status": d.status,
+                        "zone": row.get("zone"), "title": adv.title})
+            if not k.certain:
+                fog.append((row["asset_id"], adv.advisory_id))
 
     #: 종류마다 몇 건까지 실어 보내는가. 전체를 그냥 자르면 이름순으로 잘려서
     #: 뒤쪽 자산이 통째로 사라지고, 화면에서 종류를 골라도 빈 목록이 나온다.
@@ -726,12 +1052,16 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         화면이 이 문장을 그대로 말한다.
 
         두 번 전수 계산하므로 느리다. 시작할 때 돌리지 않고 눌렀을 때만 돈다.
-        정책이 바뀌면 결과가 달라지므로 캐시 키에 정책 버전을 넣는다.
+        배경의 전수 계산은 읽지 않는다 — 저장소를 그때 다시 읽어 판정하고 결과를 기억해 둔다.
+        정책이나 저장소가 바뀌면 결과가 달라지므로 기억해 둔 것의 열쇠에 정책 버전과 저장소의
+        변경 횟수를 넣는다 (ADR-052 F15 — 그전에는 자산을 넣은 뒤에도 옛 비교를 그대로 냈다).
         """
-        aft = after or CTX["as_of"]
+        before, aft = _when(before, "before", required=True), _when(after, "after")
         if before > aft:
             raise HTTPException(400, "앞 시점이 뒤 시점보다 늦습니다")
-        key = (before, aft, CTX["policy"].version)
+        # 이 요청의 `_sync` 가 방금 DB 에서 읽어 견준 수다 (F15b) — 여기서 다시 읽지 않는다. 정책의 판은 잠금 밖에서 읽고
+        # 아래 계산은 줄마다 `CTX["policy"]` 를 다시 읽는다 — 계산 도중에 정책이 바뀌면 섞인다 (알려진 결함 F80).
+        key = (before, aft, CTX["policy"].version, live["sweep"]["changes"])
         hit = _diff_cache.get(key)
         if hit is not None:
             return hit
@@ -763,6 +1093,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                       "것' 입니다.",
             "seconds": round(_t.perf_counter() - t0, 1),
             "policy_version": CTX["policy"].version,
+            # 등급의 변화를 말하는 출력이다 — 엔진의 판을 정책의 판 옆에 싣는다 (ADR-052 F19 · F19b)
+            "priority_engine_version": PRIORITY_ENGINE_VERSION,
         }
         _diff_cache[key] = out
         return out
@@ -772,16 +1104,15 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 as_of: str = None, topology: bool = True):
         # 적용성 판정은 스윕이 이미 끝냈다. 여기서는 관점(lens)과 경로 반영만
         # 다시 계산한다 — 그 둘은 값이 싸고 요청마다 달라진다.
-        sweep_ready.wait(timeout=600)
-        if sweep["state"] == "실패":
-            raise HTTPException(503, "전수 계산에 실패했습니다: %s" % sweep["error"])
+        _base_only(as_of, "행동 큐")     # 읽을 수 없는 as_of 도, 서버의 기준 시점과 다른 as_of 도 400 이다
+        sweep = _sweep_now()
         items = []
         for row, asset, d, adv in sweep["rows"]:
             if zone and row["zone"] != zone:
                 continue
             it = evaluate_priority(d, asset, kev=BASE_KEV,
                                    topology=topo if topology else None,
-                                   lens=lens, policy=CTX["policy"],
+                                   lens=lens, policy=sweep["policy"],
                                    lifecycle=_lifecycle(asset, adv))
             items.append((it, _finding_json(d, it, adv), row))
         ordered = sort_queue([i for i, _, _ in items])
@@ -821,16 +1152,22 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         payload = actions(bucket=bucket, lens=lens, zone=zone)
         buf = _io.StringIO()
         w = _csv.writer(buf)
+        # 끝의 두 열은 무엇으로 매긴 등급인지다 — 앞의 열 11개는 이름 · 순서 그대로 둔다 (ADR-052 F19b)
         w.writerow(["등급", "자산", "구역", "공장", "식별 완성도", "권고문",
-                    "판정", "강제규칙", "KEV", "확정 시 최소", "기준 시점"])
+                    "판정", "강제규칙", "KEV", "확정 시 최소", "기준 시점",
+                    "정책 버전", "우선순위 엔진"])
+        from .safeio import sanitize_csv_row
         for it in payload["items"]:
-            w.writerow([it.get("bucket", ""), it.get("asset_id", ""),
-                        it.get("zone", ""), it.get("factory", ""),
-                        it.get("level", ""), it.get("advisory_id", ""),
-                        it.get("status_ko") or it.get("status", ""),
-                        ", ".join(it.get("fired_rules") or ()),
-                        ", ".join((it.get("kev_cves") or ())[:3]),
-                        it.get("floor_if_confirmed") or "", CTX["as_of"]])
+            # 수식으로 읽힐 수 있는 칸을 무해화한다 — 보고서 CSV 와 같은 규칙 (ADR-052 F4)
+            w.writerow(sanitize_csv_row(
+                [it.get("bucket", ""), it.get("asset_id", ""),
+                 it.get("zone", ""), it.get("factory", ""),
+                 it.get("level", ""), it.get("advisory_id", ""),
+                 it.get("status_ko") or it.get("status", ""),
+                 ", ".join(it.get("fired_rules") or ()),
+                 ", ".join((it.get("kev_cves") or ())[:3]),
+                 it.get("floor_if_confirmed") or "", CTX["as_of"],
+                 it.get("policy_version") or "", it.get("priority_engine_version") or ""]))
         body = "﻿" + buf.getvalue()
         name = "otai-actions-%s.csv" % CTX["as_of"]
         return Response(content=body.encode("utf-8"),
@@ -841,16 +1178,23 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     # ---------------------------------------------------------------- 경로
     @app.get("/api/graphs/attack-paths")
     def attack_paths(asset_id: str, as_of: str = None):
+        aov = _when(as_of)
         if topo is None:
             return {"available": False, "reason": "토폴로지가 로드되지 않았습니다"}
-        aov = as_of or CTX["as_of"]
         node = topo.node_for_asset(asset_id)
         if node is None:
             return {"available": False,
                     "reason": "이 자산은 토폴로지에 없습니다 — 도달 불가로 단정하지 않고 미상으로 둡니다"}
-        paths = find_paths(topo, node.node_id, as_of=aov)
-        blocks = blocking_candidates(topo, [node.node_id], as_of=aov, top=5)
+        hops = CTX["policy"].max_hops
+        paths = find_paths(topo, node.node_id, as_of=aov, max_hops=hops)
+        blocks = blocking_candidates(topo, [node.node_id], as_of=aov, top=5, max_hops=hops)
+        # 목록이 전부가 아닐 때만 싣는다 — "paths": [] 가 '경로 없음' 으로 읽히지 않게 (ADR-052 F18)
+        note = search_note(paths)
+        cut = {} if note is None else {"search": {
+            "complete": False, "note": note, "max_hops": hops, "truncated": paths.truncated,
+            "unlisted": [{"entry": e, "hops": h} for e, h in paths.unlisted]}}
         return {
+            **cut,
             "available": True, "node": node.node_id, "label": node.label,
             "warning": topo.provenance.get("warning"),
             "graph": {
@@ -873,7 +1217,10 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                       for p in paths],
             "blocks": [{"edge": b.edge.key, "cut": b.paths_cut,
                         "legit": b.legitimate_flows_broken,
-                        "remaining": b.paths_remaining} for b in blocks],
+                        "remaining": b.paths_remaining,
+                        **({"at_least": True} if b.at_least else {}),
+                        **({"longer_remains": True} if b.longer_remains else {})}
+                       for b in blocks],
         }
 
     # ---------------------------------------------------------------- 증거 비교
@@ -964,18 +1311,16 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     def decisions_preview(body: dict = Body(default={})):
         lens_a = body.get("lens_a", "default")
         lens_b = body.get("lens_b", "security")
-        aov = body.get("as_of") or CTX["as_of"]
+        _base_only(body.get("as_of"), "렌즈 미리보기")
 
         # 적용성 판정은 스윕이 이미 끝냈다. 렌즈마다 다시 돌면 규모에서 18초씩 더 든다.
         # 여기서 다시 계산하는 것은 **우선순위뿐**이고, 그게 이 화면의 요점이다 —
         # 렌즈를 바꿔도 버킷이 안 움직인다는 것을 보이는 것.
-        sweep_ready.wait(timeout=600)
-        if sweep["state"] == "실패":
-            raise HTTPException(503, "전수 계산에 실패했습니다: %s" % sweep["error"])
+        sweep = _sweep_now()
 
         def rank(lens):
             items = [evaluate_priority(d, asset, kev=BASE_KEV, topology=topo,
-                                       lens=lens, policy=CTX["policy"],
+                                       lens=lens, policy=sweep["policy"],
                                        lifecycle=_lifecycle(asset, adv))
                      for _, asset, d, adv in sweep["rows"]]
             return [{"asset_id": i.asset_id, "advisory": i.advisory_id,
@@ -1095,10 +1440,11 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             scan = scan_file(f, _vocabulary(), workdir=tmp, mtime=when)
             found = project_devices(scan)
             existing = {r["asset_id"] for r in repo.list()}
-            rows, created = [], 0
+            rows, created, bodies = [], 0, {}
             for d in found:
                 aid = d.suggested_asset_id()
                 dup = aid in existing
+                bodies[aid] = project_asset(d, scan)
                 rows.append({
                     "asset_id": aid, "order_number": d.order_number,
                     "known_as": d.known_as, "vendor": d.vendor,
@@ -1108,16 +1454,23 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                     "name": d.name, "same_model_count": d.same_model_count,
                     "action": "duplicate" if dup else "create",
                 })
+                if not dup:
+                    # 저장소의 문이 거절할 장비는 미리보기에서 오류다 — 자산대장 가져오기와 같다 (ADR-052 F46)
+                    try:
+                        check_body(bodies[aid])
+                    except ValueError as exc:
+                        rows[-1].update(action="error", message=str(exc))
             if body.get("apply"):
                 picked = set(body.get("pick") or [r["asset_id"] for r in rows])
-                for d, row in zip(found, rows):
-                    if row["action"] != "create" or row["asset_id"] not in picked:
-                        continue
-                    repo.put(project_asset(d, scan), CTX["as_of"])
-                    created += 1
-                store.log("project_file_applied", as_of=CTX["as_of"], actor="web",
-                          detail={"file": name, "sha256": scan.sha256,
-                                  "created": created})
+                # 한 묶음으로 넣고 감사 기록은 올리기 직전에 쓴다 — 중간에 실패하면 자산도 기록도 남지 않는다 (ADR-052 F46)
+                try:
+                    created = repo.put_many(
+                        [bodies[row["asset_id"]] for row in rows
+                         if row["action"] == "create" and row["asset_id"] in picked], CTX["as_of"],
+                        record=lambda n: store.log("project_file_applied", as_of=CTX["as_of"], actor="web",
+                                                   detail={"file": name, "sha256": scan.sha256, "created": n}))
+                except ValueError as exc:         # 미리보기 뒤에 문이 거절했다 — 아무것도 넣지 않았다
+                    raise HTTPException(400, "%s — 아무것도 넣지 않았습니다" % exc)
             else:
                 store.log("project_file_scanned", as_of=CTX["as_of"], actor="web",
                           detail={"file": name, "sha256": scan.sha256,
@@ -1142,48 +1495,78 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     @app.post("/api/assets/import")
     def import_csv(body: dict = Body(...)):
         """CSV 를 미리보기 하거나 적용한다 (FR-ASSET-003). 기본은 dry-run."""
-        text = body.get("csv") or ""
+        # `csv` 는 CSV 내용을 담은 글자여야 한다 — 글자가 아닌 값 · UTF-8 로 쓸 수 없는 글자(짝 없는 서러게이트)는
+        # 임시 파일에 쓰기 전에 이유를 말하며 거절한다 (ADR-052 F23). 그전에는 500 이었다. 없거나 null 이면 0행이다.
+        text = body.get("csv")
+        if text is None:
+            text = ""
+        if not isinstance(text, str):
+            kind = {bool: "참/거짓", int: "숫자", float: "숫자", list: "목록", dict: "객체"}.get(type(text), type(text).__name__)
+            raise HTTPException(400, "csv 는 CSV 내용을 담은 글자여야 합니다 (받은 것: %s)" % kind)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise HTTPException(400, "csv 의 %d번째 글자를 UTF-8 로 쓸 수 없습니다 (%s) — 짝이 맞지 않는 "
+                                     "서러게이트는 글자가 아닙니다" % (exc.start + 1, exc.reason))
         apply_it = bool(body.get("apply"))
         import tempfile
+        # newline="" — 받은 글자를 그대로 쓴다. 기본값이면 Windows 에서 줄바꿈이 다시 바뀐다 (ADR-052 F8).
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
-                                         encoding="utf-8") as f:
+                                         encoding="utf-8", newline="") as f:
             f.write(text)
             tmp = f.name
+        # 근거 id 는 **올린 내용의 지문**에서 만든다 (ADR-052 F16). 임시 파일 이름에서 만들면 같은 CSV 를
+        # 올릴 때마다 자산 본문이 달라지고, 미리보기가 보여 준 id 와 적용해서 저장된 id 가 다르며,
+        # 그 id 가 가리키는 파일은 이미 지워져 없다. 같은 지문을 감사 기록에 남겨 id 에서 올린 기록을 찾는다.
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         try:
             rep = build_report(tmp, body.get("mapping"),
-                               existing_ids=[r["asset_id"] for r in repo.list()])
+                               existing_ids=[r["asset_id"] for r in repo.list()],
+                               source_stem="web-" + digest[:12])
         except UnsafeInput as exc:
             raise HTTPException(400, str(exc))
         finally:
             Path(tmp).unlink(missing_ok=True)
+        # 저장소의 문이 거절할 행은 **미리보기에서** 오류다 (ADR-052 F46) — '만들 자산' 이라고 보인 행은 적용하면 들어간다.
+        # 그전에는 미리보기가 '생성' 이라 한 행에서 적용이 500 으로 죽었고 그 앞의 행만 들어가 있었다.
+        for r in rep.results:
+            if r.action == "create" and r.asset:
+                try:
+                    check_body(r.asset)
+                except ValueError as exc:
+                    r.action, r.message = "error", str(exc)
+                    rep.created -= 1
+                    rep.errors += 1
 
         result = {
             "rows": rep.rows, "created": rep.created, "duplicates": rep.duplicates,
             "errors": rep.errors, "unmapped": rep.unmapped_headers,
             "mapping": rep.mapping, "sanitized": rep.sanitized_count,
-            "applied": False,
+            "applied": False, "csv_sha256": digest,
             "preview": [{"line": r.line, "asset_id": r.asset_id, "action": r.action,
                          "message": r.message, "asset": r.asset} for r in rep.results],
         }
         if apply_it:
-            n = 0
-            for r in rep.results:
-                if r.action == "create" and r.asset:
-                    repo.put(r.asset, CTX["as_of"])
-                    n += 1
-            store.log("import_applied", as_of=CTX["as_of"], actor="web",
-                      detail={"created": n})
+            # 한 묶음으로 넣고 감사 기록은 올리기 직전에 쓴다 — 중간에 실패하면 자산도 기록도 남지 않는다 (ADR-052 F46)
+            try:
+                n = repo.put_many(
+                    [r.asset for r in rep.results if r.action == "create" and r.asset], CTX["as_of"],
+                    record=lambda n: store.log("import_applied", as_of=CTX["as_of"], actor="web",
+                                               detail={"created": n, "csv_sha256": digest}))
+            except ValueError as exc:             # 미리보기 뒤에 문이 거절했다(그 사이 저장소가 바뀌었다) — 아무것도 넣지 않았다
+                raise HTTPException(400, "%s — 아무것도 넣지 않았습니다" % exc)
             result["applied"] = True
             result["created"] = n
         else:
             store.log("import_dry_run", as_of=CTX["as_of"], actor="web",
-                      detail={"rows": rep.rows})
+                      detail={"rows": rep.rows, "csv_sha256": digest})
         return result
 
     # ---------------------------------------------------------------- 운영 콘솔
     @app.get("/api/ops")
     def ops():
         kevp = find_snapshot()
+        sweep = live["sweep"]               # 지금 세대의 기록 — 기다리지 않고 상태를 그대로 보여 준다
         return {
             "sources": [
                 {"name": "CSAF 권고문", "count": len(advisories), "unit": "건",
@@ -1258,15 +1641,13 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     #
     # **빌드가 있는지는 요청 때마다 본다.** 앱을 만들 때 한 번 보고 굳히면, 서버를
     # 켠 채 `npm run build` 를 했을 때 `/` 는 `/ui/` 로, `/ui/` 는 `/` 로 보내
-    # 끝없이 돈다. `/` 와 `/ui` 가 `_ui_built()` 하나만 묻는다.
-    def _ui_built() -> bool:
-        return (DIST / "index.html").is_file()
+    # 끝없이 돈다. `/` 와 `/ui` 가 모듈의 `ui_built()` 하나만 묻는다.
 
     # `check_dir=False` — 아직 없는 디렉터리로도 만들 수 있고 요청 때 파일을 찾는다.
     _ui_static = StaticFiles(directory=str(DIST), html=True, check_dir=False)
 
     async def ui(scope, receive, send):
-        if scope["type"] == "http" and not _ui_built():
+        if scope["type"] == "http" and not ui_built():
             # 빌드가 없으면 /ui 는 404 였다 — README 를 보고 온 사람이 첫 화면에서
             # 막힌다. 폴백(UMD) 화면이 있는 / 로 보낸다. 해시 경로는 그대로 살아남는다.
             await RedirectResponse("/")(scope, receive, send)
@@ -1281,7 +1662,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     @app.get("/")
     def index():
-        if _ui_built():
+        if ui_built():
             return RedirectResponse("/ui/")
         return FileResponse(str(WEB / "index.html"))
 

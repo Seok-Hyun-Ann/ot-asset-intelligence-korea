@@ -30,6 +30,16 @@
   },
   {
    "advisory_id": "ICSA-26-036-02",
+   "after": "P?",
+   "after_status": "stale",
+   "asset_id": "melsec-iqr-stale",
+   "before": null,
+   "before_status": null,
+   "kind": "새로 생김",
+   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
+  },
+  {
+   "advisory_id": "ICSA-26-036-02",
    "after": "P1",
    "after_status": "insufficient_information",
    "asset_id": "melsec-iqr-eol-remote",
@@ -63,16 +73,6 @@
    "after": "P3",
    "after_status": "insufficient_information",
    "asset_id": "melsec-iqr-fwunknown",
-   "before": null,
-   "before_status": null,
-   "kind": "새로 생김",
-   "why": "이 시점 뒤에 나온 권고문이 이 장비에 걸렸습니다"
-  },
-  {
-   "advisory_id": "ICSA-26-036-02",
-   "after": "P3",
-   "after_status": "stale",
-   "asset_id": "melsec-iqr-stale",
    "before": null,
    "before_status": null,
    "kind": "새로 생김",
@@ -136,6 +136,7 @@
   "비교 불가"
  ],
  "policy_version": "policy/91b69293f2a4",
+ "priority_engine_version": "priority/1.1.0",
  "rows": {
   "after": 11,
   "before": 0

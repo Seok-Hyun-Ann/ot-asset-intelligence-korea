@@ -14,6 +14,11 @@ data/csaf/siemens/
 data/attack/
 out/
 
+# `otai ask` 가 저장한 장비(기본 out/assets/)는 사용자의 실제 설비 정보다 — 커밋하지 않는다 (ADR-052 F24).
+# 위의 out/ 가 이미 무시하지만, out/ 규칙을 풀더라도 이 자리는 남도록 따로 적는다. 이 줄은 **저장소 루트의** out/assets 만
+# 가리킨다(가운데에 / 가 있는 무늬는 이 파일의 폴더에 묶인다) — 하위 폴더에서 `otai ask` 를 돌려 생긴 out/assets 는 위의 out/ 이 무시한다.
+out/assets/
+
 # 번들 서명 비밀키는 절대 커밋하지 않는다 (ADR-018)
 *.key
 signing.key
@@ -42,6 +47,11 @@ fixtures/assets-scale/
 # - KEV 2026.09.08: 코드는 최신 스냅샷만 쓴다. 과거 판정 재현용으로 로컬 보관
 *.docx
 data/kev/2026.09.08/
+
+# 받은 KEV 스냅샷. `scripts/fetch_advisories.py` 가 받을 때마다 `data/kev/<카탈로그 버전>/` 을
+# 새로 만든다. 판정 재현의 기준인 2026.09.10 하나만 커밋하고 나머지는 각자 받는다.
+data/kev/*/
+!data/kev/2026.09.10/
 
 # 테스트와 검증 스크립트는 공개한다 (2026-12-01 — 테스트·CI 를 함께 올린다).
 

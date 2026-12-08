@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from .safeio import bounded_json_loads
+from .safeio import InputError, bounded_json_loads
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, FrozenSet, Optional, Tuple
+
+from .timeline import day_of
 
 
 @dataclass(frozen=True)
@@ -64,12 +66,19 @@ def load_kev(path) -> KevCatalog:
         cid = v.get("cveID")
         if not cid:
             continue
+        added = v.get("dateAdded", "")
+        if added not in ("", None) and day_of(added) is None:
+            # 오타는 오류, 빈칸은 미확인 (ADR-052 F42). 등재일은 '그 시점에 알려져 있었나' 를 가른다 —
+            # 읽을 수 없는 날짜를 글자로 견주면 그 항목이 들어갈지 빠질지가 우연이 된다.
+            raise InputError("KEV 항목 %s 의 dateAdded 를 날짜로 읽을 수 없습니다: %r — 2026-09-11 처럼 적혀 있어야 "
+                             "합니다. 등재일을 모르면 비워 두세요 (기준 시점과 무관하게 남깁니다) (%s)"
+                             % (cid, added, path.name))
         entries[cid] = KevEntry(
             cve_id=cid,
             vendor_project=v.get("vendorProject", ""),
             product=v.get("product", ""),
             vulnerability_name=v.get("vulnerabilityName", ""),
-            date_added=v.get("dateAdded", ""),
+            date_added=added or "",
             due_date=v.get("dueDate"),
             known_ransomware=v.get("knownRansomwareCampaignUse"),
         )

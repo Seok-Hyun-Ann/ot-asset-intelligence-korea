@@ -15,11 +15,13 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .safeio import bounded_json_load
+from .safeio import InputError, bounded_json_load, json_bool, json_purdue_level
 
 OBSERVED = "observed"
 INFERRED = "inferred"
@@ -96,6 +98,51 @@ class Topology:
     source_path: str = ""
     _out: Optional[Dict[str, Tuple[Edge, ...]]] = None
     _in: Optional[Dict[str, Tuple[Edge, ...]]] = None
+    #: 내용의 지문을 한 번 계산해 둔 것. 생성자가 받지 않는다 — `dataclasses.replace` 로 만든 사본이
+    #: 옛 지문을 물려받지 않게 한다.
+    _sha256: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+
+    # ---- 내용의 지문 -----------------------------------------------------
+    @property
+    def sha256(self) -> str:
+        """**읽은 내용**의 지문 — 우선순위 지문(`priority_input_hash`)에 들어간다 (ADR-052 F22).
+
+        파일 이름(`source_path`)은 넣지 않는다. 이름만 적던 때에는 같은 이름으로 내용을 고친
+        토폴로지가 같은 지문에 다른 등급을 냈다. 넣는 것은 엔진이 읽어 들인 것 전부다:
+
+          · 노드마다 모든 칸 (id · 종류 · Purdue 레벨 · 구역 · 이름표 · 자산 · 안전 중요도 · 진입점 · 근거 · 제조사 단서)
+          · 엣지마다 모든 칸 (양 끝 · 관계 · 상태 · 프로토콜 · 포트 · 요구/부여 능력 · 통제 · 정상 통신 · 근거)
+          · 출처(`provenance`) 전부 — '연결 목록이 전부가 아니다' 같은 선언이 '아니오' 를 '모름' 으로 바꾼다
+
+        파일의 바이트가 아니라 읽은 값으로 만든다. 그래서 노드 · 엣지를 적은 순서, 들여쓰기,
+        읽을 때 버려지는 키(최상위의 `_설명` 등 — `load_topology` 가 싣지 않는 것)는 지문을 움직이지 않고,
+        코드로 만든 토폴로지(`without()` 의 사본 포함)에도 지문이 있다. 엣지는 내용 순으로 정렬한다 — 같은
+        엣지를 두 번 적으면 두 번 세고, 양 끝과 관계가 같은 엣지 둘은 적은 순서와 무관하다. 근거(`evidence`) ·
+        출처(`provenance`)는 사전을 **통째로** 넣는다 — 엔진이 읽지 않는 키가 그 안에 있어도 지문이 움직인다.
+        값은 JSON 으로 적을 수 있는 것이어야 한다(아니면 `TypeError` — 글자로 바꿔 넣지 않는다).
+
+        한 번 계산해 기억한다. 이 객체의 노드 · 엣지는 만든 뒤에 바꾸지 않는다(`without()` 은 새 객체를
+        만든다) — 바꾸는 코드를 넣으면 이 값도 다시 계산하게 해야 한다.
+        """
+        if self._sha256 is None:
+            nodes = [{"node_id": n.node_id, "node_type": n.node_type, "purdue_level": n.purdue_level,
+                      "zone": n.zone, "label": n.label, "asset_id": n.asset_id,
+                      "safety_criticality": n.safety_criticality, "is_entry_point": n.is_entry_point,
+                      "evidence": n.evidence, "vendor_hint": n.vendor_hint}
+                     for _, n in sorted(self.nodes.items())]
+            edges = sorted(
+                json.dumps({"src": e.src, "dst": e.dst, "edge_type": e.edge_type, "status": e.status,
+                            "protocol": e.protocol, "port": e.port, "requires": list(e.requires),
+                            "grants": list(e.grants), "controls": list(e.controls),
+                            "legitimate": e.legitimate, "evidence": e.evidence},
+                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                for e in self.edges)
+            # `default=str` 을 주지 않는다 — JSON 이 아닌 값(객체 · 날짜 · 집합)을 글자로 바꿔 지문을 만들면, 그 글자가
+            # 실행마다 다른 값(메모리 주소 · 집합의 순서)일 때 같은 내용이 다른 지문을 받는다. 그런 값은 TypeError 로 멈춘다.
+            blob = json.dumps({"nodes": nodes, "edges": edges, "provenance": self.provenance},
+                              ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            self._sha256 = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+        return self._sha256
 
     # ---- 인덱스 ----------------------------------------------------------
     def _build_index(self):
@@ -166,6 +213,29 @@ def unknown_level_nodes(topo: "Topology") -> Tuple[Node, ...]:
                         key=lambda n: n.node_id))
 
 
+def _criticality(n: dict, source: str) -> Optional[str]:
+    """노드의 안전 중요도. `safety_criticality` 가 정본이고, `is_critical` 은 그 다른 표기다 (ADR-052 F41).
+
+    `Node.is_critical` 은 `safety_criticality == "high"` 에서 나온다. 그런데 구역 선언(`zonemap`)은
+    한동안 노드에 `is_critical: true` 를 적었고 — 저장소의 4SICS 토폴로지가 그 모양이다 — 이 로더는
+    그 키를 읽지 않았다: 사람이 '안전 중요' 라고 선언한 장비가 말없이 비중요가 되고 H02 가 꺼졌다.
+    그래서 그 키도 읽는다: `true` 는 `"high"`, `false` 는 `"low"`. 두 칸이 서로 어긋나면
+    어느 쪽이 맞는지 짐작하지 않고 돌려보낸다.
+    """
+    declared = n.get("safety_criticality")
+    if "is_critical" not in n:
+        return declared
+    flag = json_bool(n, "is_critical", "노드 '%s'" % n["node_id"], source)
+    if declared in (None, ""):
+        return "high" if flag else "low"
+    if flag != (declared == "high"):
+        raise InputError(
+            "노드 '%s' 의 is_critical(%s)과 safety_criticality(%r)이 어긋납니다 — 둘 중 하나만 적어 주세요 "
+            "(is_critical: true 는 safety_criticality: \"high\" 와 같습니다) (%s)"
+            % (n["node_id"], "true" if flag else "false", declared, source))
+    return declared
+
+
 def load_topology(path) -> Topology:
     path = Path(path)
     # **`safeio` 를 거친다** (ADR-039). 캡처에서 만든 토폴로지를 사용자가 손으로
@@ -177,13 +247,13 @@ def load_topology(path) -> Topology:
         nodes[n["node_id"]] = Node(
             node_id=n["node_id"],
             node_type=n.get("node_type", ""),
-            purdue_level=(None if n.get("purdue_level") is None
-                          else float(n["purdue_level"])),
+            purdue_level=json_purdue_level(n, "purdue_level", "노드 '%s'" % n["node_id"], path.name),
             zone=n.get("zone") or None,
             label=n.get("label", n["node_id"]),
             asset_id=n.get("asset_id"),
-            safety_criticality=n.get("safety_criticality"),
-            is_entry_point=bool(n.get("is_entry_point")),
+            safety_criticality=_criticality(n, path.name),
+            is_entry_point=json_bool(n, "is_entry_point", "노드 '%s'" % n["node_id"],
+                                     path.name),
             evidence=n.get("evidence") or {},
             vendor_hint=n.get("vendor_hint"),
         )
@@ -192,7 +262,12 @@ def load_topology(path) -> Topology:
     for e in data.get("edges", ()):
         status = e.get("status", UNKNOWN)
         if status not in (OBSERVED, INFERRED, UNKNOWN):
-            raise ValueError("알 수 없는 엣지 상태: %r" % status)
+            # 입력이 틀린 것이다 — 프로그램의 결함이 아니다. 한 줄로 파일과 값을 말한다 (ADR-052 O9b)
+            raise InputError(
+                "알 수 없는 엣지 상태: %r (엣지 %s → %s) — 쓸 수 있는 값: %s. 모르면 status 를 "
+                "지워 주세요 (%s 으로 다룹니다) (%s)"
+                % (status, e.get("src"), e.get("dst"), " · ".join((OBSERVED, INFERRED, UNKNOWN)),
+                   UNKNOWN, path.name))
         edges.append(
             Edge(
                 src=e["src"],
@@ -204,7 +279,8 @@ def load_topology(path) -> Topology:
                 requires=tuple(e.get("requires") or ()),
                 grants=tuple(e.get("grants") or ()),
                 controls=tuple(e.get("controls") or ()),
-                legitimate=bool(e.get("legitimate")),
+                legitimate=json_bool(e, "legitimate",
+                                     "엣지 %s → %s" % (e["src"], e["dst"]), path.name),
                 evidence=e.get("evidence") or {},
             )
         )
@@ -212,7 +288,8 @@ def load_topology(path) -> Topology:
     missing = {e.src for e in edges} | {e.dst for e in edges}
     missing -= set(nodes)
     if missing:
-        raise ValueError("엣지가 참조하는 노드가 없습니다: %s" % sorted(missing))
+        raise InputError("엣지가 참조하는 노드가 없습니다: %s — nodes 에 그 노드를 적거나 엣지를 "
+                         "고쳐 주세요 (%s)" % (", ".join(sorted(map(str, missing))), path.name))
 
     return Topology(
         nodes=nodes,

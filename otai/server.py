@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """로컬 입력 서버 — 사용자가 직접 장치를 넣고 판정을 받는다.
 
-    python -m otai ask
+    python -m otai ask --as-of 2026-09-11
 
 **추가 의존성 없음.** 표준 라이브러리 http.server 만 쓴다.
 **127.0.0.1 에만 바인딩한다.** 인증이 없으므로 외부에 열지 않는다 (슬라이스 5 보류 사항).
@@ -28,11 +28,14 @@ from .ask import apply_answer, next_question
 from .csaf import load_advisory
 from .kev import find_snapshot, load_kev
 from .model import Asset, Identity
+from .policy import DEFAULT_POLICY
 from .priority import evaluate_priority
+from .timeline import advisories_at, kev_at
 from .topology import load_topology
 
 STATE = {"advisories": [], "kev": None, "topo": None, "as_of": "2026-09-11",
-         "outdir": Path("fixtures/assets")}
+         # 저장 자리 — `ask --out` 의 기본값과 같다. 커밋된 예시 폴더가 아니라 git 이 무시하는 자리 (ADR-052 F24)
+         "outdir": Path("out/assets"), "policy": DEFAULT_POLICY}
 
 
 def blank_asset(asset_id="new-asset") -> Asset:
@@ -49,10 +52,11 @@ def asset_from_json(d: dict) -> Asset:
 
 def judge(asset: Asset) -> dict:
     as_of = STATE["as_of"]
+    pol = STATE["policy"]          # 다른 명령과 같은 승인된 정책 (ADR-052 F14)
     out = []
     for adv in STATE["advisories"]:
-        d = decide_applicability(asset, adv, as_of=as_of)
-        it = evaluate_priority(d, asset, kev=STATE["kev"], topology=STATE["topo"])
+        d = decide_applicability(asset, adv, as_of=as_of, freshness_days=pol.freshness_days)
+        it = evaluate_priority(d, asset, kev=STATE["kev"], topology=STATE["topo"], policy=pol)
         out.append({
             "advisory": adv.advisory_id,
             "title": adv.title,
@@ -78,7 +82,7 @@ def judge(asset: Asset) -> dict:
              "no_known_match": 6, "not_affected_confirmed": 7, "fixed": 8}
     out.sort(key=lambda r: (order.get(r["status"], 9), r["advisory"]))
 
-    q = next_question(asset, STATE["advisories"], as_of)
+    q = next_question(asset, STATE["advisories"], as_of, freshness_days=pol.freshness_days)
     return {
         "as_of": as_of,
         "judgments": out,
@@ -102,7 +106,11 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def save_asset(asset: Asset) -> str:
-    """입력한 자산을 픽스처 파일로 남긴다 — CLI·테스트로 그대로 흘러간다."""
+    """입력한 자산을 자산 파일로 남긴다 — 기본 자리는 out/assets 이고 git 이 무시한다 (ADR-052 F24).
+
+    사용자의 실제 장비다. 그전에는 커밋된 예시 폴더(fixtures/assets)에 써서 예시와 섞였고(같은 id 면 예시를
+    덮었다) 실수로 커밋될 수 있었다. 저장한 폴더를 `--seed` · `--assets` 로 주면 그대로 쓰인다.
+    """
     aid = asset.asset_id
     if not _SAFE_ID.match(aid):
         raise ValueError("자산 id 는 영문·숫자·.-_ 만, 64자 이내입니다")
@@ -134,7 +142,7 @@ def save_asset(asset: Asset) -> str:
         }
     path = out / (aid + ".json")
     path.write_text(json.dumps(body, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8")
+                    encoding="utf-8", newline="\n")
     return str(path)
 
 
@@ -191,11 +199,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(advisories: List[Path], as_of: str, port: int = 8765,
-          topology: Path = None, outdir: Path = None, open_browser: bool = True) -> int:
-    STATE["advisories"] = [load_advisory(p) for p in advisories]
+          topology: Path = None, outdir: Path = None, open_browser: bool = True,
+          policy=None) -> int:
+    # 기준 시점에 이미 나와 있던 권고문만 쓴다 — 웹 API · 다른 명령과 같은 규칙 (ADR-037 · ADR-052 F49)
+    STATE["advisories"], late = advisories_at([load_advisory(p) for p in advisories], as_of)
     STATE["as_of"] = as_of
+    # 띄울 때마다 다시 정한다 — 앞서 띄운 서버의 정책이 남아 있으면 안 된다.
+    STATE["policy"] = policy or DEFAULT_POLICY
     snap = find_snapshot()
-    STATE["kev"] = load_kev(snap) if snap else None
+    # 기준 시점까지 알려져 있던 KEV 만 쓴다 — CLI·웹 API 와 같은 규칙 (ADR-037)
+    STATE["kev"] = kev_at(load_kev(snap), as_of) if snap else None
     STATE["topo"] = load_topology(topology) if topology else None
     if outdir:
         STATE["outdir"] = Path(outdir)
@@ -206,6 +219,8 @@ def serve(advisories: List[Path], as_of: str, port: int = 8765,
     sys.stdout.write("  권고문 %d건 · KEV %s · 기준 시점 %s\n"
                      % (len(STATE["advisories"]),
                         STATE["kev"].catalog_version if STATE["kev"] else "미로드", as_of))
+    if late:
+        sys.stdout.write("  기준 시점에는 아직 나오지 않은 권고문 %d건은 판정에 넣지 않습니다\n" % len(late))
     sys.stdout.write("  127.0.0.1 에만 열려 있습니다. 인증이 없으므로 외부에 노출하지 마세요.\n")
     sys.stdout.write("  멈추려면 Ctrl+C\n")
     sys.stdout.flush()

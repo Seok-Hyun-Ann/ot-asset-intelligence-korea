@@ -32,7 +32,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "a57d642895738da5d0b3f37d48dc87445046241841b17166cbcf1e43aff58cc5",
+   "input_hash": "12dc0c1b668d4fe371b95399cdb2c85ae3e67220bec4428ca5e509320bf6841a",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -48,12 +48,13 @@
    "pending": [],
    "phrase": "정보 부족",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "강제규칙 H04 발화 (EOL + 원격접속 경계 자산 + 버전 미상) → 최소 P1"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "insufficient_information"
   }
  ],

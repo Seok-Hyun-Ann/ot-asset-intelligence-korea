@@ -96,12 +96,10 @@ def test_report_xlsx_cells(sandbox, golden):
 
 
 def test_render(sandbox, golden):
-    (sandbox / "out").mkdir(exist_ok=True)   # render 는 --out 의 부모 폴더를 만들지 않는다 (알려진 결함 F9 — 0.5단계에서 고친다)
     r = run_cli("render", "--topology", TOPOLOGY, "--target", "plc-fw48",
                 "--out", "out/render.html", "--no-attack", "--as-of", AS_OF)
     assert r.rc == 0, r.err
-    # F8: Windows 에서 CRLF 로 쓰인다 — 고칠 때까지 LF 로 맞춰 비교한다
-    golden("cli/render/plc-fw48.html", (sandbox / "out/render.html").read_bytes().replace(b"\r\n", b"\n"))
+    golden("cli/render/plc-fw48.html", (sandbox / "out/render.html").read_bytes())
     golden("cli/render/plc-fw48.stdout.txt", norm_paths(r.out))
 
 
@@ -109,8 +107,7 @@ def test_topology_from_site(sandbox, golden):
     r = run_cli("topology", "--assets", *ASSET_FILES, "--site", SITE,
                 "--out", "out/topology.json", "--as-of", AS_OF)
     assert r.rc == 0, r.err
-    golden("cli/topology/site-fixtures.json",                       # F8: 위와 같은 이유로 LF 로
-           (sandbox / "out/topology.json").read_bytes().replace(b"\r\n", b"\n"))
+    golden("cli/topology/site-fixtures.json", (sandbox / "out/topology.json").read_bytes())
     golden("cli/topology/site-fixtures.stdout.txt", norm_paths(r.out))
 
 

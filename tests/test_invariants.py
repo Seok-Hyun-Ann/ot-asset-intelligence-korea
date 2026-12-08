@@ -1,7 +1,9 @@
 """② 핵심 규칙 — README '설계에서 양보하지 않은 것' 과 ADR 이 약속한 것.
 
-여기 있는 테스트는 **지금 코드에서 통과한다.** 지금 코드가 어기는 약속은
-test_known_defects.py 에 strict xfail 로 있다 (0.5단계에서 고친다).
+여기 있는 테스트는 **지금 코드에서 통과한다.** 찾아 고친 결함(F1~F24 · F30 · F36 · F37 · F41~F52)이 어기던 약속은
+test_defect_regressions.py 가 지킨다(F10 은 아래 3b 절) (ADR-052). 지금 코드가 어기는 약속은 test_known_defects.py 에
+strict xfail 로 있다 (열린 결함 46개 — 0.5b 에서 고친다. **그 가운데 일곱은 거짓 안전이거나 그쪽이다: 이 파일의 테스트가
+통과한다는 것이 그 경로까지 말하지는 않는다**).
 """
 import ast
 import json
@@ -161,6 +163,148 @@ def test_missing_version_never_compares(raw):
     assert in_range(raw, parse_range("<=48")) is Tri.UNKNOWN
 
 
+# ------------------------------------------------------------------ 3b. 영향 범위 끝과 수정 버전 사이 (F10 · ADR-052)
+# 정답의 출처: ICSA-26-036-02 는 영향 범위를 `<=48`, 조치를 "update firmware version 49 or later" 로 적는다.
+# 48 과 49 사이의 버전(48.1)에 대해 권고문은 아무 말도 하지 않는다 — 말하지 않은 것을 '비영향 확인' 으로 쓰지 않는다.
+def _fw_asset(tmp_path, version, *, base="melsec-iqr-fw49", method="manual"):
+    """예시 자산의 펌웨어 버전만 바꾼 합성 자산. method 는 관측값(manual)으로 명시한다 —
+    설정값(project_file)은 ADR-038 이 이미 '정보 부족' 으로 보내므로 이 규칙을 검사하지 못한다."""
+    from otai.model import load_asset
+    body = support.load_body(asset_path(base))
+    body["asset_id"] = f"t-fw-{version}"
+    for comp in body["components"]:
+        comp["version"] = {"raw": version}
+        comp["method"] = method
+    p = tmp_path / f"fw-{version}-{base}.json"
+    p.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return load_asset(p)
+
+
+def _a1(tmp_path=None, *, drop_fix=False, change=None, name="variant"):
+    """ICSA-26-036-02. change(doc) 를 주면 그렇게 고친 합성 사본을 읽는다 (원문은 건드리지 않는다)."""
+    from otai.csaf import load_advisory
+    if not drop_fix and change is None:
+        return load_advisory(REPO / A1)
+    doc = support.load_body(A1)
+    if drop_fix:
+        for v in doc["vulnerabilities"]:
+            v["remediations"] = [r for r in v["remediations"] if r["category"] != "vendor_fix"]
+    if change is not None:
+        change(doc)
+    p = tmp_path / f"icsa-26-036-02-{'nofix' if drop_fix else name}.json"
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return load_advisory(p)
+
+
+def _bounded_range(doc):
+    """영향 범위에 **시작이 있는** 권고문으로 바꾼다: 4.0 이상 4.2 미만이 영향, 조치는 "4.3 or later".
+    (저장소의 권고문 2건은 전부 `<N` · `<=N` 꼴이라 시작이 없다.)"""
+    def walk(branches):
+        for b in branches or ():
+            if b.get("category") == "product_version_range":
+                b["name"] = "vers:intdot/>=4.0|<4.2"
+            walk(b.get("branches"))
+    walk(doc["product_tree"]["branches"])
+    for v in doc["vulnerabilities"]:
+        for r in v["remediations"]:
+            if r["category"] == "vendor_fix":
+                r["details"] = r["details"].replace("version 49 or later", "version 4.3 or later")
+
+
+def test_f10_version_between_range_end_and_fix_is_not_confirmed_unaffected(tmp_path):
+    from otai.applicability import decide_applicability
+    from otai.priority import evaluate_priority
+    asset = _fw_asset(tmp_path, "48.1")
+    d = decide_applicability(asset, _a1(), AS_OF)
+    assert d.status == "insufficient_information"
+    assert d.next_best_question and "48.1" in d.next_best_question and "49" in d.next_best_question
+    assert any("48.1" in m and "49" in m for m in d.fields["missing"]), d.fields
+    assert evaluate_priority(d, asset).bucket != "P4"          # '종결' 등급으로 가지 않는다
+
+
+@pytest.mark.parametrize("version,status", [
+    ("48", "affected_confirmed"), ("48.0", "affected_confirmed"),          # 범위 안
+    ("49", "not_affected_confirmed"), ("49.0", "not_affected_confirmed"),  # 수정 버전 — 권고문이 말한 값
+    ("50", "not_affected_confirmed"), ("49.1", "not_affected_confirmed"),  # 수정 버전보다 높다
+])
+def test_f10_control_versions_the_advisory_speaks_about_are_unchanged(tmp_path, version, status):
+    """대조군: 권고문이 말한 버전(범위 안 · 수정 버전 이상)의 판정은 그대로다."""
+    from otai.applicability import decide_applicability
+    assert decide_applicability(_fw_asset(tmp_path, version), _a1(), AS_OF).status == status
+
+
+def test_f10_patch_evidence_cannot_make_a_gap_version_fixed(tmp_path):
+    """패치 증거가 있어도 버전이 수정 버전보다 낮으면 '수정 확인' 이 아니다 — 증거와 버전이 서로 어긋난다."""
+    from otai.applicability import decide_applicability
+    patched = _fw_asset(tmp_path, "49", base="melsec-iqr-patched")
+    gap = _fw_asset(tmp_path, "48.1", base="melsec-iqr-patched")
+    assert decide_applicability(patched, _a1(), AS_OF).status == "fixed"          # 대조군
+    assert decide_applicability(gap, _a1(), AS_OF).status == "insufficient_information"
+
+
+def test_f10_without_a_known_fix_version_the_verdict_is_unchanged(tmp_path):
+    """한계를 굳힌다: 권고문에서 수정 버전을 읽지 못하면 틈이 어디까지인지 알 수 없어 예전처럼 판정한다."""
+    from otai.applicability import decide_applicability, fixed_versions
+    adv = _a1(tmp_path, drop_fix=True)
+    assert fixed_versions(adv, "CSAFPID-0001") == ()
+    assert decide_applicability(_fw_asset(tmp_path, "48.1"), adv, AS_OF).status == "not_affected_confirmed"
+
+
+def test_f10_fix_version_comes_from_the_vendor_fix_sentence():
+    """수정 버전의 출처: 그 제품에 걸린 vendor_fix 조치 문장의 '<버전> or later'. 두 권고문의 실제 문장으로 확인한다."""
+    from otai.applicability import fixed_versions
+    from otai.csaf import load_advisory
+    assert fixed_versions(_a1(), "CSAFPID-0001") == ("49",)
+    assert fixed_versions(_a1(), "CSAFPID-9999") == ()                    # 다른 제품의 조치는 읽지 않는다
+    a2 = load_advisory(REPO / A2)
+    assert fixed_versions(a2, "CSAFPID-0001") == ("3.1.6",)               # "Update to V3.1.6 or later version"
+    none_available = next(pid for v in a2.vulnerabilities for r in v.remediations
+                          if r.get("category") == "none_available" for pid in r.get("product_ids", ()))
+    assert fixed_versions(a2, none_available) == ()                       # "Currently no fix is available"
+
+
+@pytest.mark.parametrize("version,status", [
+    ("3.9", "not_affected_confirmed"),          # 범위의 시작(4.0)보다 낮다 — 권고문이 말한 자리. 예전 판정 그대로
+    ("3", "not_affected_confirmed"),
+    ("4.0", "affected_confirmed"), ("4.1", "affected_confirmed"),
+    ("4.2", "insufficient_information"),        # 범위 끝(4.2 미만)과 수정 버전(4.3) 사이
+    ("4.2.5", "insufficient_information"),
+    ("4.3", "not_affected_confirmed"), ("5", "not_affected_confirmed"),
+])
+def test_f10_only_the_gap_above_the_range_end_is_unknown(tmp_path, version, status):
+    """'사이' 는 영향 범위의 **위쪽 끝**과 수정 버전 사이만이다. 범위의 아래쪽 밖은 수정 버전보다 낮아도 예전 판정 그대로다."""
+    from otai.applicability import decide_applicability, fixed_versions
+    adv = _a1(tmp_path, change=_bounded_range, name="bounded")
+    if fixed_versions(adv, "CSAFPID-0001") != ("4.3",):
+        pytest.fail("전제 깨짐: 합성 권고문에서 수정 버전 4.3 을 읽지 못했다")
+    assert decide_applicability(_fw_asset(tmp_path, version), adv, AS_OF).status == status
+
+
+@pytest.mark.parametrize("rng,version,expected", [
+    ("<=48", "48.1", True), ("<=48", "48", False), ("<=48", "47", False), ("<49", "49", True),
+    ("vers:intdot/>=4.0|<4.2", "4.2", True), ("vers:intdot/>=4.0|<4.2", "3.9", False),
+    ("vers:intdot/>=4.0|<4.2", "4.1", False), ("=48", "48.1", True), ("=48", "47", False), ("=48", "48", False),
+    ("vers:intdot/!=48", "48", False), ("vers:all/*", "99", False), ("<=48", None, False), ("<=48", "unknown", False),
+    ("garbage", "49", False),
+])
+def test_f10_above_upper_end(rng, version, expected):
+    from otai.versions import above_upper_end, parse_range
+    assert above_upper_end(version, parse_range(rng)) is expected
+
+
+def test_f10_fix_version_is_not_read_from_a_mitigation_sentence(tmp_path):
+    """수정 버전은 `vendor_fix` 조치에서만 읽는다. 완화 조치(mitigation) 문장에 "50 or later" 가 있어도 수정 버전이 아니다."""
+    from otai.applicability import fixed_versions
+
+    def change(doc):
+        for v in doc["vulnerabilities"]:
+            v["remediations"] = [r for r in v["remediations"] if r["category"] != "vendor_fix"]
+            v["remediations"][0]["details"] += " Use engineering software version 50 or later."
+            assert v["remediations"][0]["category"] == "mitigation"
+
+    assert fixed_versions(_a1(tmp_path, change=change, name="mitigation"), "CSAFPID-0001") == ()
+
+
 # ------------------------------------------------------------------ 4. 도달성 — 모름은 '아니오' 가 아니다
 def _reach(topo, asset_id):
     from otai.paths import evaluate_reachability
@@ -206,7 +350,7 @@ def test_one_inferred_edge_blocks_confirmation(tmp_path):
     assert len(r.blocking_edges) > 0
 
 
-@pytest.mark.parametrize("value", [ABSENT, False, 0], ids=["absent", "false", "zero"])
+@pytest.mark.parametrize("value", [ABSENT, False], ids=["absent", "false"])   # 0 은 불리언이 아니다 — 거부를 test_defect_regressions 의 F1 이 검사한다
 def test_site_without_complete_declaration_never_says_unreachable(tmp_path, value):
     # 연결 목록을 비워야 '아니오' 가 나올 수 있는 조건이 된다 (support.site_topology 참조)
     topo = site_topology(tmp_path, value, drop_conduits=True)
@@ -258,8 +402,13 @@ def test_exception_cannot_lower_a_fired_rule(tmp_path):
 
 
 def test_policy_base_bucket_cannot_move_a_fired_rule():
+    """기본 등급을 전부 바꿔도 발화한 규칙의 등급·발화 목록은 그대로다 — 발화한 항목의 등급은 규칙의 하한에서 나온다.
+
+    0.5단계(F3)부터 정책은 기본 등급을 올리기만 할 수 있다. 전부 P4 로 내리는 정책은 이제 만들 수 없고
+    (test_defect_regressions 의 base-all-P4 가 거부를 검사한다), 여기서는 만들 수 있는 가장 큰 변경(전부 P0)으로 본다.
+    """
     from otai.policy import DEFAULT_POLICY, Policy
-    pol = Policy(base_bucket={k: "P4" for k in DEFAULT_POLICY.base_bucket})
+    pol = Policy(base_bucket={k: "P0" for k in DEFAULT_POLICY.base_bucket})
     for asset_id, with_topo, bucket, rules in FIRING:
         it = priority_item(asset_id, with_topo, policy=pol)
         assert (it.bucket, it.fired_rules) == (bucket, rules), asset_id
@@ -442,6 +591,83 @@ def test_hash_seed_does_not_change_output(sandbox):
         assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
         outs.append(p.stdout)
     assert outs[0] == outs[1]
+
+
+# ------------------------------------------------------------------ 6b. 텍스트 파일은 줄바꿈을 적고 쓴다 (F8 · ADR-052)
+# 파이썬은 텍스트 모드에서 "\n" 을 OS 의 줄바꿈으로 바꾼다 — 줄바꿈을 적지 않은 쓰기는 Windows 에서 CRLF 가 되어
+# 같은 입력의 결과 파일이 OS 마다 다른 바이트가 된다. 명령마다 돌려 보는 대신 소스에서 쓰기 호출을 전부 찾는다.
+_TEXT_OPENERS = ("open", "fdopen", "NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile")
+
+
+def _text_writes_without_newline(source: str):
+    """줄바꿈을 못 박지 않고 텍스트 파일을 쓰는 호출의 (줄 번호, 함수 이름) 목록.
+
+    `newline="\n"` (LF 로 쓴다) 또는 `newline=""` (받은 그대로 쓴다 — csv 모듈) 만 '적은 것' 으로 친다.
+    `newline=None` 은 기본값과 같아서 OS 를 따른다.
+    """
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+        keywords = {k.arg: k.value for k in node.keywords}
+        if name == "write_text":
+            writes_text = True
+        elif name in _TEXT_OPENERS:
+            # 모드는 mode= 이거나 앞쪽 인자 둘 가운데 모드처럼 생긴 문자열이다 (open(p, "w") · p.open("w") · NamedTemporaryFile("w")).
+            modes = [keywords["mode"]] if "mode" in keywords else list(node.args[:2])
+            modes = [m.value for m in modes if isinstance(m, ast.Constant) and isinstance(m.value, str)
+                     and re.fullmatch(r"[rwxabt+]{1,4}", m.value)]
+            writes_text = any(set(m) & set("wxa+") and "b" not in m for m in modes)
+        else:
+            continue
+        newline = keywords.get("newline")
+        stated = isinstance(newline, ast.Constant) and newline.value in ("\n", "")
+        if writes_text and not stated:
+            hits.append((node.lineno, name))
+    return hits
+
+
+@pytest.mark.parametrize("bad", [
+    'p.write_text(doc, encoding="utf-8")',
+    'Path(out).write_text(json.dumps(doc) + "\\n", encoding="utf-8")',
+    'open(p, "w", encoding="utf-8")',
+    'open(p, mode="a", encoding="utf-8")',
+    'p.open("w")',
+    'tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8")',
+    'os.fdopen(fd, "w")',
+    'open(p, "r+")',
+    'p.write_text(doc, encoding="utf-8", newline=None)',
+    'open(p, "w", encoding="utf-8", newline=os.linesep)',
+])
+def test_newline_scanner_catches_a_planted_bad_write(bad):
+    """검사 자체의 검사: 줄바꿈을 적지 않은 쓰기를 심으면 잡는다 — 못 잡으면 아래 테스트가 공허하다."""
+    assert [lineno for lineno, _name in _text_writes_without_newline("x = 1\n" + bad + "\n")] == [2]
+
+
+@pytest.mark.parametrize("ok", [
+    'p.write_text(doc, encoding="utf-8", newline="\\n")',
+    'open(p, "w", encoding="utf-8-sig", newline="")',
+    'tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="")',
+    'open(p, "wb")',
+    'open(p)',
+    'open(p, "r", encoding="utf-8")',
+    'p.write_bytes(raw)',
+    'zf.open(info)',
+    'tempfile.NamedTemporaryFile(suffix=".zip")',
+    'sys.stdout.write("x\\n")',
+])
+def test_newline_scanner_leaves_other_calls_alone(ok):
+    assert _text_writes_without_newline(ok + "\n") == []
+
+
+def test_every_text_write_in_the_engine_states_its_newline():
+    bad = []
+    for py in sorted((REPO / "otai").glob("*.py")):
+        bad += [f"{py.name}:{lineno} {name}" for lineno, name in
+                _text_writes_without_newline(py.read_text(encoding="utf-8"))]
+    assert bad == [], "줄바꿈을 적지 않은 텍스트 쓰기 — newline=\"\\n\" (CSV 모듈이 쓰는 파일은 newline=\"\") 을 주세요: %s" % bad
 
 
 # ------------------------------------------------------------------ 7. 덮어쓰기 금지

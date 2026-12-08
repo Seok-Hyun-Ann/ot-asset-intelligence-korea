@@ -31,7 +31,8 @@ from .exposure import find as find_exposure
 from .identity import could_match, index_advisory
 from .logic import Tri
 from .paths import evaluate_reachability
-from .priority import BUCKET_ORDER, BUCKET_PHRASES, evaluate_priority, sort_queue
+from .priority import (BUCKET_ORDER, BUCKET_PHRASES, PRIORITY_ENGINE_VERSION, evaluate_priority,
+                       sort_queue)
 from .repo import completeness
 
 #: 보고서가 반드시 싣는 문장. 지우지 말 것 — 이게 없으면 등급이 사실로 읽힌다.
@@ -133,6 +134,8 @@ class CoverageRow:
 class Report:
     as_of: str
     policy_version: str
+    #: 등급을 매긴 엔진의 판 — 정책 판 옆에 싣는다 (ADR-052 F19)
+    priority_engine_version: str
     kev_snapshot: Optional[str]
     topology_source: Optional[str]
     topology_synthetic: Optional[bool]
@@ -220,6 +223,7 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
     rep = Report(
         as_of=as_of,
         policy_version=getattr(policy, "version", None) or "policy/default",
+        priority_engine_version=PRIORITY_ENGINE_VERSION,
         kev_snapshot=getattr(kev, "catalog_version", None),
         topology_source=str(getattr(topology, "source_path", "") or "") or None,
         topology_synthetic=(None if topology is None
@@ -248,7 +252,8 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
         for adv, ix in zip(advisories, indexes):
             if not could_match(asset, ix):
                 continue
-            d = decide_applicability(asset, adv, as_of=as_of)
+            d = decide_applicability(asset, adv, as_of=as_of,
+                                     freshness_days=policy.freshness_days)
             if d.status == "no_known_match":
                 continue
             asset_items.append(evaluate_priority(
@@ -258,7 +263,7 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
         # 노출 — 권고문이 없어도 나온다 (ADR-035)
         h02 = any("H02" in (i.fired_rules or ()) for i in asset_items)
         found, _questions = find_exposure(asset, topology=topology, as_of=as_of,
-                                          h02_fired=h02)
+                                          h02_fired=h02, max_hops=policy.max_hops)
         own = (body.get("ownership") or {}).get("contact") or ""
         for f in found:
             rep.exposures.append(ExposureRow(
@@ -268,7 +273,8 @@ def build(*, bodies: Sequence[dict], assets: Sequence, advisories: Sequence,
 
         # 점검 항목이 쓸 근거를 **여기서 한 번** 모은다. 아래에서 다시 판정하면
         # 두 벌이 되고, 같은 자산에 대해 다른 수를 말하게 된다.
-        reach = (evaluate_reachability(topology, asset.asset_id, as_of=as_of)
+        reach = (evaluate_reachability(topology, asset.asset_id, as_of=as_of,
+                                       max_hops=policy.max_hops)
                  if topology is not None else None)
         per_asset.append((asset, asset_items, found, reach))
 

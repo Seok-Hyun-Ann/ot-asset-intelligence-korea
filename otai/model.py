@@ -10,7 +10,7 @@ as_of 규칙 (설계 원칙 P7): 특정 과거 시점으로 조회하면 그 시
 from __future__ import annotations
 
 import json
-from .safeio import bounded_json_load
+from .safeio import InputError, bounded_json_load
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -33,6 +33,44 @@ def parse_ts(value: Optional[str]) -> Optional[date]:
         return date.fromisoformat(text[:10])
     except ValueError:
         return None
+
+
+#: 부품 버전을 **어떻게 확인했는가** — 아는 값만 받는다 (ADR-038 · ADR-052 F12).
+#:
+#: 관측값: 사람이 장비를 보고 적었거나(`manual`), 자산대장에서 가져왔거나(`import`),
+#: 캡처에서 읽은(`capture`) 값. 이 값들만 확정 판정('적용 확인'·'비영향 확인'·'fixed')의 근거가 된다.
+OBSERVED_METHODS = ("manual", "import", "capture")
+#: 설정값: 엔지니어링 프로젝트가 '대상으로 설정한' 버전. 장비에서 읽은 값이 아니다.
+CLAIMED_METHODS = ("project_file", "project")
+KNOWN_METHODS = OBSERVED_METHODS + CLAIMED_METHODS
+
+
+class UnknownMethod(InputError):
+    """자산 본문에 모르는 `method` 가 있다. `ValueError` 다 — 웹이 이것만 골라 이유를 전하려고 이름을 붙였다."""
+
+
+def check_component_methods(body: dict) -> None:
+    """자산 본문의 부품 `method` 가 아는 값인지 본다. 모르는 값이면 `UnknownMethod`(`ValueError`).
+
+    **오타는 오류, 빈칸은 미확인.** `"Manual"`·`"pcap"`·`"manual "` 같은 값을 조용히
+    받아 주면 둘 중 하나가 된다 — 관측값으로 통해 '비영향 확인' 까지 가거나(예전 동작),
+    사람이 '직접 봤다' 고 적은 것이 말없이 미확인으로 내려간다. 어느 쪽도 짐작이다.
+    그래서 읽을 때 멈추고 쓸 수 있는 값을 말한다. 대소문자·공백을 고쳐 읽지 않는다.
+
+    `method` 가 없거나 `null`·빈 문자열이면 통과한다 — 그 부품은 판정에서 관측값이
+    아닌 것으로 다뤄져 확정 판정에 도달하지 못한다 (`applicability.is_claimed`).
+    """
+    for i, c in enumerate(body.get("components") or ()):
+        method = c.get("method") if isinstance(c, dict) else None
+        if method is None or method == "":
+            continue
+        if not isinstance(method, str) or method not in KNOWN_METHODS:
+            raise UnknownMethod(
+                "자산 %s 의 components[%d].method 값 %r 을(를) 모릅니다 — 쓸 수 있는 값: "
+                "%s (관측값) · %s (설정값). 어떻게 확인했는지 모르면 method 를 비워 두세요 "
+                "(미확인으로 다룹니다)."
+                % (body.get("asset_id") or "?", i, method,
+                   " · ".join(OBSERVED_METHODS), " · ".join(CLAIMED_METHODS)))
 
 
 @dataclass(frozen=True)
@@ -181,13 +219,18 @@ class Asset:
         이후에 관측된 값은 미상으로 되돌린다. 관측을 삭제하지 않고 **미상으로
         낮추는** 이유는, 그 부품이 존재한다는 사실 자체는 as_of 이전 정보일 수
         있기 때문이다.
+
+        **그 관측에 딸린 것은 전부 되돌린다** — 버전 · 관측 시각 · 근거 id, 그리고 확인 방법(`method`)
+        (ADR-052 F43). 확인 방법은 '이 버전을 어떻게 알았나' 라서 관측의 일부다. 남겨 두면 그 시점에
+        아는 것이 같은 두 자산이 **나중에** 어떻게 확인했느냐에 따라 다른 지문(`input_hash` 에 `method` 가
+        들어간다 — F11)과 다른 카드를 받는다.
         """
         projected = []
         for c in self.components:
             od = c.observed_date
             if od is not None and od > as_of_date:
                 projected.append(replace(c, version_raw=None, version_state="unknown",
-                                         observed_at=None, evidence_id=None))
+                                         observed_at=None, evidence_id=None, method=None))
             else:
                 projected.append(c)
         rem = tuple(
@@ -219,6 +262,7 @@ def load_asset(path) -> Asset:
 
 def asset_from_dict(data: dict) -> Asset:
     """부록 C 형식 본문 → Asset. 저장소는 이미 dict 를 들고 있으므로 파일을 거치지 않는다."""
+    check_component_methods(data)        # 모르는 method 는 여기서 멈춘다 (ADR-052 F12)
     ident = data.get("identity") or {}
 
     comps: List[Component] = []
@@ -241,7 +285,7 @@ def asset_from_dict(data: dict) -> Asset:
     network = Network(
         protocols=tuple(
             Protocol(
-                protocol=pr.get("protocol", ""),
+                protocol=pr.get("protocol") or "",      # 비운 값(null)은 키가 없는 것과 같다 — 모르는 프로토콜 (ADR-052 F45)
                 port=pr.get("port"),
                 role=pr.get("role"),
                 encrypted=pr.get("encrypted"),

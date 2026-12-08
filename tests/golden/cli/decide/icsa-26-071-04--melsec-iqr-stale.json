@@ -27,12 +27,12 @@
   "grants": [],
   "identity_confidence": 0.0,
   "identity_level": null,
-  "input_hash": "346d5191f009541bc68768a4a0dda2f4ee141fa1bbf0629116656518a62203f7",
+  "input_hash": "311ad08de152db8aa51c97138c4613256d9b2662b1d192ba69ba842c0ebe9661",
   "max_cvss": null,
   "next_best_question": "다른 권고문 범위를 넓히거나, 제조사·모델 표기가 정확한지 확인해 주세요.",
   "parser_version": "csaf-2.0/2",
   "phrase_ko": "현재 일치 항목 없음",
   "requires": [],
-  "rule_version": "applicability/1.1.0",
+  "rule_version": "applicability/1.2.0",
   "status": "no_known_match"
 }

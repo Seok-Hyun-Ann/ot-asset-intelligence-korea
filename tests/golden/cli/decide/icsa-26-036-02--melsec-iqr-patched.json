@@ -37,7 +37,7 @@
   ],
   "identity_confidence": 0.92,
   "identity_level": "Deterministic",
-  "input_hash": "1d775df4b253937b84140cf17d768e1a3c055e5c4bb659d914b26e280bd8fa73",
+  "input_hash": "c72bcd03f1b80a0daa76799882818775f57ed58bb810b8efc36bcd66f5f16a54",
   "max_cvss": 9.4,
   "next_best_question": null,
   "parser_version": "csaf-2.0/2",
@@ -45,6 +45,6 @@
   "requires": [
     "network"
   ],
-  "rule_version": "applicability/1.1.0",
+  "rule_version": "applicability/1.2.0",
   "status": "fixed"
 }

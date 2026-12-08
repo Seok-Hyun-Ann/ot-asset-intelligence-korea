@@ -16,7 +16,7 @@ AutomationML 이든 zip 안의 무엇이든 같은 방식으로 읽힌다.
 
 **버전은 거두되 확정하지 않는다.** 프로젝트가 담은 펌웨어는 '이 프로젝트가 대상으로
 설정한 값' 이지 장비에서 읽은 값이 아니다. `method="project_file"` 로 표시되고
-`applicability.CLAIMED_METHODS` 가 그것으로 '안전' 에 도달하는 것을 막는다.
+`model.CLAIMED_METHODS` 가 그것으로 '안전' 에 도달하는 것을 막는다.
 
 **아무것도 자동으로 쓰지 않는다.** CSV Import 와 같은 모양이다 — dry-run 이 기본이고,
 사람이 보고 고른 것만 적용된다 (추측 금지).
@@ -293,14 +293,12 @@ def scan_file(path, vocab: Vocabulary, *, workdir=None,
             "내보낸 파일을 주세요.")
         return scan
 
-    import zipfile as _zip
+    # 깨진 zip 도 `UnsafeInput` 으로 온다 — `safeio` 가 표준 라이브러리 예외를 바꿔 준다
+    # (ADR-052 F5). 예전에는 여기서 `BadZipFile` 만 따로 잡았고 나머지는 샜다.
     try:
         info = inspect_zip(path, max_members=MAX_MEMBERS)
     except UnsafeInput as exc:
         scan.warnings.append("압축 파일을 거부했습니다: %s" % exc.reason)
-        return scan
-    except _zip.BadZipFile as exc:
-        scan.warnings.append("압축 파일이 깨져 있습니다: %s" % exc)
         return scan
 
     import tempfile
@@ -309,9 +307,6 @@ def scan_file(path, vocab: Vocabulary, *, workdir=None,
             names = safe_extract(path, tmp)
         except UnsafeInput as exc:
             scan.warnings.append("압축 해제를 거부했습니다: %s" % exc.reason)
-            return scan
-        except _zip.BadZipFile as exc:
-            scan.warnings.append("압축 파일이 깨져 있습니다: %s" % exc)
             return scan
         xml_members = [n for n in names if Path(n).suffix.lower() in XML_SUFFIXES]
         if not xml_members:

@@ -25,11 +25,34 @@ from .lifecycle import LifecycleView
 from .logic import Tri
 from .capability import CONTROL_WRITE
 from .model import Asset
-from .paths import evaluate_reachability
+from .paths import evaluate_reachability, find_paths
 from .policy import DEFAULT_POLICY, Policy
 from .topology import Topology
 
-POLICY_VERSION = "priority/1.0.0"
+#: **우선순위 엔진의 판** (ADR-052 F19). 정책의 판(`Policy.version` = "policy/<지문>")과 다른 것이다 —
+#: 정책은 사람이 승인하는 값들이고, 이것은 그 값으로 등급을 매기는 코드다.
+#:
+#: `priority_input_hash` 는 **입력**의 지문이다. 같은 지문에 다른 등급이 나올 수 있는 변경을 하면
+#: 이 판을 올린다. 그래야 저장해 둔 출력 둘이 '입력이 달라서' 다른지 '엔진이 달라서' 다른지
+#: 가를 수 있다 — 카드가 `input_hash` 옆에 `rule_version` 을 싣는 것과 같다. 지문과 이 값을 **함께**
+#: 싣는 출력은 `queue --json` 하나다. 글 출력 · 보고서 · 웹의 행동 큐와 자산별 판정은 이 값만 싣는다.
+#: 아직 어긋나는 곳은 알려진 결함이다(0.5b 에서 고친다): 지문이 담지 못하는 입력이 있고(F25), 웹은
+#: 지문을 싣지 않고(F26), 이 값을 싣지 않는 출력이 있다(F29).
+#:
+#: 1.0.0 → 1.1.0 (ADR-052) — 같은 입력에 등급이 바뀐 것:
+#:   · F2   명령줄 · ask · 스크립트가 기준 시점 뒤에 오른 KEV 를 판정에 넣지 않는다 — 같은 스냅샷 · 같은
+#:          기준 시점에서 H01 이 서지 않게 되는 항목이 있다 (웹은 원래 걸렀다)
+#:   · F13  오래된(stale) 판정은 마지막 '적용 확인' 대로 등급을 매긴다 (P3 → P0/P1/P2/P?) ·
+#:          보류된 H01 의 '확정 시 최소' 가 P0 상향을 반영한다
+#:   · F18  홉 수 밖에만 경로가 있으면 도달성이 '아니오' 가 아니라 '모름' — 강제규칙이 꺼지지 않고
+#:          보류된다 (예: P2 → P?) · 상한 안에서 놓치던 경로를 찾는다
+#:   · F20  외부 진입점이 추론 경로로 닿으면 H03 이 꺼지지 않고 보류된다
+#:   · F21  진입점에 놓인 자산은 닿는다 — H03 이 발화하거나 보류된다
+#:   · F47  진입점에 놓인 자산의 0홉 경로가 다른 진입점의 열거 한도에 밀려 빠지지 않는다 — 그때 '모름' 이던
+#:          도달성이 '예' 가 되고 H03 이 보류가 아니라 그 진입점의 레벨대로 정해진다 (post-B6 · 번호는 그대로:
+#:          1.1.0 은 ADR-052 의 수정을 한 번에 담는 판이고 아직 나간 적이 없다)
+#: (F14 는 여기 없다: 정책의 신선도 · 홉 수는 `policy_version` 과 적용성 지문에 이미 들어 있다.)
+PRIORITY_ENGINE_VERSION = "priority/1.1.0"
 
 # 표 24 + ADR-007 의 `P?`. 정렬은 이 순서를 따른다.
 BUCKETS = ("P0", "P?", "P1", "P2", "P3", "P4")
@@ -93,17 +116,40 @@ class Context:
         """토폴로지 도달성 (ADR-014). 규칙마다 재계산하지 않도록 캐시한다."""
         key = require_capability or "*"
         if key not in self._cache:
+            # 홉 수는 정책의 값이다 (ADR-052 F14) — 줄일 수는 없고 늘릴 수만 있다.
             self._cache[key] = evaluate_reachability(
                 self.topology, self.asset.asset_id,
                 as_of=self.decision.as_of, require_capability=require_capability,
+                max_hops=self.policy.max_hops,
             )
         return self._cache[key]
+
+
+#: 관측이 오래돼도(stale) **유지하는** 마지막 확정 판정 (ADR-052 F13, 사용자 결정 "마지막 확인대로 유지").
+#: '비영향 확인' 은 여기 없다 — 오래된 '비영향' 은 유지하지 않고 P3 으로 올린다.
+HELD_STATUSES = ("affected_confirmed",)
+
+
+def held_status(decision: Decision) -> Optional[str]:
+    """오래된 판정이 다시 관측될 때까지 유지하는 마지막 확정 판정. 유지하지 않으면 None.
+
+    관측이 오래됐다는 것은 '모른다' 가 아니라 '확인한 지 오래됐다' 다. 마지막으로 확인한 것이
+    '적용 확인' 이면, 다시 관측해 뒤집히기 전까지는 그 판정으로 등급을 매긴다 — 안 그러면
+    신선도 기준을 줄이는 것만으로 P0 항목이 P3 으로 내려간다.
+    """
+    if decision.status == "stale" and decision.last_confirmed_status in HELD_STATUSES:
+        return decision.last_confirmed_status
+    return None
 
 
 def _applicable(ctx: Context) -> Precondition:
     st = ctx.decision.status
     if st in ("affected_confirmed", "affected_likely"):
         return Precondition("적용성", Tri.TRUE, "적용 상태 %s" % st)
+    held = held_status(ctx.decision)
+    if held is not None:
+        return Precondition("적용성", Tri.TRUE,
+                            "적용 상태 stale — 마지막으로 확인된 판정 %s 을(를) 유지" % held)
     if st in ("candidate", "insufficient_information", "stale", "conflicting_evidence"):
         return Precondition("적용성", Tri.UNKNOWN, "적용 상태 %s — 확정되지 않음" % st)
     return Precondition("적용성", Tri.FALSE, "적용 상태 %s" % st)
@@ -167,6 +213,48 @@ def _external_zone(ctx: Context) -> Precondition:
         return Precondition("외부 상위 Zone 도달", Tri.UNKNOWN,
                             "진입점 %s 의 Purdue 레벨이 미상입니다 — 내부라고 "
                             "단정하지 않습니다" % ", ".join(unknown))
+    # 여기까지 오면 **목록에 있는** 확인 경로의 진입점은 모두 내부다. 그것만으로 '모두 내부' 라고
+    # 할 수는 없다 — 외부(또는 레벨 미상) 진입점이 이 자산에 닿는 길이 하나라도 있으면 아직 모른다:
+    #   · 그 길이 추론·미상 엣지를 지난다 (ADR-014: 확인되지 않은 경로는 미상이다 · ADR-052 F20)
+    #   · 그 길이 홉 수 밖에 있거나, 열거가 잘려 목록에 못 들었다 (ADR-052 F18)
+    # '아니오' 는 그런 진입점이 어떤 길로도 닿지 않을 때만이다.
+    outside = sorted(n.node_id for n in topo.entry_points
+                     if n.purdue_level is None or n.purdue_level >= 4.0)
+    reachable = {e for e, _ in r.reach}
+    again = [e for e in outside if e in reachable or not r.closure_complete]
+    node = topo.node_for_asset(ctx.asset.asset_id)
+    # 목록이 잘렸으면 그 진입점의 확인 경로가 목록에 못 들었을 수 있다 — 관측 엣지만으로 다시 본다.
+    # 레벨을 아는 외부 진입점을 먼저 본다: 거기서 확인 경로가 나오면 TRUE 다.
+    for group in ([e for e in again if topo.nodes[e].purdue_level is not None],
+                  [e for e in again if topo.nodes[e].purdue_level is None]):
+        if not group or not r.truncated:
+            continue
+        more = find_paths(topo, node.node_id, as_of=ctx.decision.as_of,
+                          max_hops=ctx.policy.max_hops, entry_ids=group,
+                          observed_only=True, stop_on_confirmed=True)
+        if more and topo.nodes[more[0].entry].purdue_level is not None:
+            return Precondition("외부 상위 Zone 도달", Tri.TRUE,
+                                "외부 진입점 %s 에서 확인 경로 존재" % more[0].entry)
+        if more:
+            return Precondition("외부 상위 Zone 도달", Tri.UNKNOWN,
+                                "진입점 %s 의 Purdue 레벨이 미상입니다 — 내부라고 "
+                                "단정하지 않습니다" % more[0].entry)
+    if again:
+        # 닿는 길을 **본** 진입점과, 탐색이 한도에 걸려 닿는지조차 **보지 못한** 진입점을 가른다 (ADR-052 F48).
+        # 전에는 뒤의 것에도 "닿는 길이 있으나" 라고 했다 — 길이 하나도 없는 진입점에도.
+        seen = [e for e in again if e in reachable]
+        unseen = [e for e in again if e not in reachable]
+        said = []
+        if seen:
+            said.append("외부(또는 레벨 미상) 진입점 %s 에서 이 자산에 닿는 길이 있으나 확인된 경로가 "
+                        "아닙니다 (추론·미상 구간을 지나거나, %d홉 안에서 찾지 못했습니다)"
+                        % (", ".join(seen), ctx.policy.max_hops))
+        if unseen:
+            said.append("외부(또는 레벨 미상) 진입점 %s 에서 이 자산에 닿는 길이 있는지는 경로 탐색이 한도에 걸려 "
+                        "끝까지 보지 못했습니다" % ", ".join(unseen))
+        return Precondition(
+            "외부 상위 Zone 도달", Tri.UNKNOWN,
+            "%s — 진입점이 모두 내부라고 단정하지 않습니다" % " · ".join(said))
     return Precondition("외부 상위 Zone 도달", Tri.FALSE,
                         "확인 경로의 진입점이 모두 내부입니다")
 
@@ -331,7 +419,10 @@ def evaluate_hard_rules(ctx: Context) -> Tuple[RuleOutcome, ...]:
         pres = tuple(fn(ctx) for fn in rule.preconditions)
         fired = Tri.and_(*(p.value for p in pres))
         floor = ctx.policy.hard_rule_floors.get(rule.rule_id, rule.floor)
-        if fired is Tri.TRUE and rule.escalate_when:
+        # 상향 조건은 **보류된 규칙에도** 본다 (ADR-052 F13). 발화했을 때만 보면 보류 항목의
+        # '확정 시 최소' 가 P1 로 적힌다 — 확인하면 P0 이 되는 항목을 P1 이라고 말하는 것이다.
+        # 상향 조건을 모르면(UNKNOWN) 올리지 않는다: 아는 만큼만 말한다.
+        if fired is not Tri.FALSE and rule.escalate_when:
             extra = {p.name: p.value for p in pres}
             hit = extra.get(rule.escalate_when)
             if hit is None:
@@ -340,7 +431,9 @@ def evaluate_hard_rules(ctx: Context) -> Tuple[RuleOutcome, ...]:
                     p = fn(ctx)
                     if p.name == rule.escalate_when:
                         hit = p.value
-                        pres = pres + (p,)
+                        if fired is Tri.TRUE:
+                            # 보류된 규칙의 '막고 있는 것' 목록에는 넣지 않는다 — 발화를 막는 조건이 아니다
+                            pres = pres + (p,)
             if hit is Tri.TRUE and rule.escalate_to:
                 floor = rule.escalate_to
         out.append(RuleOutcome(rule.rule_id, rule.condition, fired, floor, pres))
@@ -406,6 +499,8 @@ class QueueItem:
     kev_snapshot: Optional[str]
     as_of: str
     priority_input_hash: str
+    #: 이 항목을 매긴 엔진의 판. 지문(입력) 옆에 싣는다 — 지문에는 넣지 않는다 (ADR-052 F19)
+    priority_engine_version: str = PRIORITY_ENGINE_VERSION
     topology_source: Optional[str] = None
     exception_applied: bool = False
     exception_expires: Optional[str] = None
@@ -444,6 +539,7 @@ class QueueItem:
             "signals": {k: round(v, 4) for k, v in sorted(self.signals.items())},
             "as_of": self.as_of,
             "priority_input_hash": self.priority_input_hash,
+            "priority_engine_version": self.priority_engine_version,
         }
 
 
@@ -454,7 +550,10 @@ def _priority_hash(decision: Decision, ctx: Context, lens_name: str,
         "policy_version": ctx.policy.version,
         "kev_catalog_version": ctx.kev.catalog_version if ctx.kev else None,
         "kev_sha256": ctx.kev.sha256 if ctx.kev else None,
-        "topology": ctx.topology.source_path if ctx.topology else None,
+        # 토폴로지는 **내용의 지문**으로 적는다 — 파일 이름으로 적으면 같은 이름으로 내용을 고친
+        # 토폴로지가 같은 지문에 다른 등급을 낸다 (ADR-052 F22). 이름은 항목의 `topology_source` 에 있다.
+        # 토폴로지가 없으면 전과 같이 None 이다 — 그 항목들의 지문은 바뀌지 않는다.
+        "topology": ctx.topology.sha256 if ctx.topology else None,
         "lens": lens_name,
         "max_cvss": ctx.max_cvss,
         "exception": None if exception is None else {
@@ -491,7 +590,21 @@ def evaluate_priority(
     blocked = [o for o in outcomes if o.fired is Tri.UNKNOWN]
 
     base = ctx.policy.base_bucket.get(decision.status, "P3")
+    base_of = "적용 상태 %s" % decision.status
     rationale: List[str] = []
+
+    # 0) 오래된 판정 — 마지막으로 확인된 판정대로 매긴다 (ADR-052 F13).
+    #    강제규칙은 `_applicable` 이 이미 그 판정으로 평가했다. 기본 등급도 그 판정의 것을
+    #    쓰되, 정책이 stale 을 더 높이 올려 두었으면 높은 쪽을 따른다 (내려가지 않는다).
+    held = held_status(decision)
+    if held is not None:
+        held_base = ctx.policy.base_bucket.get(held, "P3")
+        if BUCKET_ORDER[held_base] < BUCKET_ORDER[base]:
+            base, base_of = held_base, "마지막 확인 %s" % held
+        rationale.append(
+            "정보 오래됨 — 마지막으로 확인된 판정 %s (관측 %s) 대로 등급을 매깁니다. "
+            "다시 관측할 때까지 유지합니다."
+            % (held, (decision.last_confirmed_observed_at or "시점 미상")[:10]))
 
     # 1) 발화한 강제규칙이 있으면 가장 급한 floor 를 따른다 — 렌즈로 못 내린다
     if fired:
@@ -540,8 +653,7 @@ def evaluate_priority(
             % (", ".join(p.rule_id for p in pending), floor_if_confirmed)
         )
     elif not fired:
-        rationale.append("발화한 강제규칙 없음 — 적용 상태 %s 의 기본 등급 %s"
-                         % (decision.status, base))
+        rationale.append("발화한 강제규칙 없음 — %s 의 기본 등급 %s" % (base_of, base))
 
     # 3) 승인된 위험 수용 (FR-ACT-001)
     #

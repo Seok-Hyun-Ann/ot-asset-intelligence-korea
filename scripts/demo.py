@@ -29,6 +29,7 @@ from otai.card import render_text                              # noqa: E402
 from otai.csaf import load_advisory                            # noqa: E402
 from otai.csvimport import build_report                        # noqa: E402
 from otai.kev import find_snapshot, load_kev                   # noqa: E402
+from otai.timeline import kev_at                              # noqa: E402
 from otai.model import load_asset                              # noqa: E402
 from otai.paths import blocking_candidates, find_paths         # noqa: E402
 from otai.policy import DEFAULT_POLICY, preview, save_policy   # noqa: E402
@@ -290,7 +291,8 @@ def main() -> int:
     if not need(CISA, "CISA 권고문"):
         return 1
     kev_path = find_snapshot(ROOT / "data" / "kev")
-    kev = load_kev(kev_path) if kev_path else None
+    # 기준 시점까지 알려진 KEV 만 쓴다 — CLI·웹과 같은 규칙 (ADR-037 · ADR-052 F2)
+    kev = kev_at(load_kev(kev_path), AS_OF) if kev_path else None
     topo = load_topology(TOPO)
     bundle = find_bundle(ROOT / "data" / "attack")
     attack = load_attack(bundle) if bundle else None

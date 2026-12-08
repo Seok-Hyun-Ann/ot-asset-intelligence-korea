@@ -32,7 +32,7 @@
    "floor_if_confirmed": null,
    "identity_confidence": 0.92,
    "identity_level": "Deterministic",
-   "input_hash": "6c5e65b3219375dba95a9f5a0ab5b1eaa0e247e44d65ae0bf61be16a250fb16e",
+   "input_hash": "273556ab158e04d07d17c17bffde107a20c79bd8258a2cd032015b2ca52ea149",
    "kev_cves": [],
    "known_at": {
     "current_release_date": "2026-02-05",
@@ -48,13 +48,14 @@
    "pending": [],
    "phrase": "적용 확인",
    "policy_version": "policy/91b69293f2a4",
+   "priority_engine_version": "priority/1.1.0",
    "publisher": "CISA",
    "rationale": [
     "강제규칙 H02 발화 (무인증 원격 쓰기가 중요 자산에 도달) → 최소 P0",
     "강제규칙 H03 발화 (벤더 Critical + 공정 안전 영향 + 외부 상위 Zone 도달) → 최소 P1"
    ],
    "raw_expression": "<=48",
-   "rule_version": "applicability/1.1.0",
+   "rule_version": "applicability/1.2.0",
    "status": "affected_confirmed"
   }
  ],

@@ -14,6 +14,12 @@
   },
   {
    "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-stale",
+   "bucket": "P?",
+   "score": 2.64
+  },
+  {
+   "advisory": "ICSA-26-036-02",
    "asset_id": "melsec-iqr-eol-remote",
    "bucket": "P1",
    "score": 4.94
@@ -35,12 +41,6 @@
    "asset_id": "melsec-iqr-family-only",
    "bucket": "P3",
    "score": 3.04
-  },
-  {
-   "advisory": "ICSA-26-036-02",
-   "asset_id": "melsec-iqr-stale",
-   "bucket": "P3",
-   "score": 2.64
   },
   {
    "advisory": "ICSA-26-036-02",
@@ -82,6 +82,12 @@
   },
   {
    "advisory": "ICSA-26-036-02",
+   "asset_id": "melsec-iqr-stale",
+   "bucket": "P?",
+   "score": 2.91
+  },
+  {
+   "advisory": "ICSA-26-036-02",
    "asset_id": "melsec-iqr-eol-remote",
    "bucket": "P1",
    "score": 5.71
@@ -103,12 +109,6 @@
    "asset_id": "melsec-iqr-family-only",
    "bucket": "P3",
    "score": 3.31
-  },
-  {
-   "advisory": "ICSA-26-036-02",
-   "asset_id": "melsec-iqr-stale",
-   "bucket": "P3",
-   "score": 2.91
   },
   {
    "advisory": "ICSA-26-036-02",

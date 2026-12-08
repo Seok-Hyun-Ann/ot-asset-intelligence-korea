@@ -5,7 +5,8 @@
 
 도달성: 미상 — 경로 4개가 있으나 모두 추론·미상 엣지를 포함합니다 (추론은 확정으로 승격하지 않습니다)
 
-경로 4개
+경로 4개 — 앞의 3개만 표시합니다 (확인된 경로 · 짧은 경로 · 확신도 높은 경로 순, 더 보려면 --limit)
+[범위] 이 목록은 5홉까지의 경로입니다 (max_hops) — 더 긴 경로가 있어도 여기에는 싣지 않습니다
   [inferred] 확신도 0.32 · 4홉  internet -> vpn-gw -> jump-host -> ews-l3-002 -> plc-eol
       internet --can_reach ipsec/500--> vpn-gw  [observed]  능력: 네트워크 도달
       vpn-gw --can_reach rdp/3389--> jump-host  [observed]  능력: 네트워크 도달

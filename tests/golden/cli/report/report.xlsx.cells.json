@@ -17,6 +17,10 @@
    "policy/91b69293f2a4"
   ],
   [
+   "우선순위 엔진",
+   "priority/1.1.0"
+  ],
+  [
    "KEV 스냅샷",
    "2026.09.10"
   ],
@@ -70,7 +74,7 @@
   ],
   [
    "  P?",
-   "1건 — 확인 필요 — 막힌 강제규칙"
+   "2건 — 확인 필요 — 막힌 강제규칙"
   ],
   [
    "  P1",
@@ -78,7 +82,7 @@
   ],
   [
    "  P3",
-   "3건 — 확인 또는 모니터"
+   "2건 — 확인 또는 모니터"
   ],
   [
    "  P4",
@@ -190,6 +194,23 @@
    "강제규칙 H02, H03 이(가) 전제조건 미상으로 보류되었습니다. 확정 시 최소 P0."
   ],
   [
+   "P?",
+   "확인 필요 — 막힌 강제규칙",
+   "melsec-iqr-stale",
+   null,
+   null,
+   "Cell-L4",
+   "Mitsubishi Electric",
+   "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
+   "ICSA-26-036-02",
+   "정보 오래됨",
+   null,
+   null,
+   "P0",
+   "H02: 무인증 원격 쓰기, 중요 자산 도달 미확인",
+   "정보 오래됨 — 마지막으로 확인된 판정 affected_confirmed (관측 2023-01-05) 대로 등급을 매깁니다. 다시 관측할 때까지 유지합니다. / 강제규칙 H02 이(가) 전제조건 미상으로 보류되었습니다. 확정 시 최소 P0."
+  ],
+  [
    "P1",
    "정기 창 밖 조치",
    "melsec-iqr-eol-remote",
@@ -256,23 +277,6 @@
    null,
    null,
    "발화한 강제규칙 없음 — 적용 상태 candidate 의 기본 등급 P3"
-  ],
-  [
-   "P3",
-   "확인 또는 모니터",
-   "melsec-iqr-stale",
-   null,
-   null,
-   "Cell-L4",
-   "Mitsubishi Electric",
-   "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
-   "ICSA-26-036-02",
-   "정보 오래됨",
-   null,
-   null,
-   null,
-   null,
-   "발화한 강제규칙 없음 — 적용 상태 stale 의 기본 등급 P3"
   ],
   [
    "P4",
@@ -406,7 +410,7 @@
    "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
    null,
    "48",
-   "project",
+   "manual",
    "Factory-A",
    "Cell-L2",
    null,
@@ -424,7 +428,7 @@
    "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
    null,
    "49",
-   "project",
+   "manual",
    "Factory-A",
    "Cell-L2",
    null,
@@ -460,7 +464,7 @@
    "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
    null,
    "49",
-   "project",
+   "manual",
    "Factory-D",
    "Lab",
    null,
@@ -478,7 +482,7 @@
    "MELSEC iQ-R Series",
    null,
    "47",
-   "project",
+   "manual",
    "Factory-B",
    "Cell-L1",
    null,
@@ -496,7 +500,7 @@
    "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
    null,
    "49",
-   "project",
+   "manual",
    "Factory-A",
    "Cell-L2",
    null,
@@ -514,7 +518,7 @@
    "MELSEC iQ-R Series R08PCPU",
    null,
    "48",
-   "project",
+   "manual",
    "Factory-A",
    "Cell-L2",
    null,
@@ -532,7 +536,7 @@
    "MELSEC iQ-R Series R08/16/32/120PCPU firmware",
    null,
    "48",
-   "project",
+   "manual",
    "Factory-C",
    "Cell-L4",
    null,
@@ -550,7 +554,7 @@
    "XC-300",
    "6XX-000",
    "3.1",
-   "project",
+   "manual",
    "Factory-A",
    "Cell-L2",
    null,
@@ -568,7 +572,7 @@
    "CPU 1518-4 PN/DP MFP",
    "6ES7518-4AX00-1AB0",
    "V3.1.6",
-   "project",
+   "manual",
    "Factory-A",
    "Cell-L3",
    null,

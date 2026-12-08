@@ -15,10 +15,15 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import math
 import os
+import shutil
 import stat
+import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Iterable, List, Optional, Tuple
@@ -40,6 +45,16 @@ MAX_XML_ELEMENTS = 2_000_000
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
+class InputError(ValueError):
+    """**입력이 틀렸다** — 프로그램의 결함이 아니다 (ADR-052 O9).
+
+    사람이 준 파일 · 값을 읽다가 '이 값은 받을 수 없다' 고 멈출 때 쓴다. 명령줄은 이 갈래(와
+    `UnsafeInput`)만 한 줄로 바꿔 말한다. 그냥 `ValueError` 는 잡지 않는다 — 엔진 안의 결함이
+    한 줄짜리 '입력 오류' 로 둔갑하면 안 된다. `ValueError` 의 아래 갈래라서, 전부터 있던
+    `except ValueError` 와 `pytest.raises(ValueError)` 는 그대로 돈다.
+    """
+
+
 class UnsafeInput(Exception):
     """거부 사유를 반드시 들고 다닌다 — 감사 로그가 이 문자열을 기록한다."""
 
@@ -47,6 +62,16 @@ class UnsafeInput(Exception):
         self.reason = reason
         self.member = member
         super().__init__("%s%s" % (reason, (" (%s)" % member) if member else ""))
+
+
+class NotJsonNumber(UnsafeInput, ValueError):
+    """JSON 파일에 `NaN` · `Infinity` · `-Infinity` 가 숫자로 적혀 있다 (ADR-052 F41).
+
+    두 갈래에 다 든다. 파싱 단계의 거부라 `UnsafeInput` 이다 — 'JSON 파싱 실패' 를 `except UnsafeInput`
+    으로 받던 곳(번들 검증 · 가져오기)이 그대로 받는다. 그리고 `ValueError` 다 — 이 값은 전에는 파싱을
+    지나 읽는 쪽의 값 검사에 닿았고(정책 파일의 `vendor_critical_cvss: NaN` 은 `load_policy` 가
+    `ValueError` 로 거부했다), 그 거부를 `except ValueError` 로 받던 곳이 그대로 받는다.
+    """
 
 
 # --------------------------------------------------------------------------
@@ -70,11 +95,63 @@ def check_member_name(name: str) -> None:
         raise UnsafeInput("절대 경로 조각", name)
 
 
+#: zip 을 열거나 멤버를 읽을 때 표준 라이브러리가 던지는 것으로 **우리가 만들어 본** 것 (ADR-052 F5).
+#: 이 목록으로 걸러 잡지는 않는다 — 목록에 없는 예외(`UnicodeDecodeError` · `OSError` · `LZMAError`)를 던지는
+#: 깨짐이 있었다 (F51). zip 을 읽는 자리는 `reading_zip` 이 무엇이든 `UnsafeInput` 으로 바꾼다. 이름은 기록으로 남긴다.
+#:   BadZipFile·LargeZipFile  zip 이 아님 · CRC 불일치 · 헤더 불일치
+#:   zlib.error · EOFError     깨지거나 잘린 압축 스트림
+#:   NotImplementedError       지원하지 않는 압축 방식
+#:   RuntimeError              암호가 걸린 멤버
+ZIP_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError,
+              NotImplementedError, RuntimeError)
+
+
+def broken_zip(exc: BaseException, member: Optional[str] = None) -> UnsafeInput:
+    """표준 라이브러리의 zip 예외를 거부 사유로 바꾼다."""
+    return UnsafeInput("압축 파일이 깨졌거나 zip 이 아닙니다 (%s: %s)"
+                       % (type(exc).__name__, exc), member)
+
+
+@contextlib.contextmanager
+def reading_zip(member: Optional[str] = None):
+    """이 블록 안의 **zip 읽기**가 던지는 것은 무엇이든 `UnsafeInput` 이다 (ADR-052 F51).
+
+    예외의 종류를 세지 않는다. 열린 zip 을 읽다가 표준 라이브러리가 던지는 것은 — 이름을 풀지 못했든
+    (`UnicodeDecodeError`), 압축 스트림이 깨졌든(`OSError` · `LZMAError` · `zlib.error`) — 전부 '깨졌거나
+    조작된 아카이브' 라는 같은 사실이고, 목록으로 세면 빠진 것이 샌다. **zip 을 읽는 줄만** 감싼다:
+    풀어 쓰는 쪽의 오류(디스크가 찼다)까지 '깨진 zip' 이라고 말하지 않게.
+    """
+    try:
+        yield
+    except UnsafeInput:
+        raise
+    except Exception as exc:
+        raise broken_zip(exc, member) from exc
+
+
+@contextlib.contextmanager
+def open_zip(zip_path):
+    """zip 을 읽으려고 연다. **파일은 우리가 열고**, 그 뒤는 `zipfile` 에 맡긴다.
+
+    그래서 갈래가 둘로 나뉜다: 경로가 틀린 것(없는 파일 · 권한)은 `open` 의 `OSError` 그대로이고
+    (입력이 나쁜 것이 아니다), 열린 뒤에 `zipfile` 이 던지는 것은 전부 `UnsafeInput` 이다.
+    멤버를 읽는 줄은 부르는 쪽이 `reading_zip` 으로 감싼다.
+    """
+    with open(zip_path, "rb") as fh:
+        with reading_zip():
+            zf = zipfile.ZipFile(fh)
+        try:
+            yield zf
+        finally:
+            zf.close()
+
+
 def inspect_zip(zip_path, *, max_ratio=MAX_RATIO, max_total=MAX_TOTAL_BYTES,
                 max_members=MAX_MEMBERS) -> List[zipfile.ZipInfo]:
     """**한 바이트도 풀기 전에** 중앙 디렉터리만 보고 판단한다."""
-    with zipfile.ZipFile(zip_path) as zf:
-        infos = zf.infolist()
+    with open_zip(zip_path) as zf:
+        with reading_zip():
+            infos = zf.infolist()
 
         if len(infos) > max_members:
             raise UnsafeInput("멤버 수 %d > 상한 %d" % (len(infos), max_members))
@@ -103,53 +180,190 @@ def inspect_zip(zip_path, *, max_ratio=MAX_RATIO, max_total=MAX_TOTAL_BYTES,
         return infos
 
 
+def _check_final_path(dest: Path, name: str) -> None:
+    """`dest/name` 으로 옮겨도 되는가 — `dest` 는 이미 실제 경로(resolve)다.
+
+    ① 실제 경로가 `dest` 안이어야 한다. 대상 폴더에 이미 있던 링크(심볼릭 링크 · 정션)가 밖을 가리키면
+    `os.replace` 는 그 링크를 따라 밖에 쓴다. ② 지나가는 폴더 자리에 파일이 있거나, 파일을 놓을 자리에
+    폴더가 있으면 옮기다 멈춘다 — 그 앞의 멤버는 이미 옮겨진 뒤다.
+    """
+    final = dest / name
+    if not str(final.resolve()).startswith(str(dest) + os.sep):
+        raise UnsafeInput("대상 디렉터리 밖으로 해석됨 — 대상 폴더 안의 링크가 밖을 가리킵니다", name)
+    for parent in final.relative_to(dest).parents:
+        if str(parent) != "." and (dest / parent).exists() and not (dest / parent).is_dir():
+            raise UnsafeInput("대상 폴더에 같은 이름의 파일이 있어 폴더를 만들 수 없습니다: %s"
+                              % parent.as_posix(), name)
+    if final.is_dir():
+        raise UnsafeInput("대상 폴더에 같은 이름의 폴더가 있어 파일을 놓을 수 없습니다", name)
+
+
 def safe_extract(zip_path, dest, **limits) -> List[str]:
-    """검사를 통과한 멤버만, 대상 디렉터리 안으로만 푼다."""
+    """검사를 통과한 멤버만, 대상 디렉터리 안으로만 푼다. **전부 풀리거나, 아무것도 남지 않는다.**
+
+    멤버는 먼저 대상 옆의 임시 폴더에 푼다. 크기를 속였거나 내용이 깨진 멤버는 사전
+    검사(중앙 디렉터리)를 지나 **푸는 도중에** 드러나는데, 대상에 바로 풀면 그 앞의
+    멤버와 0바이트 파일이 남는다. 끝까지 풀린 뒤에만 대상으로 옮기고, 임시 폴더는
+    성공이든 실패든 지운다. 대상 폴더에 이미 있던 파일은 실패 때 건드리지 않는다.
+
+    옮기기 전에 **옮길 자리를 전부 먼저 본다** (ADR-052 F51). 임시 폴더 안의 경로만 보면, 이미 있는 대상
+    폴더 안의 링크(심볼릭 링크 · Windows 의 정션)를 따라 대상 밖에 쓰게 된다. 대상에 같은 이름의 파일이 있어
+    폴더를 만들 수 없는 경우도 여기서 걸러, 절반만 옮긴 채 멈추지 않는다.
+    """
     dest = Path(dest).resolve()
-    dest.mkdir(parents=True, exist_ok=True)
     infos = inspect_zip(zip_path, **limits)
 
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # 대상과 같은 볼륨에 둔다 — 옮기는 것이 복사가 아니라 이름 바꾸기가 되게
+    tmp = Path(tempfile.mkdtemp(prefix=".%s.partial-" % dest.name, dir=dest.parent)).resolve()
     written: List[str] = []
-    with zipfile.ZipFile(zip_path) as zf:
-        for info in infos:
-            if info.filename.endswith("/"):
-                continue
-            target = (dest / info.filename).resolve()
-            # 이름 검사를 통과해도 최종 경로를 한 번 더 확인한다
-            if not str(target).startswith(str(dest) + os.sep) and target != dest:
-                raise UnsafeInput("대상 디렉터리 밖으로 해석됨", info.filename)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, open(target, "wb") as out:
-                remaining = info.file_size
-                while remaining > 0:
-                    chunk = src.read(min(1 << 20, remaining))
-                    if not chunk:
-                        raise UnsafeInput("선언된 크기보다 짧은 멤버", info.filename)
-                    out.write(chunk)
-                    remaining -= len(chunk)
-            written.append(info.filename)
+    try:
+        with open_zip(zip_path) as zf:
+            for info in infos:
+                if info.filename.endswith("/"):
+                    continue
+                target = (tmp / info.filename).resolve()
+                # 이름 검사를 통과해도 최종 경로를 한 번 더 확인한다
+                if not str(target).startswith(str(tmp) + os.sep):
+                    raise UnsafeInput("대상 디렉터리 밖으로 해석됨", info.filename)
+                try:
+                    # 방금 만든 빈 폴더다 — 여기서 자리를 못 만들면 멤버의 이름 탓이다
+                    # (파일이면서 폴더인 이름 · 파일 시스템이 받지 않는 이름)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    out = open(target, "wb")
+                except OSError as exc:
+                    # 사유에 임시 폴더의 경로를 싣지 않는다 (감사 기록에 남는 글이다)
+                    raise UnsafeInput("멤버를 풀 자리를 만들 수 없습니다 (%s: %s)"
+                                      % (type(exc).__name__, exc.strerror or "이름을 쓸 수 없습니다"),
+                                      info.filename) from exc
+                with out:
+                    with reading_zip(info.filename):
+                        src = zf.open(info)
+                    with src:
+                        remaining = info.file_size
+                        while remaining > 0:
+                            with reading_zip(info.filename):
+                                chunk = src.read(min(1 << 20, remaining))
+                            if not chunk:
+                                raise UnsafeInput("선언된 크기보다 짧은 멤버", info.filename)
+                            out.write(chunk)
+                            remaining -= len(chunk)
+                written.append(info.filename)
+
+        dest.mkdir(parents=True, exist_ok=True)
+        # **하나도 옮기기 전에** 옮길 자리를 전부 본다 — 하나라도 걸리면 대상은 그대로다
+        for name in written:
+            _check_final_path(dest, name)
+        for name in written:
+            if not (tmp / name).exists():
+                continue          # 같은 이름이 두 번 든 zip — 이미 옮겼다 (예전처럼 뒤의 것이 남는다)
+            final = dest / name
+            final.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp / name, final)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return written
 
 
 # --------------------------------------------------------------------------
 # JSON
 # --------------------------------------------------------------------------
-def _depth(obj, limit: int, level: int = 0) -> None:
+def json_bool(obj: dict, key: str, where: str, source: str) -> bool:
+    """불리언 선언을 읽는다. **JSON 불리언(`true`·`false`)만 받는다** (ADR-052 F1).
+
+    `bool(값)` 으로 읽으면 문자열 `"false"`·`"no"`·`"아니오"` 가 참이 된다. 그 칸이
+    사이트 프로파일의 `conduits_complete` 면 "연결을 전부 적었다" 로 읽혀 도달성이
+    '닿지 않는다' 까지 간다 — 사람이 '아니다' 라고 적은 것이 안전 쪽 결론을 만든다.
+    뜻을 짐작해서 고쳐 읽지 않는다. 키가 없으면 기본값(거짓)이고, 그 밖의 값
+    (문자열·숫자·null)은 `ValueError` 로 거부한다.
+
+    사람이 손으로 적는 파일 셋(사이트 프로파일·토폴로지·구역 선언)이 같은 함수로
+    읽는다 — 한 파일은 막고 다른 파일은 받으면 같은 실수가 다른 문으로 들어온다.
+    """
+    if key not in obj:
+        return False
+    value = obj[key]
+    if value is True or value is False:
+        return value
+    raise InputError(
+        "%s 의 %s 는 true 또는 false 여야 합니다 (받은 것: %r) — 따옴표 없이 적거나 "
+        "키를 지워 주세요 (%s)" % (where, key, value, source))
+
+
+def json_number(obj: dict, key: str, where: str, source: str, cast=float):
+    """숫자 칸을 읽는다. 키가 없거나 `null` 이면 None(미상)이다 (ADR-052 O9b).
+
+    숫자와 숫자로 읽히는 글자(`"3.5"`)를 받는다. 읽지 못하면 어느 파일의 어느 칸인지 말하는
+    `InputError` 다(파이썬의 `could not convert string to float` 추적 출력이 아니다).
+
+    **파이썬이 숫자로 바꿔 주는 것을 전부 받지는 않는다** (ADR-052 F41 — 오타는 오류, 빈칸은 미확인):
+
+      · `true` · `false` — `float(True)` 는 1.0 이다. 불리언은 숫자가 아니다.
+      · 유한하지 않은 값 — `NaN` · `"nan"` · `"inf"` · `"-inf"` · `1e999`. `float()` 는 전부 읽는다.
+        NaN 은 어떤 비교에도 거짓이라, Purdue 레벨에 들어가면 '외부(4 이상)인가' 가 조용히
+        '아니오' 가 된다.
+      · `cast=int` 일 때 정수가 아닌 값 — `int(502.5)` 는 말없이 502 다.
+    """
+    value = obj.get(key)
+    if value is None:
+        return None
+    want = "정수" if cast is int else "숫자"
+    refused = InputError("%s 의 %s 는 %s여야 합니다 (받은 것: %r) — 모르면 키를 지워 주세요 "
+                         "(미상으로 다룹니다) (%s)" % (where, key, want, value, source))
+    if isinstance(value, bool):
+        raise refused
+    try:
+        if cast is int:
+            if isinstance(value, float) and value != int(value):
+                raise refused
+            return int(value)
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):      # int(inf) 는 OverflowError, int(nan) 은 ValueError 다
+        raise refused from None
+    if not math.isfinite(number):
+        raise refused
+    return number
+
+
+#: Purdue 레벨의 범위 — 0(물리 공정) … 5(외부). 사이가 있다: 참조 토폴로지의 IDMZ 가 3.5 다 (ADR-013).
+PURDUE_MIN, PURDUE_MAX = 0.0, 5.0
+
+
+def json_purdue_level(obj: dict, key: str, where: str, source: str):
+    """Purdue 레벨 칸을 읽는다 — `json_number` 가 읽은 숫자가 0 이상 5 이하일 때만 받는다 (ADR-052 F41).
+
+    레벨은 판정에 쓰인다: 진입점이 4 이상이면 '외부' 다(H03). 범위 밖의 숫자는 레벨이 아니라
+    잘못 적은 값이다 — `-1` 은 '내부' 로, `40` 은 '외부' 로 읽혔다. 어느 쪽이든 짐작이므로
+    한 줄로 돌려보낸다. 키가 없거나 `null` 이면 전처럼 None(미상)이다.
+    """
+    level = json_number(obj, key, where, source)
+    if level is None:
+        return None
+    if not PURDUE_MIN <= level <= PURDUE_MAX:
+        raise InputError("%s 의 %s 는 0 이상 5 이하여야 합니다 (받은 것: %r) — Purdue 레벨은 0(물리 공정)부터 "
+                         "5(외부)까지입니다. 모르면 키를 지워 주세요 (미상으로 다룹니다) (%s)"
+                         % (where, key, obj.get(key), source))
+    return level
+
+
+def _depth(obj, limit: int, level: int = 0, name: Optional[str] = None) -> None:
     if level > limit:
-        raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit)
+        raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit, name)
     if isinstance(obj, dict):
         for v in obj.values():
-            _depth(v, limit, level + 1)
+            _depth(v, limit, level + 1, name)
     elif isinstance(obj, list):
         for v in obj:
-            _depth(v, limit, level + 1)
+            _depth(v, limit, level + 1, name)
 
 
-def _textual_depth(text: str, limit: int) -> None:
+def _textual_depth(text: str, limit: int, name: Optional[str] = None) -> None:
     """파싱 **전에** 괄호 깊이를 센다.
 
     `json.loads` 는 깊이 제한이 없어 과중첩 입력에서 RecursionError 로 죽는다 —
     파싱한 뒤에 깊이를 재는 것은 이미 늦다. 문자열 안의 괄호는 세지 않는다.
+    `name` 은 거부할 때 말할 파일 이름이다 — 크기 · 파싱 거부와 같이 `UnsafeInput.member` 에
+    싣는다(이유 문장 `reason` 은 그대로다 · ADR-052 O9b).
     """
     depth = 0
     in_str = False
@@ -168,7 +382,7 @@ def _textual_depth(text: str, limit: int) -> None:
         elif ch in "[{":
             depth += 1
             if depth > limit:
-                raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit)
+                raise UnsafeInput("JSON 중첩 깊이 > 상한 %d" % limit, name)
         elif ch in "]}":
             depth -= 1
 
@@ -192,14 +406,20 @@ def bounded_json_loads(raw, *, max_bytes=MAX_JSON_BYTES, max_depth=MAX_JSON_DEPT
         if len(text.encode("utf-8")) > max_bytes:
             raise UnsafeInput("JSON 크기 > 상한 %d" % max_bytes, name)
 
-    _textual_depth(text, max_depth)          # 파싱 전 방어
+    _textual_depth(text, max_depth, name)    # 파싱 전 방어
+
+    def not_json(token):
+        # `NaN` · `Infinity` · `-Infinity` 는 JSON 이 아니다(RFC 8259). 파이썬의 json 은 기본으로 읽어 준다 —
+        # 읽어 주면 숫자 칸에 '어떤 비교에도 거짓' 인 값이 들어온다 (ADR-052 F41).
+        raise NotJsonNumber("JSON 이 아닌 숫자 %s — NaN · Infinity 는 받지 않습니다" % token, name)
+
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=not_json)
     except json.JSONDecodeError as exc:
         raise UnsafeInput("JSON 파싱 실패: %s" % exc, name)
     except RecursionError:                    # 최후 방어선
         raise UnsafeInput("JSON 중첩이 파서 한계를 초과했습니다", name)
-    _depth(data, max_depth)
+    _depth(data, max_depth, name=name)
     return data
 
 
@@ -217,7 +437,7 @@ def check_json_bounds(raw, *, max_bytes=MAX_JSON_BYTES, max_depth=MAX_JSON_DEPTH
         text = bytes(raw).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise UnsafeInput("UTF-8 디코딩 실패: %s" % exc, name)
-    _textual_depth(text, max_depth)
+    _textual_depth(text, max_depth, name)
 
 
 def bounded_json_load(path, *, max_bytes=MAX_JSON_BYTES, max_depth=MAX_JSON_DEPTH):
@@ -668,8 +888,19 @@ def bounded_xml_parse(source, *, max_bytes=MAX_XML_BYTES, max_depth=MAX_XML_DEPT
 # --------------------------------------------------------------------------
 # CSV
 # --------------------------------------------------------------------------
+def _starts_formula(s: str) -> bool:
+    """스프레드시트가 수식으로 읽을 수 있는 시작인가.
+
+    **원문의 첫 글자**로 판단한다 (OWASP). 예전에는 `lstrip()` 뒤의 첫 글자만 봤는데,
+    `lstrip()` 이 탭·CR 을 공백으로 지워 버려서 `_FORMULA_PREFIXES` 의 그 두 항목에
+    닿을 길이 없었다 (탭으로 시작하는 값이 그대로 나갔다). 앞 공백 뒤에 오는 수식 문자
+    (`"  =1+1"`)는 예전처럼 계속 막는다 — 공백을 다듬는 도구를 거치면 수식이 된다.
+    """
+    return bool(s) and (s[0] in _FORMULA_PREFIXES or s.lstrip()[:1] in _FORMULA_PREFIXES)
+
+
 def sanitize_csv_cell(value) -> str:
-    """수식 인젝션 무해화 (OWASP).
+    """수식 인젝션 무해화 (OWASP). **들여올 때도, 내보낼 때도** 이 함수를 거친다.
 
     값을 **버리지 않는다** — 작은따옴표를 앞에 붙여 텍스트로 고정한다.
     원문 보존은 이 제품의 불변 규칙이므로 잘라내지 않는다.
@@ -677,11 +908,16 @@ def sanitize_csv_cell(value) -> str:
     if value is None:
         return ""
     s = str(value)
-    if s and s.lstrip()[:1] in _FORMULA_PREFIXES:
+    if _starts_formula(s):
         return "'" + s
     return s
 
 
+def sanitize_csv_row(values) -> List[str]:
+    """내보내는 CSV 한 줄. `csv.writer.writerow` 에 넘기기 전에 칸마다 무해화한다."""
+    return [sanitize_csv_cell(v) for v in values]
+
+
 def is_formula(value) -> bool:
     s = "" if value is None else str(value)
-    return bool(s) and s.lstrip()[:1] in _FORMULA_PREFIXES
+    return _starts_formula(s)
