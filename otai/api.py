@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import threading
@@ -39,7 +40,7 @@ from .policy import DEFAULT_POLICY, active_policy, preview as policy_preview
 from .model import UnknownMethod
 from .priority import BUCKET_ORDER, BUCKET_PHRASES, LENS_PRESETS, evaluate_priority, sort_queue
 from .priority import PRIORITY_ENGINE_VERSION
-from .repo import Repo, completeness
+from .repo import Repo, check_body, completeness
 from .safeio import (MAX_CAPTURE_BYTES, MAX_CSV_BYTES, MAX_JSON_BYTES,
                      MAX_XML_BYTES, UnsafeInput, check_json_bounds)
 from .capture import scan_capture, to_topology as capture_topology
@@ -311,10 +312,14 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                         no_match += 1
                         continue
                     rows.append((row, a, d, adv))
+            # 같은 사실이 CVE 쪽 H02 의 근거로도 쓰였으면 서로를 가리키게 한다. 이 단계도 자산마다 판정한다 —
+            # 여기서 죽어도 어느 자산인지 말한다 (ADR-052 F37 · F45).
+            h02_assets = set()
+            for r, _a, d, _adv in rows:
+                at = r["asset_id"]
+                if "H02" in _priority_rules(_a, d, pol):
+                    h02_assets.add(r["asset_id"])
             at = None
-            # 같은 사실이 CVE 쪽 H02 의 근거로도 쓰였으면 서로를 가리키게 한다
-            h02_assets = {r["asset_id"] for r, _a, d, _adv in rows
-                          if "H02" in _priority_rules(_a, d, pol)}
             exposures = [(r, replace(f, also_raises_cve=(r["asset_id"] in h02_assets)))
                          for r, f in exposures]
             with cond:
@@ -542,6 +547,28 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                      "시점은 자산별 판정(/api/assets/<id>/findings?as_of=…)이나 시점 비교(/api/timeline/diff?before=…)"
                      "로 보세요" % (what, CTX["as_of"], value))
 
+    def _judging_failed(asset_id: str, exc: Exception) -> HTTPException:
+        """저장된 자산을 **판정하다가** 죽었다 — 본문은 읽혔지만 잎 값을 엔진이 읽지 못한다 (ADR-052 F45).
+        읽는 단계의 실패(`_stored_asset` · F23)와 같은 답이다: 이유 없는 500 이 아니라 자산과 고치는 길을 말하는 503."""
+        return HTTPException(
+            503, "저장된 자산 %s 을(를) 판정하지 못했습니다 (%s: %s) — 그 자산을 고쳐 넣거나 지워 주세요"
+                 % (asset_id, type(exc).__name__, " ".join(str(exc).split())[:200]))
+
+    def _judges_one_asset(fn):
+        """저장된 자산 하나(`asset_id`)를 엔진으로 판정하는 길에 붙인다 — 그 판정이 죽으면 `_judging_failed` 로 답한다.
+        이미 이유를 말하는 답(`HTTPException`)과 처리기가 따로 있는 것(모르는 method · 저장소 읽기 실패)은 그대로 둔다."""
+        @functools.wraps(fn)
+        def judged(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except (HTTPException, UnknownMethod, StoreReadError):
+                raise
+            except Exception as exc:
+                if kwargs.get("asset_id") is None:
+                    raise
+                raise _judging_failed(kwargs["asset_id"], exc) from exc
+        return judged
+
     _at_cache: Dict[str, Tuple[list, object]] = {}
 
     def _at(as_of_v: str):
@@ -735,12 +762,20 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         try:
             repo.put(merged, CTX["as_of"])
         except ValueError as exc:                 # 저장소의 문이 본문을 거절했다 — 검사 전에 든 숫자 id 등 (ADR-052 F23)
+            try:
+                check_body(cur)
+            except ValueError:
+                # 관측을 더하기 전의 본문부터 문을 지나지 못한다 — 보낸 관측을 고쳐서는 풀리지 않는다 (ADR-052 F45)
+                raise HTTPException(
+                    400, "%s — 보낸 관측이 아니라 이미 저장된 행이 까닭입니다. 그 자산을 고쳐 넣거나"
+                         "(POST /api/assets) 지운 뒤 다시 보내 주세요" % exc)
             raise HTTPException(400, str(exc))
         store.append_assertion(asset_id, field, str(value), as_of=CTX["as_of"],
                                source="web", method="manual")
         return {"body": merged, "level": completeness(merged)}
 
     @app.get("/api/assets/{asset_id}/findings")
+    @_judges_one_asset
     def findings(asset_id: str, as_of: str = None, lens: str = "default",
                  topology: bool = True):
         aov = _when(as_of)
@@ -785,6 +820,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     # ---------------------------------------------------------------- 마인드맵
     @app.get("/api/assets/{asset_id}/mindmap")
+    @_judges_one_asset
     def mindmap(asset_id: str, as_of: str = None):
         """그림 5 — 자산 중심 방사형. 축 7개: 식별·구성요소·취약점·경로·공정영향·조치·증거."""
         aov = _when(as_of)
@@ -881,6 +917,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
 
     # ---------------------------------------------------------------- 취약점
     @app.get("/api/vulnerabilities/{advisory_id}")
+    @_judges_one_asset
     def vulnerability(advisory_id: str, asset_id: str = None, as_of: str = None):
         aov = _when(as_of)
         adv = _adv(advisory_id)
@@ -965,22 +1002,29 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             a = _stored_asset(row["asset_id"])
             if a is None:
                 continue
-            for adv, ix, k in vis:
-                if not could_match(a, ix):
-                    continue
-                d = decide_applicability(a, adv, as_of=as_of_v,
-                                         freshness_days=CTX["policy"].freshness_days)
-                if d.status == "no_known_match":
-                    continue
-                it = evaluate_priority(d, a, kev=kv, topology=topo,
-                                       policy=CTX["policy"],
-                                       lifecycle=_lifecycle(a, adv))
-                out.append({"asset_id": row["asset_id"], "advisory_id": adv.advisory_id,
-                            "bucket": it.bucket, "status": d.status,
-                            "zone": row.get("zone"), "title": adv.title})
-                if not k.certain:
-                    fog.append((row["asset_id"], adv.advisory_id))
+            try:
+                _rows_of(row, a, vis, kv, as_of_v, out, fog)
+            except Exception as exc:        # 그 자산을 판정하다 죽었다 — 빼고 비교하지 않는다 (ADR-052 F45)
+                raise _judging_failed(row["asset_id"], exc) from exc
         return out, fog
+
+    def _rows_of(row, a, vis, kv, as_of_v: str, out: list, fog: list) -> None:
+        """자산 하나의 그 시점 판정을 `out` · `fog` 에 더한다 (`_rows_at` 의 안쪽)."""
+        for adv, ix, k in vis:
+            if not could_match(a, ix):
+                continue
+            d = decide_applicability(a, adv, as_of=as_of_v,
+                                     freshness_days=CTX["policy"].freshness_days)
+            if d.status == "no_known_match":
+                continue
+            it = evaluate_priority(d, a, kev=kv, topology=topo,
+                                   policy=CTX["policy"],
+                                   lifecycle=_lifecycle(a, adv))
+            out.append({"asset_id": row["asset_id"], "advisory_id": adv.advisory_id,
+                        "bucket": it.bucket, "status": d.status,
+                        "zone": row.get("zone"), "title": adv.title})
+            if not k.certain:
+                fog.append((row["asset_id"], adv.advisory_id))
 
     #: 종류마다 몇 건까지 실어 보내는가. 전체를 그냥 자르면 이름순으로 잘려서
     #: 뒤쪽 자산이 통째로 사라지고, 화면에서 종류를 골라도 빈 목록이 나온다.

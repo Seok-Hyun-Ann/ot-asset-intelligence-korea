@@ -285,7 +285,7 @@ def asset_from_dict(data: dict) -> Asset:
     network = Network(
         protocols=tuple(
             Protocol(
-                protocol=pr.get("protocol", ""),
+                protocol=pr.get("protocol") or "",      # 비운 값(null)은 키가 없는 것과 같다 — 모르는 프로토콜 (ADR-052 F45)
                 port=pr.get("port"),
                 role=pr.get("role"),
                 encrypted=pr.get("encrypted"),

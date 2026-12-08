@@ -16,6 +16,7 @@ append-only 와 `/api/actions` 의 건수까지 확인한다. 두 엔진의 목�
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -91,6 +92,53 @@ class BadAssetBody(InputError):
     """자산 본문을 저장소에 들일 수 없다 — 엔진이나 목록이 읽지 못한다 (ADR-052 F23). `ValueError` 다."""
 
 
+def _shown(value) -> str:
+    return json.dumps(value, ensure_ascii=False)[:40]
+
+
+def _check_leaves(body: dict, aid: str) -> None:
+    """읽는 코드가 **글자 · 객체 · 목록으로 읽는 잎 값**의 모양을 본다 (ADR-052 F45). `asset_from_dict` 가 읽은 뒤에 부른다.
+
+    그릇의 모양만 보던 때는 `remediation_evidence: [1]` · 숫자 `lifecycle_status` · 숫자 주문번호 같은 본문이 문을 지났고,
+    그 뒤 그 자산의 발견 · 마인드맵 화면이 500, 전수 계산이 503 이 됐다. 여기 적은 칸은 **틀린 모양의 값을 하나씩 넣어 보고
+    읽는 곳이 실제로 죽은 칸**이다 — 하나만 예외다: 목록 화면의 한 칸이 되는 넷 가운데 죽은 것은 제조사뿐이고
+    (`scripts/inventory.py`), 제품군 · 모델 · 버전은 같은 줄의 칸이라 함께 막는다(`tests/test_defect_regressions.py` 의 F45 표 — 읽는 코드가 바뀌어 다른 칸이 죽으면 그
+    테스트가 알린다). 빈칸(null · 없는 키)은 전처럼 미확인이다 — 오타는 오류, 빈칸은 미확인.
+    """
+    def refuse(path: str, want: str, value) -> None:
+        raise BadAssetBody("자산 %s 의 %s 은(는) %s (받은 것: %s)" % (aid, path, want, _shown(value)))
+
+    def text(path: str, value) -> None:
+        if value is not None and not isinstance(value, str):
+            refuse(path, "글자여야 합니다 — 모르면 비워 두세요(null)", value)
+
+    def scalar(path: str, value) -> None:
+        if isinstance(value, (list, dict)):
+            refuse(path, "목록이나 객체일 수 없습니다", value)
+
+    ident = body.get("identity") or {}
+    text("lifecycle_status", body.get("lifecycle_status"))
+    text("identity.order_number", ident.get("order_number"))
+    for key in ("vendor_raw", "family_raw", "model_raw"):      # 목록 화면의 한 칸이 된다 — 세는 쪽이 그 값으로 묶는다(제조사)
+        scalar("identity.%s" % key, ident.get(key))
+    for i, c in enumerate(body.get("components") or ()):
+        text("components[%d].evidence_id" % i, c.get("evidence_id"))
+        scalar("components[%d].version.raw" % i, (c.get("version") or {}).get("raw"))
+    net = body.get("network") or {}
+    for i, s in enumerate(net.get("services") or net.get("protocols") or ()):
+        text("network.services[%d].protocol" % i, s.get("protocol"))
+    remote = net.get("remote_access")
+    if remote is not None and not isinstance(remote, dict):
+        refuse("network.remote_access", "객체여야 합니다 — 원격접속이 없으면 비워 두세요(null)", remote)
+    scalar("operations.safety_criticality", (body.get("operations") or {}).get("safety_criticality"))
+    remediation = body.get("remediation_evidence")
+    if remediation is not None and not isinstance(remediation, list):
+        refuse("remediation_evidence", "목록이어야 합니다", remediation)
+    for i, r in enumerate(remediation or ()):
+        if not isinstance(r, dict):
+            refuse("remediation_evidence[%d]" % i, "객체여야 합니다", r)
+
+
 def check_body(body) -> None:
     """자산 본문을 **엔진과 목록이 읽는 코드로 읽어 본다.** 읽지 못하면 이유를 말하는 입력 오류(`InputError`).
 
@@ -100,6 +148,12 @@ def check_body(body) -> None:
     때문에 자산 목록과 첫 화면이 500, 행동 큐가 503 이 됐다. `asset_id` 는 비어 있지 않은 글자여야 하고, 표의 열에
     그대로 들어가는 `asset_type` · `location.factory` · `location.zone` 은 목록이나 객체가 아니어야 한다 — 그러면
     저장하다가 500 이었다(숫자는 전처럼 받는다). 모르는 `method` 는 `UnknownMethod` 그대로 나간다 (F12).
+
+    **어디까지 보나 (ADR-052 F45).** ① 그릇의 모양 — `asset_from_dict` · `Repo._row` 로 읽어 본다(F23). ② **기준 시점으로
+    투영해 본다** — 엔진은 판정할 때마다 `Asset.as_of` 로 그 시점에 알던 자산을 만든다. 가장 이른 날과 가장 늦은 날 둘 다
+    (투영은 관측 날짜마다 다른 갈래를 탄다). ③ 읽는 코드가 글자 · 객체로 읽는 잎 값 — `_check_leaves`. 권고문 · 토폴로지 ·
+    정책이 있어야 도는 판정 자체는 여기서 돌리지 않는다(문에는 그것들이 없다) — 그 대신 테스트가 칸마다 틀린 값을 넣고
+    읽는 곳 전부를 돌려 본다.
     """
     if not isinstance(body, dict):
         raise BadAssetBody("JSON 객체가 아닙니다 (%s)" % type(body).__name__)
@@ -109,15 +163,18 @@ def check_body(body) -> None:
                            % ("없음" if aid is None else json.dumps(aid, ensure_ascii=False)[:40]))
     loc = body.get("location") or {}
     if not isinstance(loc, dict):
-        raise BadAssetBody("location 이 객체가 아닙니다")
+        raise BadAssetBody("자산 %s 의 location 이 객체가 아닙니다" % aid)
     for name, value in (("asset_type", body.get("asset_type")), ("location.factory", loc.get("factory")),
                         ("location.zone", loc.get("zone"))):
         if isinstance(value, (list, dict)):    # 표의 열에 그대로 들어가는 값 — 목록 · 객체는 저장하다가 500 이었다
-            raise BadAssetBody("%s 에 목록이나 객체를 넣을 수 없습니다 (받은 것: %s)"
-                               % (name, json.dumps(value, ensure_ascii=False)[:40]))
+            raise BadAssetBody("자산 %s 의 %s 에 목록이나 객체를 넣을 수 없습니다 (받은 것: %s)"
+                               % (aid, name, _shown(value)))
     try:
-        asset_from_dict(body)                 # 엔진이 읽는 모양 — 모르는 method(F12) 도 여기서 걸린다
+        asset = asset_from_dict(body)         # 엔진이 읽는 모양 — 모르는 method(F12) 도 여기서 걸린다
         Repo._row(body, aid, "", "")          # 목록 화면이 읽는 모양
+        _check_leaves(body, aid)              # 읽는 코드가 글자 · 객체로 읽는 잎 값 (F45)
+        asset.as_of(date.min)                 # 판정할 때마다 거치는 투영 — 모든 관측이 '그 뒤' 인 갈래
+        asset.as_of(date.max)                 # … 모든 관측이 '그 전' 인 갈래
     except InputError:
         raise
     except Exception as exc:                  # 저장은 되지만 읽을 때마다 목록이 죽거나 전수 계산이 서는 본문

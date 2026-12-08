@@ -568,55 +568,6 @@ def test_f35_control_the_readme_already_sends_imports_and_ask_to_out_assets():
     assert re.search(r"import --csv .*--out out/assets", readme) and "`out/assets/<id>.json`" in readme
 
 
-# ── F36 · 저장소의 문이 엔진이 읽지 못하는 잎 값(숫자인 lifecycle_status)을 받는다 — 받은 뒤 행동 큐가 503 이 된다
-@known_defect("F36")
-def test_f36_the_store_door_refuses_a_leaf_value_the_engine_cannot_read(web):
-    """F23 의 문은 그릇(객체 · 목록)의 모양만 본다. `lifecycle_status` 가 숫자인 본문은 받지만 엔진은 그 값을 읽지 못한다 —
-    문이 이유와 함께 400 으로 돌려보내야 웹이 선다. 지금: 200 으로 받고 행동 큐 · 노출 목록이 503 이 된다(지우면 풀린다)."""
-    c = web()
-    body = _real_copy("x-life")
-    body["lifecycle_status"] = 5
-    r = c.post("/api/assets", json=body)
-    assert r.status_code == 400 and "x-life" in r.text, (r.status_code, r.text[:200])
-    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12}
-
-
-def test_f36_control_a_readable_lifecycle_value_is_accepted(web):
-    """대조군: 글자 값(`"eol"`)이면 받고 웹이 그대로 선다."""
-    c = web()
-    body = _real_copy("x-life")
-    body["lifecycle_status"] = "eol"
-    assert c.post("/api/assets", json=body).status_code == 200
-    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 13}
-
-
-# ── F37 · 전수 계산이 뒤 단계(강제규칙 짝짓기)에서 실패하면 503 이 어느 자산인지 말하지 못한다
-def _f37_stored_leaf(r) -> None:
-    """검사를 거치지 않고 들어온 행 — 읽을 수 있는 본문을 넣은 뒤 `lifecycle_status` 만 숫자로 바꾼다."""
-    body = _real_copy("x-life")
-    r.put(body, AS_OF)
-    body["lifecycle_status"] = 5
-    r.conn.execute("UPDATE asset_row SET body_json = ? WHERE asset_id = ?",
-                   (json.dumps(body, ensure_ascii=False), "x-life"))
-    r.conn.commit()
-
-
-@known_defect("F37")
-def test_f37_a_sweep_that_fails_after_the_per_asset_step_names_the_asset(web):
-    """전수 계산이 실패하면 503 이 '어느 자산인지와 고치는 길' 을 말한다(F15 · F23). 지금: 자산을 하나씩 읽는 단계 **뒤**(강제규칙
-    짝짓기)에서 실패하면 파이썬 오류 문장만 있다 — `'int' object has no attribute 'lower'`."""
-    r = web([FW48], prepare=_f37_stored_leaf).get("/api/actions")
-    if r.status_code != 503:
-        pytest.fail(f"전제 깨짐: 행동 큐가 503 이 아닙니다 ({r.status_code})")
-    assert "x-life" in r.text, r.text[:300]
-
-
-def test_f37_control_a_failure_in_the_per_asset_step_already_names_the_asset(web):
-    """대조군(F15): 자산을 하나씩 읽는 단계의 실패(`network` 가 숫자)는 이미 그 자산을 말한다."""
-    r = web([FW49, FW48], prepare=_stored_unreadable_row).get("/api/actions")
-    assert r.status_code == 503 and FW49 in r.text
-
-
 # ── F38 · scripts/inventory.py 가 읽지 못하는 저장된 행을 실제 자산으로 세고, 판정 단계에서 추적 출력으로 멈춘다
 def _f38_inventory(sandbox: Path, tmp_path: Path, *, unreadable: bool, script: Path = None) -> tuple:
     """fw48(합성) 하나 — unreadable=True 면 읽지 못하는 행 x-legacy 를 더한 DB 로 inventory.py 를 돌린다. (rc, 표준 출력, 표준 오류)."""

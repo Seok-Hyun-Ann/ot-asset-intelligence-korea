@@ -6609,3 +6609,346 @@ def test_f44_control_a_policy_read_before_an_approval_cannot_put_the_old_policy_
     assert before == [("P4", "not_affected_confirmed")] and not t2_swept_while_t1_held
     assert (out["t2"].status_code, got_t2, api.CTX["policy"].version) == (200, [("P3", "stale")], new)
     assert _lines(c.get("/api/actions"), "actions").get(FW49) == [("P3", "stale")]
+
+
+# ── F45 · 저장소의 문이 읽는 코드가 읽지 못하는 잎 값을 받았다 · 그런 행을 판정하다 죽으면 이유 없는 500 이었다 (ADR-052)
+def _f45_rich(asset_id: str = "g") -> dict:
+    """읽는 코드가 보는 칸을 전부 채운 본문 — 예시 자산(EOL)에 주소 · 담당 · 조치 근거 · 주문번호를 더했다. A1(MELSEC)에 걸린다."""
+    body = _real_copy(asset_id)
+    body["label"] = "프레스 3호기"
+    body["identity"]["order_number"] = "R08PCPU"
+    body["components"][0].update(version={"raw": "48", "state": "known"})
+    body["network"].update(declared=True, addresses=[
+        {"ip": "10.0.0.5", "mac": "00:11:22:33:44:55", "hostname": "plc5", "vlan": 10, "method": "import",
+         "observed_at": "2026-08-20", "evidence_id": "ev-2"}])
+    body["operations"]["next_maintenance_window"] = "2026-10-01"
+    body["ownership"] = {"contact": "kim", "department": "생산1팀"}
+    body["remediation_evidence"] = [{"advisory_id": "ICSA-26-036-02", "observed_at": "2026-08-21", "evidence_id": "ev-3"}]
+    body["source"] = {"kind": "project_file"}
+    return body
+
+
+def _f45_siemens(asset_id: str = "g") -> dict:
+    """A2(Siemens · 주문번호와 `vers:` 범위로 맞춘다)에 걸리는 본문 — 식별 · 부품 칸만 바꿔 본다."""
+    body = support.load_body(asset_path("s7-1518-mfp-v316"))
+    body["asset_id"], body["synthetic"] = asset_id, False
+    return body
+
+
+#: 칸마다 넣어 보는 값 — 비움 · 참/거짓 · 숫자 · 글자 · 목록 · 객체
+F45_VALUES = [None, True, False, 0, 1, 1.5, "s", "", [], [1], ["s"], [{}], [None], {}, {"a": 1}]
+
+
+def _f45_paths(node, prefix=()):
+    """본문의 모든 칸의 자리 — 객체의 키와 목록의 자리를 따라 내려간다."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield prefix + (key,)
+            yield from _f45_paths(value, prefix + (key,))
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield prefix + (i,)
+            yield from _f45_paths(value, prefix + (i,))
+
+
+def _f45_set(body: dict, path: tuple, value) -> dict:
+    out = json.loads(json.dumps(body))
+    cur = out
+    for key in path[:-1]:
+        cur = cur[key]
+    cur[path[-1]] = value
+    return out
+
+
+def _f45_mutants() -> dict:
+    """{asset_id: (칸의 자리, 넣은 값, 본문)} — 채운 본문의 칸 하나만 바꾼 본문 전부. 두 번째 본문은 식별 · 부품 칸만."""
+    out, n = {}, 0
+    for base, keep in ((_f45_rich(), lambda p: True), (_f45_siemens(), lambda p: p[0] in ("identity", "components"))):
+        for path in _f45_paths(base):
+            if path == ("asset_id",) or not keep(path):
+                continue
+            for value in F45_VALUES:
+                n += 1
+                out["g%04d" % n] = (".".join(map(str, path)), value, _f45_set(base, path, value) | {"asset_id": "g%04d" % n})
+    return out
+
+
+def _f45_door(r, mutants: dict) -> tuple:
+    """본문을 저장소의 문에 넣어 본다. (받은 것 {id: (자리, 값)}, 거절한 것 {id: 이유}). 입력 오류가 아닌 예외는 그대로 올라간다."""
+    accepted, refused = {}, {}
+    for aid, (path, value, body) in mutants.items():
+        try:
+            r.put(body, AS_OF)
+            accepted[aid] = (path, value)
+        except ValueError as exc:
+            refused[aid] = str(exc)
+    return accepted, refused
+
+
+F45_PAGES = {
+    # 자산 하나를 읽는 길 — 저장된 본문을 그대로 읽거나(본문 · 마인드맵) 엔진으로 판정한다
+    "body": "/api/assets/{id}",
+    "findings": "/api/assets/{id}/findings",
+    "findings-at-an-earlier-date": "/api/assets/{id}/findings?as_of=2026-01-01",
+    "mindmap": "/api/assets/{id}/mindmap",
+    "vulnerability": "/api/vulnerabilities/ICSA-26-036-02?asset_id={id}",
+    "vulnerability-siemens": "/api/vulnerabilities/ICSA-26-071-04?asset_id={id}",
+    "attack-paths": "/api/graphs/attack-paths?asset_id={id}",
+}
+F45_WHOLE = ["/api/assets", "/api/context", "/api/actions", "/api/actions?lens=security&topology=false", "/api/actions.csv",
+             "/api/exposures", "/api/timeline/diff?before=2026-02-01", "/api/ops"]
+
+
+def _f45_inventory(sandbox: Path, db: Path) -> tuple:
+    """저장소를 읽는 또 하나의 길 — `scripts/inventory.py` 를 그 DB 로 돌린다. (rc, 표준 출력, 표준 오류)."""
+    import os
+    import subprocess
+    import sys
+    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
+    p = subprocess.run([sys.executable, "-X", "utf8", str(REPO / "scripts" / "inventory.py"),
+                        "--db", str(db), "--advisory", "data/csaf/cisa/2026"],
+                       cwd=sandbox, env=env, capture_output=True, timeout=300)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+
+
+def test_f45_no_body_the_door_accepts_stops_a_reader(web, sandbox, tmp_path):
+    """**문이 받은 본문은 어느 읽는 곳도 세우지 않는다** — 채운 본문의 칸 하나하나에 틀린 모양의 값(비움 · 참/거짓 · 숫자 · 글자 ·
+    목록 · 객체)을 넣어 본다. 문이 이유와 함께 거절하거나, 받았으면 그 자산을 읽는 길 전부 · 저장소 전체를 읽는 길 전부 ·
+    `scripts/inventory.py` 가 답한다. 관측을 더할 때 다시 쓰는 본문도 문을 지난다. 고치기 전: 받은 본문 가운데 70개가 발견 ·
+    마인드맵 · 취약점 화면을 500 으로, 전수 계산을 503 으로 만들었고(`remediation_evidence: [1]` · 숫자 `lifecycle_status` ·
+    숫자 주문번호 …), 제조사가 목록인 본문은 inventory.py 를 추적 출력으로 세웠다(실측)."""
+    from otai import api
+    from otai.ask import apply_answer
+    from otai.model import asset_from_dict
+    from otai.repo import check_body
+    mutants, state = _f45_mutants(), {}
+
+    def prepare(r):
+        with r.conn.atomic():                       # 받은 본문을 한 번에 올린다 — 문(put)은 본문마다 그대로 지난다. 빠르기만 다르다
+            state["accepted"], state["refused"] = _f45_door(r, mutants)
+
+    c = web([FW48], prepare=prepare)
+    accepted, refused = state["accepted"], state["refused"]
+    if not (len(accepted) > 300 and len(refused) > 100):
+        pytest.fail(f"전제 깨짐: 받은 것 {len(accepted)} · 거절한 것 {len(refused)} — 표가 한쪽으로 쏠렸습니다")
+    whole = {url: c.get(url) for url in F45_WHOLE}
+    broken = [f"{url} → {r.status_code} {r.text[:200]}" for url, r in whole.items() if r.status_code != 200]
+    assert broken == [], broken[:5]
+    assert whole["/api/assets"].json()["total"] == len(accepted) + 1 == whole["/api/actions"].json()["scanned"]["assets"]
+    with c:                                         # 요청 약 4,900번 — 요청마다 스레드 다리를 새로 놓지 않는다(빠르기만 다르다)
+        pages = {(aid, page): c.get(url.format(id=aid)) for aid in accepted for page, url in F45_PAGES.items()}
+    for aid, (path, value) in accepted.items():
+        for page in F45_PAGES:
+            r = pages[aid, page]
+            if r.status_code != 200:
+                broken.append(f"{path} = {value!r}: {page} → {r.status_code} {r.text[:120]}")
+        try:
+            body = mutants[aid][2]
+            check_body(api._asset_to_body(apply_answer(asset_from_dict(body), "firmware", "49", AS_OF), body))
+        except Exception as exc:                    # noqa: BLE001
+            broken.append(f"{path} = {value!r}: 관측을 더한 본문 → {type(exc).__name__}: {exc}")
+    assert broken == [], (len(broken), broken[:8])
+    rc, out, err = _f45_inventory(sandbox, tmp_path / "otai.db")
+    assert rc == 0 and "Traceback" not in err and f"등록된 자산 {len(accepted) + 1}개" in out, (rc, err[-300:])
+    unnamed = [(mutants[aid][0], why) for aid, why in refused.items() if aid not in why]
+    assert unnamed == [], unnamed[:5]               # 거절의 이유는 어느 자산인지 말한다
+
+
+F45_LEAVES = {
+    # 문이 이제 거절하는 잎 값 — 이름 → (칸의 자리, 값, 이유에 있어야 하는 말). 고치기 전: 전부 200 으로 받았다.
+    "remediation-evidence-holds-a-number": (("remediation_evidence",), [1], "remediation_evidence[0]"),      # 검토의 본문
+    "remediation-evidence-is-an-object": (("remediation_evidence",), {"a": 1}, "remediation_evidence"),
+    "lifecycle-status-is-a-number": (("lifecycle_status",), 5, "lifecycle_status"),
+    "order-number-is-a-number": (("identity", "order_number"), 1518, "identity.order_number"),
+    "evidence-id-is-a-number": (("components", 0, "evidence_id"), 7, "components[0].evidence_id"),
+    "service-protocol-is-a-number": (("network", "services", 0, "protocol"), 502, "network.services[0].protocol"),
+    "remote-access-is-text": (("network", "remote_access"), "vpn", "network.remote_access"),
+    "safety-criticality-is-a-list": (("operations", "safety_criticality"), ["high"], "operations.safety_criticality"),
+}
+
+
+F45_LISTED = {
+    # 목록 화면의 한 칸이 되는 값 — 제조사가 목록이면 그 값으로 묶어 세는 inventory.py 가 죽었다(웹은 섰다 · 실측). 같은 줄의 나머지
+    # 셋(제품군 · 모델 · 버전)은 죽지는 않았다 — 한 칸에 목록 · 객체가 실리지 않게 같이 막는다. 숫자는 전처럼 받는다.
+    "vendor-is-a-list": (("identity", "vendor_raw"), ["Siemens"], "identity.vendor_raw"),
+    "model-is-an-object": (("identity", "model_raw"), {"a": 1}, "identity.model_raw"),
+    "family-is-a-list": (("identity", "family_raw"), ["s"], "identity.family_raw"),
+    "version-is-a-list": (("components", 0, "version", "raw"), [48], "components[0].version.raw"),
+}
+
+
+@pytest.mark.parametrize("leaf", sorted({**F45_LEAVES, **F45_LISTED}))
+def test_f45_the_store_door_refuses_a_leaf_value_the_readers_cannot_read(web, leaf):
+    """문이 그 칸과 받은 값을 말하며 400 으로 돌려보내고 웹은 그대로 선다. 고치기 전: 200 으로 받은 뒤 그 자산의 발견 화면이
+    500 이거나 행동 큐가 503 이었다(목록 화면의 칸 넷은 받아서 목록에 그대로 실었다 — 제조사는 inventory.py 를 세웠다)."""
+    path, value, word = {**F45_LEAVES, **F45_LISTED}[leaf]
+    c = web()
+    r = c.post("/api/assets", json=_f45_set(_f45_rich("x-leaf"), path, value))
+    assert r.status_code == 400 and "x-leaf" in r.text and word in r.json()["detail"], (r.status_code, r.text[:200])
+    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12}
+
+
+F45_BLANKS = [(("lifecycle_status",), None), (("identity", "order_number"), None), (("components", 0, "evidence_id"), None),
+              (("network", "remote_access"), None),
+              (("operations", "safety_criticality"), None), (("remediation_evidence",), None), (("remediation_evidence",), [])]
+
+
+def test_f45_control_a_blank_in_the_same_places_is_still_unknown_not_an_error(web):
+    """대조군: **오타는 오류, 빈칸은 미확인** — 같은 칸을 비우면(null · 빈 목록) 받는다. 숫자인 종류 · 공장 · 구역도 전처럼 받는다(F23)."""
+    c = web()
+    bodies = [_f45_set(_f45_rich(f"x-blank-{i}"), path, value) for i, (path, value) in enumerate(F45_BLANKS)]
+    bodies.append({**_f45_rich("x-numbers"), "asset_type": 7, "location": {"factory": 3, "zone": 4.5},
+                   "identity": {"vendor_raw": 1, "family_raw": 2, "model_raw": 1518}})
+    got = [c.post("/api/assets", json=b).status_code for b in bodies]
+    assert got == [200] * len(bodies), got
+    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12 + len(bodies)}
+    assert [c.get(f"/api/assets/{b['asset_id']}/findings").status_code for b in bodies] == [200] * len(bodies)
+
+
+def test_f45_a_blank_service_protocol_is_unknown_not_a_500(web):
+    """서비스의 `protocol` 을 비우면(null) 키를 뺀 것과 같다 — 모르는 프로토콜이다. 고치기 전: 문이 받고 그 자산의 발견 화면이 500 이었다."""
+    c = web()
+    blank, absent = (_f45_set(_f45_rich(aid), ("network", "services", 0, "protocol"), None) for aid in ("x-blank", "x-absent"))
+    del absent["network"]["services"][0]["protocol"]
+    if [c.post("/api/assets", json=b).status_code for b in (blank, absent)] != [200, 200]:
+        pytest.fail("전제 깨짐: 문이 본문을 받지 않습니다")
+    seen = {aid: c.get(f"/api/assets/{aid}/findings") for aid in ("x-blank", "x-absent")}
+    assert [r.status_code for r in seen.values()] == [200, 200], {a: r.text[:120] for a, r in seen.items()}
+    rows = [[(f["advisory_id"], f["status"], f["bucket"]) for f in r.json()["findings"]] for r in seen.values()]
+    assert rows[0] == rows[1] and _f23_state(c)["actions"] == 200
+
+
+def test_f45_control_what_this_tool_writes_itself_passes_the_door(sandbox):
+    """대조군: 이 도구가 만드는 본문은 문을 지난다 — 예시 자산 12대 · 자산대장 가져오기가 만든 본문 · 질문에 답해 다시 쓴 본문."""
+    from otai import api
+    from otai.ask import apply_answer
+    from otai.csvimport import build_report
+    from otai.model import asset_from_dict
+    from otai.repo import check_body
+    bodies = [support.load_body(asset_path(a)) for a in ASSET_IDS]
+    bodies += [r.asset for r in build_report(sandbox / support.CSV_SAMPLE).results if r.action == "create"]
+    for body in list(bodies):
+        for field, value in (("firmware", "49"), ("lifecycle_status", "EOL"), ("operations.safety_criticality", "high"),
+                             ("identity.order_number", "R08PCPU"), ("network", {"modbus_plain": True, "remote": True})):
+            bodies.append(api._asset_to_body(apply_answer(asset_from_dict(body), field, value, AS_OF), body))
+    for body in bodies:
+        check_body(body)
+    assert len(bodies) > 60
+
+
+def _f45_stored(path: tuple, value, asset_id: str = "x-stored"):
+    """검사를 거치지 않고 들어온 행 — 읽을 수 있는 본문을 넣은 뒤 본문 칸에서 잎 값 하나만 바꾼다."""
+    def prepare(r):
+        r.put(_f45_rich(asset_id), AS_OF)
+        r.conn.execute("UPDATE asset_row SET body_json = ? WHERE asset_id = ?",
+                       (json.dumps(_f45_set(_f45_rich(asset_id), path, value), ensure_ascii=False), asset_id))
+        r.conn.commit()
+    return prepare
+
+
+F45_STORED_PAGES = {
+    "findings": "/api/assets/x-stored/findings",
+    "mindmap": "/api/assets/x-stored/mindmap",
+    "vulnerability": "/api/vulnerabilities/ICSA-26-036-02?asset_id=x-stored",
+    "timeline-diff": "/api/timeline/diff?before=2026-02-01",
+}
+
+
+# 원격접속이 글자인 행은 고치기 전에도 전수 계산이 자산별 단계에서 걸러 자산을 말했다(판정 화면은 그 칸을 읽지 않는다) — 대조군이다
+@pytest.mark.parametrize("leaf", sorted(F45_LEAVES))
+def test_f45_a_stored_row_the_engine_cannot_judge_is_named_instead_of_a_500(web, leaf):
+    """이미 저장된 그런 행(문이 생기기 전 · 다른 도구가 쓴 행)을 엔진으로 판정하는 곳은 이유 없는 500 도, 자산을 말하지 않는 503 도
+    아니다 — **그 자산과 고치는 길을 말하는** 503 이다(읽는 단계의 실패 F23 과 같다). 판정 화면 넷과 전수 계산을 읽는 곳 넷을 본다.
+    고치기 전: 본문은 읽히고 판정하다 죽어 500 이었고, 전수 계산이 뒤 단계에서 실패하면 자산을 말하지 못했다(F37 은 그 한 모양)."""
+    path, value, _word = F45_LEAVES[leaf]
+    c = web([FW48], prepare=_f45_stored(path, value))
+    seen = {**{page: c.get(url) for page, url in F45_STORED_PAGES.items()}, **{reader: _read(c, reader) for reader in READERS}}
+    if 503 not in [r.status_code for r in seen.values()] and 500 not in [r.status_code for r in seen.values()]:
+        pytest.fail("전제 깨짐: 그 행이 아무것도 세우지 않습니다 — 이 테스트가 공허합니다")
+    odd = {name: (r.status_code, r.text[:160]) for name, r in seen.items()
+           if not (r.status_code == 200 or (r.status_code == 503 and "x-stored" in r.text and "고쳐 넣거나 지" in r.text))}
+    assert odd == {}, odd
+
+
+def test_f45_an_observation_refused_because_of_the_stored_row_says_so(web):
+    """관측을 더하다가 문이 거절했는데 까닭이 **이미 저장된 행**이면(문이 생기기 전에 든 숫자 id) 400 이 그렇게 말한다 —
+    보낸 관측을 고쳐서는 풀리지 않는다. 고치기 전: 문의 문장만 있어 보낸 값이 틀린 것처럼 읽혔다."""
+    def prepare(r):
+        r.put({"asset_id": "x-num", "asset_type": "plc"}, AS_OF)
+        r.conn.execute("UPDATE asset_row SET asset_id = ?, body_json = ? WHERE asset_id = ?",
+                       ("5", json.dumps({"asset_id": 5, "asset_type": "plc"}), "x-num"))
+        r.conn.commit()
+    r = web([FW48], prepare=prepare).post("/api/assets/5/observations", json={"field": "firmware", "value": "1.0"})
+    assert r.status_code == 400 and "asset_id" in r.json()["detail"] and "이미 저장된" in r.json()["detail"], (r.status_code, r.text[:240])
+
+
+def test_f45_control_an_observation_on_a_readable_row_is_stored(web):
+    """대조군: 읽을 수 있는 행에 더한 관측은 그대로 들어간다."""
+    r = web([FW48]).post(f"/api/assets/{FW48}/observations", json={"field": "firmware", "value": "49"})
+    assert r.status_code == 200 and r.json()["body"]["components"][0]["version"] == {"raw": "49"}
+
+
+# ── F36 · 저장소의 문이 엔진이 읽지 못하는 잎 값(숫자인 lifecycle_status)을 받는다 — 받은 뒤 행동 큐가 503 이 된다
+def test_f36_the_store_door_refuses_a_leaf_value_the_engine_cannot_read(web):
+    """F23 의 문은 그릇(객체 · 목록)의 모양만 본다. `lifecycle_status` 가 숫자인 본문은 받지만 엔진은 그 값을 읽지 못한다 —
+    문이 이유와 함께 400 으로 돌려보내야 웹이 선다. 고치기 전: 200 으로 받고 행동 큐 · 노출 목록이 503 이 됐다(지우면 풀렸다). F45 가 닫았다."""
+    c = web()
+    body = _real_copy("x-life")
+    body["lifecycle_status"] = 5
+    r = c.post("/api/assets", json=body)
+    assert r.status_code == 400 and "x-life" in r.text, (r.status_code, r.text[:200])
+    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 12}
+
+
+def test_f36_control_a_readable_lifecycle_value_is_accepted(web):
+    """대조군: 글자 값(`"eol"`)이면 받고 웹이 그대로 선다."""
+    c = web()
+    body = _real_copy("x-life")
+    body["lifecycle_status"] = "eol"
+    assert c.post("/api/assets", json=body).status_code == 200
+    assert _f23_state(c) == {"assets": 200, "context": 200, "actions": 200, "exposures": 200, "stored": 13}
+
+
+# ── F37 · 전수 계산이 뒤 단계(강제규칙 짝짓기)에서 실패하면 503 이 어느 자산인지 말하지 못한다
+def _f37_stored_leaf(r) -> None:
+    """검사를 거치지 않고 들어온 행 — 읽을 수 있는 본문을 넣은 뒤 `lifecycle_status` 만 숫자로 바꾼다."""
+    body = _real_copy("x-life")
+    r.put(body, AS_OF)
+    body["lifecycle_status"] = 5
+    r.conn.execute("UPDATE asset_row SET body_json = ? WHERE asset_id = ?",
+                   (json.dumps(body, ensure_ascii=False), "x-life"))
+    r.conn.commit()
+
+
+def test_f37_a_sweep_that_fails_after_the_per_asset_step_names_the_asset(web):
+    """전수 계산이 실패하면 503 이 '어느 자산인지와 고치는 길' 을 말한다(F15 · F23). 고치기 전: 자산을 하나씩 읽는 단계 **뒤**(강제규칙
+    짝짓기)에서 실패하면 파이썬 오류 문장만 있었다 — `'int' object has no attribute 'lower'`."""
+    r = web([FW48], prepare=_f37_stored_leaf).get("/api/actions")
+    if r.status_code != 503:
+        pytest.fail(f"전제 깨짐: 행동 큐가 503 이 아닙니다 ({r.status_code})")
+    assert "x-life" in r.text, r.text[:300]
+
+
+def test_f37_control_a_failure_in_the_per_asset_step_already_names_the_asset(web):
+    """대조군(F15): 자산을 하나씩 읽는 단계의 실패(`network` 가 숫자)는 이미 그 자산을 말한다."""
+    r = web([FW49, FW48], prepare=_stored_unreadable_row).get("/api/actions")
+    assert r.status_code == 503 and FW49 in r.text
+
+
+def test_f37_a_failure_planted_in_the_pairing_step_names_the_asset_of_a_readable_row(web, monkeypatch):
+    """F37 을 F36 과 따로 본다: **문을 지나는 멀쩡한 본문**(예시 fw49)인데 뒤 단계(강제규칙 짝짓기 — 전수 계산에서 우선순위를
+    매기는 곳은 거기뿐이다)에서 그 자산을 매기다 실패하게 심는다. 503 은 그 자산을 말하고 다른 자산을 탓하지 않는다.
+    문이 숫자 `lifecycle_status` 를 거절하게만 고쳐서는 이 테스트가 통과하지 않는다. 고치기 전: 심은 문장만 있고 자산이 없었다."""
+    from otai import api
+    real = api.evaluate_priority
+
+    def planted(d, asset, **kw):
+        if asset.asset_id == FW49:
+            raise RuntimeError("심은 짝짓기 실패")
+        return real(d, asset, **kw)
+
+    monkeypatch.setattr(api, "evaluate_priority", planted)
+    r = web([FW48, FW49]).get("/api/actions")
+    if r.status_code != 503 or "심은 짝짓기 실패" not in r.text:
+        pytest.fail(f"전제 깨짐: 심은 실패가 503 으로 나오지 않았습니다 ({r.status_code} {r.text[:160]})")
+    assert FW49 in r.text and FW48 not in r.text, r.text[:300]

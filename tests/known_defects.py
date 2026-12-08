@@ -30,9 +30,6 @@ KNOWN_DEFECTS = {
            "tracking 없는 권고문 · site 키 없는 사이트 프로파일)",
     "F34": "웹 CSV 가져오기의 mapping 이 '열 이름 → 필드' 표가 아니면 400 이 아니라 500 이다 (POST /api/assets/import)",
     "F35": "README 의 project --apply 예시가 실제 장비를 커밋된 예시 폴더(fixtures/assets)에 쓴다 (README.md)",
-    "F36": "저장소의 문이 엔진이 읽지 못하는 잎 값(숫자 lifecycle_status)을 받는다 — 받은 뒤 행동 큐 · 노출 목록이 "
-           "503 이 된다 (Repo.put · POST /api/assets)",
-    "F37": "전수 계산이 자산별 단계 뒤(강제규칙 짝짓기)에서 실패하면 503 이 어느 자산인지 말하지 못한다 (웹의 전수 계산)",
     "F38": "scripts/inventory.py 가 읽지 못하는 저장된 행을 실제 자산으로 세고 판정 단계에서 추적 출력으로 멈춘다",
     "F39": "scripts/inventory.py 가 승인된 정책을 명령을 돌린 폴더의 ./data 가 아니라 스크립트가 놓인 저장소의 data 에서 읽는다",
     "F40": "web --seed 에 자산 파일이 하나도 없는 폴더를 주면 '자산 0건' 으로 빈 저장소의 서버를 띄운다 (Repo.import_dirs)",
