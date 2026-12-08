@@ -8165,3 +8165,407 @@ def test_f50_control_report_with_a_usable_policy_still_announces_and_writes(sand
     argv, written = _f50_commands(sandbox)["report-csv"]
     r = run_cli(*argv)
     assert r.rc == 0 and r.out.startswith("보고서를 만듭니다 — 자산 12대") and (sandbox / written).is_file(), (r.rc, r.out[:200], r.err)
+
+
+# ── F51 · zip 을 읽다 난 오류가 목록(ZIP_ERRORS)에 없으면 샜다 · safe_extract 가 옮길 자리를 보지 않고 옮겼다
+F51_TEXT = b"hello world, this is member content. " * 8
+
+
+def _f51_central_offset(raw: bytes, name: str) -> int:
+    """중앙 디렉터리에서 그 멤버의 항목이 시작하는 자리."""
+    i = raw.find(b"PK\x01\x02")
+    while i != -1:
+        n = struct.unpack_from("<H", raw, i + 28)[0]
+        if raw[i + 46:i + 46 + n] == name.encode():
+            return i
+        i = raw.find(b"PK\x01\x02", i + 4)
+    pytest.fail(f"전제 깨짐: 중앙 디렉터리에 {name} 이 없습니다")
+
+
+def _f51_break(path: Path, members, target: str, shape: str) -> Path:
+    """`members` 로 zip 을 만들고 `target` 멤버를 그 모양으로 망가뜨린다 — 넷 다 표준 라이브러리가 ZIP_ERRORS 밖의 예외를 던진다.
+
+    utf8-name-central  중앙 디렉터리의 이름에 'UTF-8 이름' 플래그를 켜고 첫 바이트를 0xFF 로 → 열 때 UnicodeDecodeError
+    utf8-name-local    로컬 헤더에만 같은 일을 → 사전 검사는 지나고 멤버를 열 때 UnicodeDecodeError
+    bzip2-stream       bzip2 로 압축한 멤버의 스트림 머리를 깨뜨림 → 읽을 때 OSError(Invalid data stream)
+    lzma-properties    LZMA 로 압축한 멤버의 속성 바이트를 깨뜨림 → 읽을 때 LZMAError
+    """
+    method = {"bzip2-stream": zipfile.ZIP_BZIP2, "lzma-properties": zipfile.ZIP_LZMA}.get(shape, zipfile.ZIP_DEFLATED)
+    make_zip(path, members, compression=method)
+    with zipfile.ZipFile(path) as zf:
+        local = zf.getinfo(target).header_offset
+    data = bytearray(path.read_bytes())
+    if shape == "utf8-name-central":
+        c = _f51_central_offset(bytes(data), target)
+        struct.pack_into("<H", data, c + 8, struct.unpack_from("<H", data, c + 8)[0] | 0x0800)
+        data[c + 46] = 0xFF
+    elif shape == "utf8-name-local":
+        struct.pack_into("<H", data, local + 6, struct.unpack_from("<H", data, local + 6)[0] | 0x0800)
+        data[local + 30] = 0xFF
+    else:
+        n, m = struct.unpack_from("<HH", data, local + 26)
+        data[local + 30 + n + m + (0 if shape == "bzip2-stream" else 4)] = 0xFF
+    path.write_bytes(bytes(data))
+    return path
+
+
+def _f51_stdlib_error(path: Path) -> BaseException:
+    """전제: 표준 라이브러리로 그냥 읽으면 예외가 난다 — 그 예외를 돌려준다(안 나면 이 모양은 더 이상 깨진 zip 이 아니다)."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            for info in zf.infolist():
+                zf.read(info)
+    except Exception as exc:                                    # noqa: BLE001
+        return exc
+    pytest.fail(f"전제 깨짐: 이 파이썬의 zipfile 은 {path.name} 을 그냥 읽습니다")
+
+
+F51_SHAPES = ["utf8-name-central", "utf8-name-local", "bzip2-stream", "lzma-properties"]
+F51_PLAIN = [("ok.txt", b"ok"), ("a.txt", F51_TEXT)]
+F51_BUNDLE = [("manifest.json", b'{"sig_alg": "ed25519", "files": []}' + b" " * 200), ("manifest.sig", b"x" * 64)]
+F51_XLSX = [("[Content_Types].xml", b"<?xml version='1.0'?><Types/>"), ("xl/workbook.xml", b"<workbook/>" + b" " * 300)]
+
+
+def test_f51_control_these_archives_break_outside_the_listed_zip_errors(tmp_path):
+    """대조군: 네 모양 다 표준 라이브러리가 예외를 던지고, 이 PC 의 파이썬에서는 그것이 `ZIP_ERRORS` 목록 밖이다(F5 가 잡지 못한 까닭).
+    파이썬의 판이 바뀌어 목록 안의 예외로 드러나게 되어도 아래 검사들은 그대로 옳다 — 그래서 여기서는 '던진다' 만 요구한다."""
+    kinds = {s: type(_f51_stdlib_error(_f51_break(tmp_path / f"{s}.zip", F51_PLAIN, "a.txt", s))).__name__ for s in F51_SHAPES}
+    assert set(kinds) == set(F51_SHAPES) and all(kinds.values()), kinds
+
+
+@pytest.mark.parametrize("shape", F51_SHAPES)
+def test_f51_a_zip_that_breaks_in_an_unlisted_way_is_unsafe_input_and_leaves_nothing(tmp_path, shape):
+    """깨진 zip 은 어떻게 깨졌든 `UnsafeInput` 이다 — 풀다 만 것이 남지 않고 대상에 있던 파일은 그대로다.
+    고치기 전: `UnicodeDecodeError` · `OSError` · `LZMAError` 가 그대로 샜다(남은 것은 없었다)."""
+    from otai.safeio import inspect_zip, safe_extract
+    z = _f51_break(tmp_path / "b.zip", F51_PLAIN, "a.txt", shape)
+    _f51_stdlib_error(z)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_bytes(b"keep")
+    if shape == "utf8-name-central":
+        _expect_unsafe(inspect_zip, z)                          # 중앙 디렉터리가 깨진 것은 사전 검사에서 드러난다
+    _expect_unsafe(safe_extract, z, out)
+    assert [(p.name, p.read_bytes()) for p in files_under(out)] == [("keep.txt", b"keep")]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["b.zip", "out"], "풀다 만 폴더가 남았습니다"
+
+
+@pytest.mark.parametrize("shape", F51_SHAPES)
+def test_f51_a_bundle_that_breaks_in_an_unlisted_way_is_reported_not_raised(sandbox, tmp_path, shape):
+    """번들 검증은 그런 zip 도 결과(`ok=False`)로 말한다 — 매니페스트는 서명을 보기 **전에** 읽으므로 누구나 만들 수 있는 입력이다.
+    명령줄의 `bundle-verify` · `bundle-apply` 는 거부를 감사 기록에 남긴다. 고치기 전: 예외가 새서 기록도 남지 않았다."""
+    from otai.bundle import apply_bundle, read_current, verify_bundle
+    from otai.store import Store
+    _, pub = support.fixed_keys(sandbox)
+    z = _f51_break(tmp_path / "b.zip", F51_BUNDLE, "manifest.json", shape)
+    _f51_stdlib_error(z)
+    try:
+        v = verify_bundle(z, pub)
+        a = apply_bundle(z, pub, tmp_path / "data")
+        cli = [run_cli("bundle-verify", "--bundle", z, "--pub", pub, "--store", "audit.db", "--as-of", AS_OF),
+               run_cli("bundle-apply", "--bundle", z, "--pub", pub, "--data", tmp_path / "data2", "--store", "audit.db",
+                       "--as-of", AS_OF)]
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"{type(exc).__name__} 가 샜습니다 — 결과(ok=False)로 말해야 합니다: {exc}") from exc
+    assert (v.ok, a.ok) == (False, False) and "안전하지 않은 아카이브" in v.reason, v.reason
+    assert read_current(tmp_path / "data") is None and files_under(tmp_path / "data") == []
+    assert [(r.rc, "거부" in r.out) for r in cli] == [(1, True), (1, True)], [(r.rc, r.out, r.err) for r in cli]
+    s = Store(str(sandbox / "audit.db"))
+    try:
+        rejected = s.events("bundle_rejected")
+    finally:
+        s.close()
+    assert len(rejected) == 2 and all("안전하지 않은 아카이브" in e["detail_json"] for e in rejected)
+    assert files_under(tmp_path / "data2") == []
+
+
+@pytest.mark.parametrize("shape", F51_SHAPES)
+def test_f51_an_xlsx_that_breaks_in_an_unlisted_way_is_unsafe_input(sandbox, tmp_path, shape):
+    """엑셀 자산대장도 zip 이다 — 읽기(`scan` · `rows_of`)는 `UnsafeInput` 이고, `import --xlsx` 는 '거부' 한 줄 · 종료 코드 1 ·
+    감사 기록(거부 사유)이다. 고치기 전: 예외가 새서 추적 출력으로 끝났다."""
+    from otai import xlsxread
+    from otai.store import Store
+    p = _f51_break(tmp_path / "a.xlsx", F51_XLSX, "xl/workbook.xml", shape)
+    _f51_stdlib_error(p)
+    _expect_unsafe(lambda: xlsxread.scan(p))
+    _expect_unsafe(lambda: xlsxread.rows_of(p, "Sheet", 1))
+    try:
+        r = run_cli("import", "--xlsx", p, "--out", "out/assets", "--as-of", AS_OF, "--store", "audit.db")
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"{type(exc).__name__} 가 명령 밖으로 샜습니다: {exc}") from exc
+    assert r.rc == 1 and r.out.startswith("거부: ") and r.out.count("\n") == 1, (r.rc, r.out, r.err)
+    s = Store(str(sandbox / "audit.db"))
+    try:
+        rows = s.events("import_dry_run")
+    finally:
+        s.close()
+    assert len(rows) == 1 and "rejected" in rows[0]["detail_json"], [dict(e) for e in rows]
+
+
+F51_RAISED = {"key-error": KeyError("시험용"), "os-error": OSError("시험용"), "memory-error": MemoryError("시험용"),
+              "unicode-error": UnicodeDecodeError("utf-8", b"\xff", 0, 1, "시험용")}
+
+
+@pytest.mark.parametrize("where", ["open", "read"])
+@pytest.mark.parametrize("raised", sorted(F51_RAISED))
+def test_f51_whatever_the_zip_reader_raises_becomes_unsafe_input(tmp_path, monkeypatch, where, raised):
+    """예외의 종류를 세지 않는다 — 멀쩡한 zip 을 두고 표준 라이브러리의 '멤버 열기' · '멤버 읽기' 가 아무 예외나 던지게 해도
+    풀기 · 번들 검증 · 엑셀 읽기가 전부 `UnsafeInput`(`ok=False`)이다. 파이썬의 판이 바뀌어 다른 예외가 생겨도 새지 않는다는 뜻이다.
+    고치기 전: 목록(`ZIP_ERRORS`)에 없는 것은 그대로 샜다."""
+    from otai import xlsxread
+    from otai.bundle import verify_bundle
+    from otai.safeio import safe_extract
+    plain = make_zip(tmp_path / "p.zip", F51_PLAIN)
+    bundle = make_zip(tmp_path / "b.zip", F51_BUNDLE)
+    xlsx = make_zip(tmp_path / "a.xlsx", F51_XLSX)
+    (tmp_path / "missing.pub").write_bytes(b"\0" * 32)
+
+    def boom(*a, **k):
+        raise F51_RAISED[raised]
+
+    monkeypatch.setattr(zipfile.ZipFile if where == "open" else zipfile.ZipExtFile, where, boom)
+    _expect_unsafe(safe_extract, plain, tmp_path / "out")
+    _expect_unsafe(lambda: xlsxread.scan(xlsx))
+    try:
+        v = verify_bundle(bundle, tmp_path / "missing.pub")
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"{type(exc).__name__} 가 샜습니다 — 결과(ok=False)로 말해야 합니다") from exc
+    assert v.ok is False and "안전하지 않은 아카이브" in v.reason, v.reason
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.xlsx", "b.zip", "missing.pub", "p.zip"], "풀다 만 폴더가 남았습니다"
+
+
+def test_f51_control_a_path_that_is_not_there_is_still_a_path_error(tmp_path):
+    """대조군: 없는 파일은 깨진 zip 이 아니다 — 전처럼 `FileNotFoundError` 다(F5 의 결정: 입력이 나쁜 것이 아니라 경로가 틀렸다)."""
+    from otai import xlsxread
+    from otai.bundle import verify_bundle
+    from otai.safeio import inspect_zip, safe_extract
+    missing = tmp_path / "nope.zip"
+    got = []
+    for fn in (lambda: inspect_zip(missing), lambda: safe_extract(missing, tmp_path / "out"),
+               lambda: verify_bundle(missing, tmp_path / "k.pub"), lambda: xlsxread.scan(missing)):
+        try:
+            fn()
+            got.append("returned")
+        except Exception as exc:                                # noqa: BLE001
+            got.append(type(exc).__name__)
+    assert got == ["FileNotFoundError"] * 4 and sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+def test_f51_control_a_failure_while_writing_is_not_called_a_broken_zip(tmp_path, monkeypatch):
+    """대조군: 풀어 쓰는 쪽의 오류(디스크가 찼다)는 zip 탓이 아니다 — `UnsafeInput` 으로 바꾸지 않고 그대로 낸다. 남는 것은 없다."""
+    from otai import safeio
+    z = make_zip(tmp_path / "g.zip", F51_PLAIN)
+    real_open = open
+
+    class Full:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.fh.close()
+
+        def write(self, data):
+            raise OSError(28, "No space left on device")
+
+    def fake_open(path, mode="r", *a, **k):
+        fh = real_open(path, mode, *a, **k)
+        return Full(fh) if mode == "wb" else fh
+
+    monkeypatch.setattr(safeio, "open", fake_open, raising=False)
+    try:
+        safeio.safe_extract(z, tmp_path / "out")
+        got = "returned"
+    except safeio.UnsafeInput as exc:
+        got = f"UnsafeInput: {exc}"
+    except OSError as exc:
+        got = f"OSError: {exc.strerror}"
+    assert got == "OSError: No space left on device"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["g.zip"]
+
+
+F51_NAMES = {
+    # 이름 → 멤버 목록. 중앙 디렉터리의 검사는 지나고, 임시 폴더에 자리를 만들 때 파일 시스템이 거절한다
+    "file-and-folder-of-one-name": [("ok.txt", b"ok"), ("d", b"file"), ("d/b.txt", b"b")],
+    "name-too-long-for-the-file-system": [("ok.txt", b"ok"), ("n" * 300 + ".txt", b"x")],
+}
+
+
+@pytest.mark.parametrize("names", sorted(F51_NAMES))
+def test_f51_a_member_name_the_file_system_refuses_is_unsafe_input_and_leaves_nothing(tmp_path, names):
+    """파일이면서 폴더인 이름 · 파일 시스템이 받지 않는 이름도 아카이브가 나쁜 것이다 — `UnsafeInput` 이고 그 멤버를 말한다.
+    사유에 임시 폴더의 경로는 싣지 않는다(감사 기록에 남는 글이다). 고치기 전: `OSError`(FileExistsError 등)가 샜다."""
+    from otai.safeio import UnsafeInput, inspect_zip, safe_extract
+    z = make_zip(tmp_path / "n.zip", F51_NAMES[names], compression=zipfile.ZIP_STORED)
+    if len(inspect_zip(z)) != len(F51_NAMES[names]):
+        pytest.fail("전제 깨짐: 사전 검사가 이 zip 을 지나지 않습니다")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_bytes(b"keep")
+    try:
+        safe_extract(z, out)
+        raise AssertionError("거부되지 않았습니다")
+    except UnsafeInput as exc:
+        culprit = F51_NAMES[names][-1][0]
+        assert exc.member == culprit and "partial-" not in str(exc) and str(tmp_path) not in str(exc), str(exc)
+    except OSError as exc:
+        raise AssertionError(f"UnsafeInput 이 아니라 {type(exc).__name__} 가 샜습니다") from exc
+    assert [(p.name, p.read_bytes()) for p in files_under(out)] == [("keep.txt", b"keep")]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["n.zip", "out"]
+
+
+def _f51_link(target: Path, link: Path) -> None:
+    """`link` 를 `target` 폴더로 가는 링크로 만든다 — Windows 는 정션(권한이 필요 없다), 그 밖은 심볼릭 링크."""
+    import os
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def _f51_unlink(link: Path) -> None:
+    import os
+    (os.rmdir if os.name == "nt" else os.unlink)(link)          # 링크만 지운다 — 가리키는 폴더는 그대로
+
+
+def _f51_tree(root: Path) -> list:
+    return sorted((p.relative_to(root).as_posix(), p.read_bytes()) for p in files_under(root))
+
+
+def test_f51_a_link_inside_the_target_folder_does_not_take_the_extraction_outside(tmp_path):
+    """이미 있는 대상 폴더 안에 **밖을 가리키는 링크**(심볼릭 링크 · Windows 의 정션)가 있으면, 그 아래로 풀리는 멤버는 대상 밖에 쓰인다.
+    옮기기 전에 옮길 자리의 실제 경로를 전부 본다 — 하나라도 밖이면 `UnsafeInput` 이고 **아무것도 옮기지 않는다**.
+    고치기 전(F5 가 임시 폴더에 풀게 하면서 생겼다): 임시 폴더 안의 경로만 보고 옮겨, 밖의 폴더에 `b.txt` 가 쓰였다."""
+    from otai.safeio import UnsafeInput, safe_extract
+    outside, dest = tmp_path / "outside", tmp_path / "dest"
+    outside.mkdir()
+    dest.mkdir()
+    (dest / "a.txt").write_bytes(b"keep")
+    _f51_link(outside, dest / "d")
+    z = make_zip(tmp_path / "l.zip", [("a.txt", b"NEW"), ("d/b.txt", b"written through the link")])
+    try:
+        try:
+            got = safe_extract(z, dest)
+        except UnsafeInput as exc:
+            got = exc
+        state = (_f51_tree(outside), (dest / "a.txt").read_bytes())
+    finally:
+        _f51_unlink(dest / "d")
+    assert isinstance(got, UnsafeInput) and got.member == "d/b.txt" and "밖" in got.reason, got
+    assert state == ([], b"keep"), state
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dest", "l.zip", "outside"]
+
+
+def test_f51_control_a_link_that_stays_inside_the_target_folder_is_followed(tmp_path):
+    """대조군: 대상 폴더 **안**을 가리키는 링크는 막지 않는다 — 실제 경로가 대상 안이면 전처럼 푼다."""
+    from otai.safeio import safe_extract
+    dest = tmp_path / "dest"
+    (dest / "real").mkdir(parents=True)
+    _f51_link(dest / "real", dest / "d")
+    z = make_zip(tmp_path / "l.zip", [("d/b.txt", b"b")])
+    try:
+        assert safe_extract(z, dest) == ["d/b.txt"]
+        assert (dest / "real" / "b.txt").read_bytes() == b"b"
+    finally:
+        _f51_unlink(dest / "d")
+
+
+F51_BLOCKED = {
+    # 이름 → (대상 폴더에 먼저 있는 것을 만드는 함수, 멤버 목록, 막히는 멤버). 첫 멤버는 옮길 수 있고 뒤의 멤버가 막힌다
+    "a-file-where-a-folder-is-needed": (lambda d: (d / "d").write_bytes(b"i am a file"),
+                                        [("a.txt", b"NEW"), ("d/b.txt", b"b")], "d/b.txt"),
+    "a-folder-where-a-file-is-needed": (lambda d: (d / "z.txt").mkdir(),
+                                        [("a.txt", b"NEW"), ("z.txt", b"z")], "z.txt"),
+}
+
+
+@pytest.mark.parametrize("blocked", sorted(F51_BLOCKED))
+def test_f51_a_target_folder_that_blocks_one_member_gets_none_of_them(tmp_path, blocked):
+    """대상 폴더에 이미 있는 것 때문에 멤버 하나를 놓을 수 없으면(폴더 자리에 파일 · 파일 자리에 폴더) **하나도 옮기지 않고**
+    `UnsafeInput` 으로 그 멤버를 말한다. 고치기 전: 앞의 멤버(`a.txt`)를 덮어쓴 뒤 `OSError` 로 멈췄다 — '전부 풀리거나 아무것도
+    남지 않는다' 가 깨졌다."""
+    from otai.safeio import UnsafeInput, safe_extract
+    prepare, members, culprit = F51_BLOCKED[blocked]
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "a.txt").write_bytes(b"keep")
+    prepare(dest)
+    before = _f51_tree(dest)
+    z = make_zip(tmp_path / "c.zip", members)
+    try:
+        got = safe_extract(z, dest)
+    except UnsafeInput as exc:
+        got = exc
+    except OSError as exc:
+        got = f"{type(exc).__name__} 가 샜습니다"
+    assert (_f51_tree(dest), isinstance(got, UnsafeInput) and got.member) == (before, culprit), (got, _f51_tree(dest))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["c.zip", "dest"]
+
+
+def test_f51_control_an_existing_file_of_the_same_name_is_still_replaced(tmp_path):
+    """대조군: 대상에 같은 이름의 **파일**이 있는 것은 막지 않는다 — 전처럼 새 것으로 바뀌고, zip 에 없는 파일은 그대로다."""
+    from otai.safeio import safe_extract
+    dest = tmp_path / "dest"
+    (dest / "d").mkdir(parents=True)
+    for rel in ("a.txt", "d/b.txt", "keep.txt"):
+        (dest / rel).write_bytes(b"old")
+    z = make_zip(tmp_path / "g.zip", [("a.txt", b"NEW-a"), ("d/b.txt", b"NEW-b")])
+    assert safe_extract(z, dest) == ["a.txt", "d/b.txt"]
+    assert _f51_tree(dest) == [("a.txt", b"NEW-a"), ("d/b.txt", b"NEW-b"), ("keep.txt", b"old")]
+
+
+# 서명은 맞는데 모양이 틀린 매니페스트 — 서명 키를 쥔 쪽의 실수(또는 고의)다. 검증은 예외가 아니라 결과로 말한다 (F5 의 약속)
+F51_MANIFESTS = {
+    # 이름 → (매니페스트의 글자, zip 에 더 넣는 멤버). 고치기 전: AttributeError · TypeError · KeyError 가 verify_bundle 밖으로 샜다
+    "manifest-is-a-list": ("[]", []),
+    "manifest-is-text": ('"x"', []),
+    "files-is-text": ('{"sig_alg": "ed25519", "files": "abc"}', []),
+    "files-is-null": ('{"sig_alg": "ed25519", "files": null}', []),
+    "file-entry-is-a-number": ('{"sig_alg": "ed25519", "files": [5]}', []),
+    "file-entry-without-path": ('{"sig_alg": "ed25519", "files": [{"sha256": "00"}]}', []),
+    "file-entry-without-sha256": ('{"sig_alg": "ed25519", "files": [{"path": "a.txt"}]}', [("a.txt", b"a")]),
+}
+
+
+def _f51_signed(sandbox: Path, tmp_path: Path, manifest: str, extra=()) -> tuple:
+    """그 글자를 매니페스트로 삼아 **테스트 키로 서명한** 번들. (zip, 공개키). 전제(pytest.fail): 서명이 실제로 맞는다."""
+    from otai import bundle
+    key, pub = support.fixed_keys(sandbox)
+    canonical = manifest.encode("utf-8")
+    signature = bundle._sign(canonical, key)
+    if not bundle._verify_sig(canonical, signature, pub):
+        pytest.fail("전제 깨짐: 테스트 키의 서명이 맞지 않습니다")
+    z = make_zip(tmp_path / "signed.zip", [(bundle.MANIFEST_NAME, canonical), (bundle.SIG_NAME, signature), *extra])
+    return z, pub
+
+
+@pytest.mark.parametrize("shape", sorted(F51_MANIFESTS))
+def test_f51_a_signed_manifest_of_the_wrong_shape_is_reported_not_raised(sandbox, tmp_path, shape):
+    """서명이 맞아도 매니페스트의 모양이 틀리면(객체가 아니다 · `files` 가 목록이 아니다 · 항목에 글자인 `path` · `sha256` 이 없다)
+    `verify_bundle` 은 `ok=False` 와 이유로 말하고 `apply_bundle` 은 아무것도 바꾸지 않는다 — 서명은 보낸 이를 증명할 뿐 잘 만들어졌음을
+    증명하지 않는다(ADR-041). 고치기 전: 파이썬 예외가 그대로 나왔다."""
+    from otai.bundle import apply_bundle, read_current, verify_bundle
+    text, extra = F51_MANIFESTS[shape]
+    z, pub = _f51_signed(sandbox, tmp_path, text, extra)
+    try:
+        v = verify_bundle(z, pub)
+        a = apply_bundle(z, pub, tmp_path / "data")
+    except Exception as exc:                                    # noqa: BLE001
+        raise AssertionError(f"{type(exc).__name__} 가 샜습니다 — 결과(ok=False)로 말해야 합니다: {exc}") from exc
+    assert (v.ok, a.ok) == (False, False) and "매니페스트" in v.reason, v.reason
+    assert read_current(tmp_path / "data") is None and files_under(tmp_path / "data") == []
+
+
+def test_f51_control_a_signed_manifest_of_the_right_shape_still_verifies(sandbox, tmp_path):
+    """대조군: 같은 방법으로 서명한 **모양이 맞는** 매니페스트(파일 하나)는 검증을 통과한다 — 위 검사가 전부 거부해서 통과한 것이 아니다.
+    서명이 틀리면 전처럼 '서명 검증 실패' 다(모양을 보기 전이다)."""
+    import hashlib
+    from otai.bundle import verify_bundle
+    digest = hashlib.sha256(b"a").hexdigest()
+    z, pub = _f51_signed(sandbox, tmp_path, '{"sig_alg": "ed25519", "files": [{"path": "a.txt", "sha256": "%s"}]}' % digest, [("a.txt", b"a")])
+    assert verify_bundle(z, pub).ok is True
+    wrong = make_zip(tmp_path / "wrong.zip", [("manifest.json", b"[]"), ("manifest.sig", b"x" * 64)])
+    assert verify_bundle(wrong, pub).reason == "서명 검증 실패"
