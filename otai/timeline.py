@@ -19,10 +19,13 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .logic import Tri
+from .safeio import InputError
 
 #: 비교 불가를 만드는 두 가지 — 존재 여부 미상, 그리고 우리가 든 사본이 개정본인 경우
 UNCERTAIN = ("존재 여부 미상", "개정본만 보유")
@@ -53,6 +56,54 @@ def _day(value: Optional[str]) -> str:
     return (value or "")[:10]
 
 
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def as_of_date(value, name: str = "as_of") -> date:
+    """기준 시점을 읽는다. **`2026-09-11` 모양 — 연-월-일 열 글자 — 만 받는다** (ADR-052 F42).
+
+    명령줄의 `--as-of`, 웹의 `as_of` · `before` · `after`, 엔진의 `decide_applicability` · `kev_at` ·
+    `known_at` 이 전부 이 함수로 읽는다. 다른 표기는 고쳐 읽지 않고 `InputError` 로 돌려보낸다:
+
+      · `20260911` · `2026-W37-5` — 파이썬 3.11 의 `fromisoformat` 은 읽어 준다. 그런데 날짜를 글자로
+        견주던 자리에서는 `"2026-09-12" <= "20260911"` 이 참이라 **다음 날 등재된 KEV 가 들어왔다.**
+      · `" 2026-09-11"` — 같은 자리에서 `"2026-09-11" <= " 2026-09-1"` 이 거짓이라 **당일 등재된 KEV 가 빠졌다.**
+      · `2026-09-11T10:00:00Z` — 어느 시간대의 날인지 정해야 날짜가 된다. 정하지 않는다.
+
+    기준 시점의 글자는 판정의 지문(`input_hash`)과 감사 기록에 그대로 들어간다 — 같은 날을 두 가지로
+    적을 수 있으면 같은 판정에 지문이 둘 생긴다. 그래서 한 가지 표기만 받는다.
+    """
+    if isinstance(value, str) and _DAY.fullmatch(value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    raise InputError("%s 를 날짜로 읽을 수 없습니다: %r — 2026-09-11 처럼 적어 주세요 (연-월-일 열 글자만 받습니다 · "
+                     "시각 · 공백 · 다른 표기는 고쳐 읽지 않습니다)" % (name, value))
+
+
+def check_as_of(value, name: str = "as_of") -> str:
+    """`as_of_date` 로 읽히는 글자면 그 글자를 그대로 돌려준다. 아니면 `InputError`."""
+    as_of_date(value, name)
+    return value
+
+
+def day_of(value) -> Optional[date]:
+    """권고문 · KEV 가 **적어 온** 날짜의 날. 비었거나 날짜로 읽을 수 없으면 None.
+
+    받는 모양은 `2026-09-11` 과 그 뒤에 시각이 붙은 것(`2026-09-11T07:00:00Z` — CSAF 가 이렇게 적는다)이다.
+    시각 · 시간대는 보지 않고 적힌 날을 쓴다(전에도 앞 열 글자만 봤다). 기준 시점과 달리 이 값들은 우리가
+    정하는 표기가 아니다 — 읽을 수 없을 때 어떻게 할지는 부르는 쪽이 정한다.
+    """
+    text = value if isinstance(value, str) else ""
+    if not _DAY.fullmatch(text[:10]) or text[10:11] not in ("", "T", "t", " "):
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
 def known_at(advisory, as_of: str) -> Known:
     """이 권고문이 `as_of` 시점에 존재했는가 (삼진).
 
@@ -63,17 +114,32 @@ def known_at(advisory, as_of: str) -> Known:
     2월에 **존재했지만** 우리가 든 사본은 2월의 내용이 아니다. 존재는 `true` 로,
     내용은 `revision_uncertain` 으로 따로 말한다 — 하나로 뭉치면 둘 다 못 쓴다.
     """
-    day, init, cur = _day(as_of), _day(advisory.initial_release_date), \
-        _day(advisory.current_release_date)
-    revised = bool(cur and day and cur > day)
+    # **날짜로 견준다** (ADR-052 F42). 전에는 앞 열 글자를 글자로 견줬다 — 기준 시점이 `2026-09-11` 모양이
+    # 아니면 순서가 틀렸다. 문서가 적어 온 날짜를 읽을 수 없으면 '그때 없었다' 가 아니라 모르는 것이다.
+    day = as_of_date(as_of)
+    init, cur = _day(advisory.initial_release_date), _day(advisory.current_release_date)
+    init_day, cur_day = day_of(advisory.initial_release_date), day_of(advisory.current_release_date)
+    if cur and cur_day is None:
+        # 개정일을 읽을 수 없다 — 우리가 든 사본이 그 시점의 내용인지 말할 수 없다 (비교 불가 쪽)
+        revised = True
+    else:
+        revised = cur_day is not None and cur_day > day
     if not init:
         return Known(Tri.UNKNOWN, revised,
                      "이 문서가 처음 나온 날짜가 기록되어 있지 않습니다",
                      init or None, cur or None)
-    if init > day:
+    if init_day is None:
+        return Known(Tri.UNKNOWN, revised,
+                     "이 문서가 처음 나온 날짜를 읽을 수 없습니다 (%r)" % advisory.initial_release_date,
+                     init, cur or None)
+    if init_day > day:
         return Known(Tri.FALSE, False,
                      "이 시점에는 아직 나오지 않은 문서입니다 (%s 공개)" % init,
                      init, cur or None)
+    if revised and cur_day is None:
+        return Known(Tri.TRUE, True,
+                     "그때 있던 문서지만, 우리가 가진 사본이 언제 고쳐진 것인지 읽을 수 없습니다 (%r)"
+                     % advisory.current_release_date, init, cur)
     if revised:
         return Known(Tri.TRUE, True,
                      "그때 있던 문서지만, 우리가 가진 사본은 그 뒤 %s 에 "
@@ -100,11 +166,21 @@ def kev_at(catalog, as_of: str):
 
     `dateAdded` 가 비어 있으면 남긴다 (배제는 `false` 일 때만). KEV 는 정렬 신호가
     아니라 H01 의 전제조건이므로, 이걸 안 거르면 2월 열에 그때 없던 P0 가 선다.
+
+    **날짜로 견준다** (ADR-052 F42). 전에는 앞 열 글자를 글자로 견줘, 기준 시점을 `20260911` 로 주면
+    다음 날 등재된 항목이 남았고 `" 2026-09-11"` 로 주면 당일 등재된 항목이 빠졌다. 기준 시점은
+    `as_of_date` 가 읽는다 — 읽을 수 없으면 거르지 않고 `InputError` 다(KEV 가 없어도 먼저 본다).
+    등재일을 읽을 수 없는 항목은 남긴다 — 파일에서 읽은 KEV 에는 그런 항목이 없다(`load_kev` 가 멈춘다).
     """
+    day = as_of_date(as_of)
     if catalog is None:
         return None
-    kept = {cve: e for cve, e in catalog.entries.items()
-            if not e.date_added or _day(e.date_added) <= _day(as_of)}
+
+    def known(entry) -> bool:
+        added = day_of(entry.date_added)
+        return added is None or added <= day
+
+    kept = {cve: e for cve, e in catalog.entries.items() if known(e)}
     if len(kept) == len(catalog.entries):
         return catalog
     return replace(catalog, entries=kept)

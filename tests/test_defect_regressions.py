@@ -5617,3 +5617,331 @@ def test_f41_an_edge_to_a_missing_node_with_a_numeric_id_is_one_line(tmp_path):
     (tmp_path / "f41-ids.json").write_text(json.dumps(doc), encoding="utf-8")
     exc = _o9b_rejection(load_topology, tmp_path / "f41-ids.json")
     assert isinstance(exc, InputError) and "7" in str(exc) and "ghost" in str(exc) and "f41-ids.json" in str(exc), repr(exc)
+
+
+# ── F42 · 기준 시점을 여러 표기로 받아 글자로 견줬다 — `20260911` 은 다음 날 KEV 를 들이고 `" 2026-09-11"` 은 당일 KEV 를 뺐다
+# 고치기 전에 **받아 주던** 표기들. 전부 2026-09-11 을 뜻하지만 `2026-09-11` 이 아니다.
+F42_ACCEPTED_BEFORE = {"compact": "20260911", "leading-space": " 2026-09-11", "trailing-space": "2026-09-11 ",
+                       "datetime": "2026-09-11T00:00:00Z", "iso-week": "2026-W37-5"}
+# 고치기 전에도 거부되던 것들 — 대조군
+F42_REFUSED_BEFORE = {"word": "banana", "no-zero-padding": "2026-9-11", "slashes": "2026/09/11", "day-first": "11-09-2026",
+                      "no-such-day": "2026-02-30", "empty": ""}
+F42_SAYS = "as_of 를 날짜로 읽을 수 없습니다"
+
+
+def _f42_queue(sandbox: Path, as_of: str, kev_added: str):
+    """`queue` 를 실제 프로세스로 — fw48 · A1 · CVE-2025-15080 을 `kev_added` 날 등재한 합성 KEV. 돌려주는 것: (종료 코드, 표준 출력, 표준 오류 줄들)."""
+    kev = support.kev_file(sandbox / ("k-" + kev_added), [("CVE-2025-15080", kev_added)])
+    rc, out, err = _o9_process(sandbox, "queue", "--assets", asset_path(FW48), "--advisory", A1, "--lens", "default",
+                               "--data", "empty", "--kev", kev, "--as-of", as_of)
+    return rc, out, [ln for ln in err.splitlines() if ln.strip()]
+
+
+def test_f42_control_the_canonical_as_of_sees_the_same_day_kev_and_not_the_next_day(sandbox):
+    """대조군: `2026-09-11` 로는 당일 등재된 KEV 가 보이고 다음 날 등재된 KEV 는 보이지 않는다 (F2). 아래 두 테스트의 기준이다."""
+    same_day, next_day = _f42_queue(sandbox, AS_OF, "2026-09-11"), _f42_queue(sandbox, AS_OF, "2026-09-12")
+    assert same_day[0] == 0 and "KEV: CVE-2025-15080" in same_day[1]
+    assert next_day[0] == 0 and "KEV: CVE-2025-15080" not in next_day[1]
+
+
+@pytest.mark.parametrize("spelling", sorted(F42_ACCEPTED_BEFORE))
+def test_f42_queue_refuses_an_as_of_that_is_not_written_as_a_plain_date(sandbox, spelling):
+    """`2026-09-11` 모양이 아닌 기준 시점은 판정하지 않고 한 줄로 돌려보낸다 — 표준 오류 한 줄 · 종료 코드 1 · 표준 출력 빈칸.
+    고치기 전: 전부 종료 코드 0 으로 판정했고, 날짜를 글자로 견주는 자리(KEV)에서 순서가 틀렸다 — `20260911` 은 **다음 날**
+    등재된 KEV 를 판정에 넣었고(F2 가 막으려던 것), 앞에 공백이 붙으면 **당일** 등재된 KEV 가 빠졌다(H01 이 꺼지는 쪽)."""
+    as_of = F42_ACCEPTED_BEFORE[spelling]
+    rc, out, lines = _f42_queue(sandbox, as_of, "2026-09-12")
+    leaked = "KEV: CVE-2025-15080" in out                        # 다음 날 등재된 KEV 가 들어갔는가
+    dropped = "KEV: CVE-2025-15080" not in _f42_queue(sandbox, as_of, "2026-09-11")[1]     # 당일 등재된 KEV 가 빠졌는가
+    assert rc == 1 and out == "" and len(lines) == 1 and F42_SAYS in lines[0] and repr(as_of) in lines[0], \
+        (rc, {"next-day KEV used": leaked, "same-day KEV missing": dropped}, lines[-2:])
+
+
+@pytest.mark.parametrize("spelling", sorted(F42_REFUSED_BEFORE))
+def test_f42_control_spellings_that_were_already_refused(sandbox, spelling):
+    """대조군: 날짜로 읽히지 않는 글자는 전부터 한 줄로 거부였다(O9b) — 같은 문장이다."""
+    as_of = F42_REFUSED_BEFORE[spelling]
+    rc, out, lines = _f42_queue(sandbox, as_of, "2026-09-12")
+    assert rc == 1 and out == "" and len(lines) == 1 and F42_SAYS in lines[0] and repr(as_of) in lines[0], (rc, lines[-2:])
+    assert "2026-09-11 처럼 적어 주세요" in lines[0]
+
+
+def _f42_commands_with_as_of():
+    """`--as-of` 를 받는 모든 명령과, 그 명령을 부를 최소 인자. argparse 가 아는 것에서 만든다 — 명령이 늘면 같이 는다."""
+    import argparse
+    from otai import cli
+    parser = cli.build_parser()
+    [subs] = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    out = {}
+    for name, sp in subs.choices.items():
+        if not any(a.dest == "as_of" for a in sp._actions):
+            continue
+        argv = [name]
+        for a in sp._actions:
+            if a.dest == "as_of" or isinstance(a, argparse._HelpAction):
+                continue
+            if not a.option_strings:                              # 위치 인자 (policy 의 하위 명령)
+                argv.append(str(a.choices[0]) if a.choices else "x")
+            elif a.required:
+                argv += [a.option_strings[0], str(a.choices[0]) if a.choices else "1" if a.type is int else "x"]
+        out[name] = argv
+    return out
+
+
+def _f42_ran(monkeypatch, argv):
+    """그 명령의 본체를 '불렸다' 만 적는 것으로 바꿔 끼우고 `cli.main` 을 부른다 — 서버 · 파일을 건드리지 않고 문만 본다.
+    돌려주는 것: (본체가 불렸는가, 종료 코드나 그 자리에 적힌 문장)."""
+    from otai import cli
+    real, ran = cli.build_parser, []
+
+    def stubbed():
+        import argparse
+        parser = real()
+        [subs] = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        for sp in subs.choices.values():
+            sp.set_defaults(func=lambda args: ran.append(args.as_of) or 0)
+        return parser
+
+    monkeypatch.setattr(cli, "build_parser", stubbed)
+    r = run_cli(*argv)
+    return bool(ran), r.rc
+
+
+def test_f42_control_every_command_runs_with_the_canonical_as_of(monkeypatch):
+    """대조군: 같은 방법으로 `2026-09-11` 을 주면 명령마다 본체가 불린다 — 아래 테스트가 사용법 오류로 통과하는 것이 아니다."""
+    commands = _f42_commands_with_as_of()
+    if len(commands) < 15 or not {"queue", "paths", "web", "ask", "policy", "merge", "capture"} <= set(commands):
+        pytest.fail("전제 깨짐: --as-of 를 받는 명령 목록이 달라졌습니다 %s" % sorted(commands))
+    assert {name: _f42_ran(monkeypatch, argv + ["--as-of", AS_OF]) for name, argv in commands.items()} == \
+        {name: (True, 0) for name in commands}
+
+
+@pytest.mark.parametrize("spelling", ["compact", "leading-space", "datetime"])
+def test_f42_every_command_refuses_the_same_spellings_before_it_does_anything(monkeypatch, spelling):
+    """기준 시점은 `--as-of` 를 받는 **모든** 명령이 같은 문에서 읽는다 — 읽을 수 없으면 본체가 불리기 전에 한 줄로 멈춘다.
+    고치기 전: 명령마다 따로 읽거나(`decide` · `queue`) 읽지 않았다(`paths` · `render` · `merge` · `web` …)."""
+    as_of = F42_ACCEPTED_BEFORE[spelling]
+    got = {name: _f42_ran(monkeypatch, argv + ["--as-of", as_of]) for name, argv in _f42_commands_with_as_of().items()}
+    wrong = {name: g for name, g in got.items() if g[0] or F42_SAYS not in str(g[1]) or repr(as_of) not in str(g[1])}
+    assert wrong == {}
+
+
+def test_f42_paths_refuses_an_as_of_that_is_not_a_date(sandbox):
+    """실제 프로세스: `paths --as-of banana` 도 한 줄 · 종료 코드 1 이다(알려진 결함 F33 의 한 갈래였다 — 날짜로 거르지 않고
+    종료 코드 0 으로 지나갔다). `lineage` 의 기본값(9999-12-31)은 받는 모양이다."""
+    rc, out, lines = _o9_one_line(sandbox, lambda sb: ["paths", "--topology", TOPOLOGY, "--target", "cell-press",
+                                                       "--as-of", "banana", "--data", "empty"])
+    assert rc == 1 and out == "" and len(lines) == 1 and F42_SAYS in lines[0] and "'banana'" in lines[0], (rc, lines[-2:])
+    rc, out, err = _o9_process(sandbox, "lineage", "--asset", "a", "--store", "f42-lineage.db")
+    assert rc == 0 and "계보 (as_of 9999-12-31)" in out, (rc, err[-300:])
+
+
+def test_f42_the_engine_reads_as_of_with_the_same_parser(sandbox):
+    """명령줄을 거치지 않는 길(스크립트 · `ask` · 웹)도 같다 — 판정(`decide_applicability`) · KEV 거르기(`kev_at`) ·
+    권고문 거르기(`known_at` · `visible_at`)가 같은 함수로 읽고 같은 문장으로 거부한다. KEV 가 없어도(None) 먼저 읽는다."""
+    from otai.applicability import decide_applicability
+    from otai.csaf import load_advisory
+    from otai.kev import load_kev
+    from otai.model import load_asset
+    from otai.safeio import InputError
+    from otai.timeline import kev_at, known_at, visible_at
+    asset, adv, kev = load_asset(sandbox / asset_path(FW48)), load_advisory(sandbox / A1), load_kev(sandbox / KEV)
+    calls = {"decide": lambda v: decide_applicability(asset, adv, as_of=v), "kev_at": lambda v: kev_at(kev, v),
+             "kev_at-without-kev": lambda v: kev_at(None, v), "known_at": lambda v: known_at(adv, v),
+             "visible_at": lambda v: visible_at([adv], [None], v)}
+    wrong = []
+    for name, call in calls.items():
+        for value in [*F42_ACCEPTED_BEFORE.values(), "banana", "", None, 20260911]:
+            exc = _o9b_rejection(call, value)
+            if not isinstance(exc, InputError) or F42_SAYS not in str(exc) or repr(value) not in str(exc):
+                wrong.append((name, value, repr(exc)[:80]))
+    assert wrong == []
+
+
+def test_f42_control_the_engine_reads_the_canonical_as_of(sandbox):
+    """대조군: 같은 다섯 곳이 `2026-09-11` 은 읽는다. 지문에 들어가는 글자는 준 그대로다."""
+    from otai.applicability import decide_applicability
+    from otai.csaf import load_advisory
+    from otai.kev import load_kev
+    from otai.model import load_asset
+    from otai.timeline import kev_at, known_at, visible_at
+    asset, adv, kev = load_asset(sandbox / asset_path(FW48)), load_advisory(sandbox / A1), load_kev(sandbox / KEV)
+    assert decide_applicability(asset, adv, as_of=AS_OF).as_of == AS_OF and kev_at(None, AS_OF) is None
+    assert kev_at(kev, AS_OF) is not None and known_at(adv, AS_OF).existed is Tri.TRUE
+    assert len(visible_at([adv], [None], AS_OF)) == 1
+
+
+# KEV 의 등재일 — 날짜로 견준다
+def _f42_catalog(dates: dict):
+    """코드로 만든 KEV — {CVE: dateAdded}. 파일을 거치지 않으므로 읽을 수 없는 등재일도 들 수 있다."""
+    from otai.kev import KevCatalog, KevEntry
+    return KevCatalog("test", "", "0" * 64, "test.json",
+                      {cve: KevEntry(cve, "v", "p", "n", added, None, None) for cve, added in dates.items()})
+
+
+def test_f42_control_kev_at_keeps_what_was_listed_by_that_day():
+    """대조군: 등재일이 그날이거나 그 전이면 남고(시각이 붙어 있어도 적힌 날로 본다), 다음 날이면 빠지고, 비어 있으면 남는다."""
+    from otai.timeline import kev_at
+    cat = _f42_catalog({"same-day": "2026-09-11", "same-day-late": "2026-09-11T23:59:59Z", "day-before": "2026-09-10",
+                        "next-day": "2026-09-12", "next-day-midnight": "2026-09-12T00:00:00Z", "blank": ""})
+    assert sorted(kev_at(cat, AS_OF).entries) == ["blank", "day-before", "same-day", "same-day-late"]
+
+
+def test_f42_kev_at_does_not_drop_an_entry_whose_date_it_cannot_read():
+    """등재일을 읽을 수 없는 항목은 '그 뒤에 등재됐다' 가 아니라 모르는 것이다 — 남긴다(배제는 '아니오' 일 때만).
+    고치기 전: 글자로 견줘서 `"soon"` · `"9/12/2026"` 은 빠졌다 — H01 의 전제가 말없이 사라지는 쪽이다."""
+    from otai.timeline import kev_at
+    cat = _f42_catalog({"word": "soon", "us-style": "9/12/2026", "compact-next-day": "20260912", "next-day": "2026-09-12"})
+    assert sorted(kev_at(cat, AS_OF).entries) == ["compact-next-day", "us-style", "word"]
+
+
+F42_BAD_DATE_ADDED = {"word": "soon", "compact": "20260912", "no-zero-padding": "2026-9-12", "leading-space": " 2026-09-12",
+                      "number": 20260912, "no-such-day": "2026-02-30"}
+
+
+@pytest.mark.parametrize("value", sorted(F42_BAD_DATE_ADDED))
+def test_f42_a_kev_file_with_a_date_that_cannot_be_read_is_refused(sandbox, value):
+    """KEV 파일의 `dateAdded` 가 날짜가 아니면 읽을 때 멈춘다(오타는 오류) — 어느 항목의 어떤 값인지와 파일을 말한다.
+    고치기 전: 그대로 읽어 글자로 견줬다 — 그 항목이 판정에 들어갈지 빠질지가 글자 순서에 달렸다."""
+    from otai.kev import load_kev
+    from otai.safeio import InputError
+    path = support.kev_file(sandbox / "k-bad", [("CVE-2025-15080", F42_BAD_DATE_ADDED[value])])
+    exc = _o9b_rejection(load_kev, path)
+    assert isinstance(exc, InputError) and "CVE-2025-15080" in str(exc) and "dateAdded" in str(exc) \
+        and repr(F42_BAD_DATE_ADDED[value]) in str(exc) and path.name in str(exc), repr(exc)
+
+
+def test_f42_a_kev_file_with_a_date_that_cannot_be_read_is_one_line(sandbox):
+    """실제 프로세스: 그 KEV 로 `queue` 를 돌리면 표준 오류 한 줄 · 종료 코드 1 이다."""
+    kev = support.kev_file(sandbox / "k-bad", [("CVE-2025-15080", "soon")])
+    rc, out, lines = _o9_one_line(sandbox, lambda sb: [*QUEUE_FW48, "--kev", kev])
+    assert rc == 1 and out == "" and len(lines) == 1 and "dateAdded" in lines[0] and "'soon'" in lines[0], (rc, lines[-2:])
+
+
+@pytest.mark.parametrize("added", ["2026-09-12", "2026-09-12T00:00:00Z", "", None], ids=["date", "datetime", "blank", "null"])
+def test_f42_control_kev_files_with_a_readable_or_blank_date_load(sandbox, added):
+    """대조군: 날짜 · 시각이 붙은 날짜는 읽히고, 빈칸 · null 은 등재일 미상으로 읽힌다(기준 시점과 무관하게 남는다).
+    커밋된 KEV 스냅샷도 그대로 읽힌다."""
+    from otai.kev import load_kev
+    from otai.timeline import kev_at
+    cat = load_kev(support.kev_file(sandbox / "k-ok", [("CVE-2025-15080", added)]))
+    assert (cat.entries["CVE-2025-15080"].date_added or "") == (added or "")
+    assert ("CVE-2025-15080" in kev_at(cat, AS_OF).entries) is (not added)
+    assert len(load_kev(sandbox / KEV).entries) > 1000
+
+
+# 권고문의 날짜 — 날짜로 견준다
+def _f42_advisory(initial, current=None):
+    from types import SimpleNamespace
+    return SimpleNamespace(initial_release_date=initial, current_release_date=current)
+
+
+@pytest.mark.parametrize("initial", ["soon", "20260912", "9/12/2026", "2026-9-1"])
+def test_f42_an_advisory_whose_first_date_cannot_be_read_is_not_decided_by_letter_order(initial):
+    """권고문이 처음 나온 날짜를 읽을 수 없으면 '그때 있었나' 는 모름이다 — 판정에 남고(`usable`), 두 시점 비교는 하지 않는다.
+    고치기 전: 글자로 견줘 `"soon"` 은 '아직 나오지 않은 문서'(빠진다), `"20260912"` 는 '이미 있던 문서' 였다."""
+    from otai.timeline import known_at
+    k = known_at(_f42_advisory(initial, "2026-09-01"), AS_OF)
+    assert (k.existed, k.usable, k.certain) == (Tri.UNKNOWN, True, False) and repr(initial) in k.reason, (k.existed, k.reason)
+
+
+def test_f42_an_advisory_whose_revision_date_cannot_be_read_is_not_called_unrevised():
+    """개정일을 읽을 수 없으면 우리가 든 사본이 그 시점의 내용인지 말할 수 없다 — 비교 불가 쪽이다.
+    고치기 전: 글자로 견줘 `"10/01/2026"` 은 '그 뒤에 고쳐지지 않았다'(두 시점을 견줘도 된다) 였다."""
+    from otai.timeline import known_at
+    k = known_at(_f42_advisory("2026-02-01", "10/01/2026"), AS_OF)
+    assert (k.existed, k.revision_uncertain, k.certain) == (Tri.TRUE, True, False) and "'10/01/2026'" in k.reason, \
+        (k.revision_uncertain, k.reason)
+
+
+def test_f42_control_advisories_with_readable_dates_are_decided_as_before():
+    """대조군: 읽히는 날짜는 전과 같은 답이다 — 그날 나온 문서는 있었고, 다음 날 나온 문서는 없었고, 날짜가 없으면 모름이고,
+    그 뒤에 고쳐진 사본은 '있었지만 내용은 그때 것이 아니다' 다. 돌려주는 날짜 글자(앞 열 글자)도 그대로다."""
+    from otai.timeline import known_at
+    same = known_at(_f42_advisory("2026-09-11T07:00:00.000Z", "2026-09-11T07:00:00.000Z"), AS_OF)
+    later = known_at(_f42_advisory("2026-09-12T00:00:00Z", "2026-09-12T00:00:00Z"), AS_OF)
+    blank = known_at(_f42_advisory(None, None), AS_OF)
+    revised = known_at(_f42_advisory("2026-02-01", "2026-10-01T00:00:00Z"), AS_OF)
+    assert (same.existed, same.revision_uncertain, same.initial, same.current) == (Tri.TRUE, False, "2026-09-11", "2026-09-11")
+    assert (later.existed, later.usable) == (Tri.FALSE, False)
+    assert (blank.existed, blank.usable, blank.initial) == (Tri.UNKNOWN, True, None)
+    assert (revised.existed, revised.revision_uncertain, revised.current) == (Tri.TRUE, True, "2026-10-01")
+
+
+# 웹 — 같은 함수로 읽는다
+F42_WEB = {
+    # 이름 → (방법, 주소. `{v}` 자리에 시점이 들어간다, 문장이 말하는 칸)
+    "findings": ("GET", "/api/assets/melsec-iqr-fw48/findings?as_of={v}", "as_of"),
+    "mindmap": ("GET", "/api/assets/melsec-iqr-fw48/mindmap?as_of={v}", "as_of"),
+    "vulnerability": ("GET", "/api/vulnerabilities/ICSA-26-036-02?asset_id=melsec-iqr-fw48&as_of={v}", "as_of"),
+    "actions": ("GET", "/api/actions?as_of={v}", "as_of"),
+    "attack-paths": ("GET", "/api/graphs/attack-paths?asset_id=melsec-iqr-fw48&as_of={v}", "as_of"),
+    "timeline-diff-before": ("GET", "/api/timeline/diff?before={v}", "before"),
+    "timeline-diff-after": ("GET", "/api/timeline/diff?before=2026-02-01&after={v}", "after"),
+    "decisions-preview": ("POST", "/api/decisions/preview", "as_of"),
+}
+
+
+def _f42_web(c, name: str, value):
+    """그 요청의 (상태 코드, detail). 서버가 예외로 넘어지면 (예외 이름, 문장) 이다."""
+    from urllib.parse import quote
+    method, url, _field = F42_WEB[name]
+    try:
+        r = c.post(url, json={"as_of": value}) if method == "POST" else c.get(url.format(v=quote(str(value), safe="")))
+    except Exception as exc:                                    # noqa: BLE001
+        return type(exc).__name__, str(exc)
+    return r.status_code, (r.json().get("detail") if r.status_code != 200 else None)
+
+
+@pytest.mark.parametrize("name", sorted(F42_WEB))
+def test_f42_the_web_reads_every_date_it_is_given_with_the_same_parser(client, name):
+    """웹이 받는 시점(`as_of` · `before` · `after` · 본문의 `as_of`)도 명령줄과 같은 함수로 읽는다 — `2026-09-11` 모양이 아니면
+    400 과 같은 문장(어느 칸인지 말한다). 고치기 전: `20260911` · 공백 붙은 날짜는 200 으로 판정했고(KEV 는 글자로 걸렀다),
+    `banana` 는 이유 없는 500 이었다."""
+    field = F42_WEB[name][2]
+    got = {v: _f42_web(client, name, v) for v in ["20260911", " 2026-09-11", "2026-09-11T00:00:00Z", "banana"]}
+    wrong = {v: g for v, g in got.items()
+             if g[0] != 400 or "%s 를 날짜로 읽을 수 없습니다" % field not in str(g[1]) or repr(v) not in str(g[1])}
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("name", sorted(set(F42_WEB) - {"timeline-diff-before"}))
+def test_f42_control_the_web_answers_the_canonical_date_and_a_missing_one(client, name):
+    """대조군: 같은 요청에 `2026-09-11` 을 주거나 비워 두면(서버를 띄울 때의 기준 시점) 200 이다."""
+    assert [_f42_web(client, name, v)[0] for v in [AS_OF, ""]] == [200, 200]
+
+
+def test_f42_a_blank_before_is_not_taken_for_the_servers_as_of(client):
+    """`/api/timeline/diff` 의 `before` 는 꼭 줘야 하는 값이다 — 비워 두면 400 이다. 다른 칸처럼 '비우면 서버의 기준 시점' 으로
+    읽으면 기준 시점을 자기 자신과 견줘 '달라진 것 0건' 을 200 으로 답한다(아무 일도 없었다고 읽힌다). 고치기 전: 빈칸을
+    글자로 견줘 그 시점에는 권고문도 KEV 도 없던 것으로 치고 200 을 답했다 — 전부 '새로 생김' 이었다."""
+    r = client.get("/api/timeline/diff?before=")
+    assert r.status_code == 400 and "before 를 날짜로 읽을 수 없습니다" in str(r.json().get("detail")), \
+        (r.status_code, {k: r.json().get(k) for k in ("before", "after", "counts")})
+
+
+def test_f42_the_web_does_not_start_on_an_as_of_it_cannot_read(sandbox, tmp_path, monkeypatch):
+    """`build_app` 도 띄울 때의 기준 시점을 같은 함수로 읽는다 — 읽을 수 없으면 저장소를 열기 전에 `InputError` 다."""
+    from otai import api
+    from otai.safeio import InputError
+    opened = []
+
+    class Stop(Exception):
+        pass
+
+    def no_repo(*a, **k):
+        opened.append(a)
+        raise Stop()
+
+    monkeypatch.setattr(api, "Repo", no_repo)
+    exc = _o9b_rejection(api.build_app, db=str(tmp_path / "f42.db"), advisory_paths=[sandbox / A1], as_of="20260911",
+                         topology=None, kev_path=sandbox / KEV)
+    assert isinstance(exc, InputError) and F42_SAYS in str(exc) and "'20260911'" in str(exc) and not opened, repr(exc)
+
+
+def test_f42_usage_examples_give_as_of():
+    """`--as-of` 는 기본값이 없다(F2) — 안내문의 예시 명령도 그것을 준다. 고치기 전: PostgreSQL 안내의 `otai web` 예시와
+    `server.py` 머리말의 `otai ask` 예시에 `--as-of` 가 없어, 그대로 치면 사용법 오류였다."""
+    from otai import cli, server
+    examples = [ln for ln in (cli.PG_DOWN + "\n" + server.__doc__).splitlines() if "python -m otai " in ln]
+    assert len(examples) == 2 and all("--as-of 2026-09-11" in ln for ln in examples), examples

@@ -503,8 +503,6 @@ def _f33_site_profile_without_site(sandbox: Path):
 
 F33_SILENT = {
     # 이름 → (명령을 만드는 함수, 표준 오류가 말해야 하는 것). 고치기 전: 종료 코드 0 · 표준 오류 빈칸
-    "paths-as-of-banana": (lambda sb: ["paths", "--topology", TOPOLOGY, "--target", "cell-press", "--as-of", "banana",
-                                       "--data", "empty"], "banana"),
     "edge-valid-from-soon": (_f33_valid_from_soon, "f33-soon.json"),
     "advisory-without-tracking": (_f33_advisory_without_tracking, "f33-no-tracking.json"),
     "site-profile-without-site": (_f33_site_profile_without_site, "f33-no-site.json"),
@@ -515,8 +513,9 @@ F33_SILENT = {
 @pytest.mark.parametrize("case", sorted(F33_SILENT))
 def test_f33_a_value_that_cannot_be_read_is_not_accepted_in_silence(sandbox, case):
     """읽을 수 없는 값을 말없이 받지 않는다 — 표준 오류에 그 값이나 파일을 말한다(추적 출력이 아니다). 멈출지 경고하고 갈지는
-    고칠 때 정한다(`decide` · `queue` 의 --as-of 는 멈춘다). 지금: 종료 코드 0 · 표준 오류 빈칸으로 지나간다 — `paths --as-of banana`
-    는 날짜로 거르지 않고, `valid_from: "soon"` 은 날짜가 아닌데 받고, tracking 없는 권고문과 site 키 없는 프로파일도 받는다."""
+    고칠 때 정한다(`--as-of` 는 어느 명령이든 멈춘다 — ADR-052 F42 가 `paths --as-of banana` 갈래를 고쳤고 그 테스트는
+    test_defect_regressions.py 에 있다). 지금: 종료 코드 0 · 표준 오류 빈칸으로 지나간다 — `valid_from: "soon"` 은 날짜가 아닌데
+    받고, tracking 없는 권고문과 site 키 없는 프로파일도 받는다."""
     make, culprit = F33_SILENT[case]
     rc, out, err = _o9_process(sandbox, *make(sandbox))
     lines = [ln for ln in err.splitlines() if ln.strip()]

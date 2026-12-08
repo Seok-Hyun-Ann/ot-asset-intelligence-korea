@@ -31,7 +31,7 @@ from .paths import (ZERO_HOP_PHRASE, blocking_candidates, evaluate_reachability,
 from .priority import LENS_PRESETS, evaluate_priority, sort_queue
 from .queue_view import render_queue
 from .render import render_html
-from .timeline import kev_at
+from .timeline import check_as_of, kev_at
 from .topology import load_topology
 
 
@@ -1301,7 +1301,7 @@ PG_DOWN = """PostgreSQL 에 연결하지 못했습니다: %s
 
   띄우기:  .toolchain/pgsql/bin/pg_ctl.exe -D .toolchain/pgdata \\
              -o "-p 5433 -h 127.0.0.1" -l .toolchain/pg.log start
-  SQLite 로 쓰려면 명시적으로:  python -m otai web --db data/otai.db"""
+  SQLite 로 쓰려면 명시적으로:  python -m otai web --db data/otai.db --as-of 2026-09-11"""
 
 
 def _cmd_web(args) -> int:
@@ -1693,6 +1693,11 @@ def main(argv=None) -> int:
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
     args = build_parser().parse_args(argv)
     try:
+        # 기준 시점은 **어느 명령이든** 같은 모양(2026-09-11)으로만 받는다 (ADR-052 F42). 명령마다 따로 읽으면
+        # 읽지 않는 명령이 생긴다 — `paths --as-of banana` 가 그랬다. argparse 의 `type=` 으로 걸지 않는 것은
+        # 그러면 종료 코드가 2(사용법)가 되기 때문이다: 값이 틀린 것은 입력 오류(1)다.
+        if getattr(args, "as_of", None) is not None:
+            check_as_of(args.as_of)
         return args.func(args)
     except (InputError, UnsafeInput) as exc:
         # **입력 오류는 추적 출력이 아니라 한 줄이다** (ADR-052 O9). 모양은 이 파일의 다른

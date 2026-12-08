@@ -26,7 +26,7 @@ KNOWN_DEFECTS = {
            "(토폴로지 · 자산 · 권고문 · KEV · 사이트 프로파일 읽기)",
     "F32": "없는 입력 파일이 한 줄 입력 오류가 아니라 FileNotFoundError 추적 출력으로 나온다 "
            "(--topology · --asset · --advisory · --kev · --site)",
-    "F33": "읽을 수 없는 값을 말없이 받아 종료 코드 0 으로 지나간다 (paths --as-of banana · 엣지 valid_from \"soon\" · "
+    "F33": "읽을 수 없는 값을 말없이 받아 종료 코드 0 으로 지나간다 (엣지 valid_from \"soon\" · "
            "tracking 없는 권고문 · site 키 없는 사이트 프로파일)",
     "F34": "웹 CSV 가져오기의 mapping 이 '열 이름 → 필드' 표가 아니면 400 이 아니라 500 이다 (POST /api/assets/import)",
     "F35": "README 의 project --apply 예시가 실제 장비를 커밋된 예시 폴더(fixtures/assets)에 쓴다 (README.md)",

@@ -45,7 +45,7 @@ from .safeio import (MAX_CAPTURE_BYTES, MAX_CSV_BYTES, MAX_JSON_BYTES,
 from .capture import scan_capture, to_topology as capture_topology
 from .projectfile import (build_vocabulary, devices as project_devices,
                           scan_file, to_asset as project_asset)
-from .timeline import (ORDER as CHANGE_ORDER, diff as timeline_diff, known_at,
+from .timeline import (ORDER as CHANGE_ORDER, check_as_of, diff as timeline_diff, known_at,
                        kev_at, summarize as change_counts, visible_at)
 from .sources import (UNVERIFIED, compare_cvss, compare_products, link_advisories,
                       provenance_table, publisher_role)
@@ -190,6 +190,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
               topology: Optional[Path], kev_path: Optional[Path],
               policy_dir: Optional[Path] = None) -> FastAPI:
     db = str(db)
+    check_as_of(as_of)        # 저장소를 열기 전에 본다 — 읽을 수 없는 기준 시점으로는 띄우지 않는다 (ADR-052 F42)
     repo = Repo(db)
     store = Store(audit_dsn(db))
     advisories = [load_advisory(p) for p in advisory_paths]
@@ -484,6 +485,22 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
             raise HTTPException(404, "자산을 찾지 못했습니다: %s" % asset_id)
         return a
 
+    def _when(value, name: str = "as_of", *, required: bool = False) -> str:
+        """요청이 준 시점. 안 주면(빈칸 포함) 서버를 띄울 때의 기준 시점이다. 읽을 수 없으면 400 과 이유 (ADR-052 F42).
+
+        명령줄의 `--as-of` 와 같은 함수(`timeline.check_as_of`)로 읽는다 — 화면과 명령줄이 같은 글자를 같은 날로 읽는다.
+        요청마다 다른 글자를 그대로 받으면 `_at_cache` 가 그 글자마다 한 벌씩 쌓이기도 한다.
+
+        `required` 면 빈칸도 400 이다. 꼭 줘야 하는 시점(`/api/timeline/diff` 의 `before`)을 비웠을 때 서버의 기준
+        시점으로 채우면, 기준 시점을 자기 자신과 견줘 '달라진 것 0건' 이라고 답하게 된다.
+        """
+        if not required and (value is None or value == ""):
+            return CTX["as_of"]
+        try:
+            return check_as_of(value, name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
     _at_cache: Dict[str, Tuple[list, object]] = {}
 
     def _at(as_of_v: str):
@@ -685,8 +702,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     @app.get("/api/assets/{asset_id}/findings")
     def findings(asset_id: str, as_of: str = None, lens: str = "default",
                  topology: bool = True):
+        aov = _when(as_of)
         asset = _asset(asset_id)
-        aov = as_of or CTX["as_of"]
         rows = [_finding_json(d, it, adv) for d, it, adv in
                 _findings(asset, aov, lens, topology)]
         order = {"affected_confirmed": 0, "affected_likely": 1, "candidate": 2,
@@ -729,8 +746,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     @app.get("/api/assets/{asset_id}/mindmap")
     def mindmap(asset_id: str, as_of: str = None):
         """그림 5 — 자산 중심 방사형. 축 7개: 식별·구성요소·취약점·경로·공정영향·조치·증거."""
+        aov = _when(as_of)
         asset = _asset(asset_id)
-        aov = as_of or CTX["as_of"]
         body = repo.body(asset_id) or {}
         rows = _findings(asset, aov)
 
@@ -824,8 +841,8 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     # ---------------------------------------------------------------- 취약점
     @app.get("/api/vulnerabilities/{advisory_id}")
     def vulnerability(advisory_id: str, asset_id: str = None, as_of: str = None):
+        aov = _when(as_of)
         adv = _adv(advisory_id)
-        aov = as_of or CTX["as_of"]
         out: Dict[str, Any] = {
             "advisory_id": adv.advisory_id, "title": adv.title,
             "publisher": adv.publisher_name, "publisher_category": adv.publisher_category,
@@ -954,7 +971,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
         정책이나 저장소가 바뀌면 결과가 달라지므로 기억해 둔 것의 열쇠에 정책 버전과 저장소의
         변경 횟수를 넣는다 (ADR-052 F15 — 그전에는 자산을 넣은 뒤에도 옛 비교를 그대로 냈다).
         """
-        aft = after or CTX["as_of"]
+        before, aft = _when(before, "before", required=True), _when(after, "after")
         if before > aft:
             raise HTTPException(400, "앞 시점이 뒤 시점보다 늦습니다")
         # 이 요청의 `_sync` 가 방금 DB 에서 읽어 견준 수다 (F15b) — 여기서 다시 읽지 않는다
@@ -1001,6 +1018,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
                 as_of: str = None, topology: bool = True):
         # 적용성 판정은 스윕이 이미 끝냈다. 여기서는 관점(lens)과 경로 반영만
         # 다시 계산한다 — 그 둘은 값이 싸고 요청마다 달라진다.
+        _when(as_of)                    # 읽을 수 없는 as_of 는 여기서도 400 이다 (이 목록은 그 값을 쓰지 않는다)
         sweep = _sweep_now()
         items = []
         for row, asset, d, adv in sweep["rows"]:
@@ -1074,9 +1092,9 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     # ---------------------------------------------------------------- 경로
     @app.get("/api/graphs/attack-paths")
     def attack_paths(asset_id: str, as_of: str = None):
+        aov = _when(as_of)
         if topo is None:
             return {"available": False, "reason": "토폴로지가 로드되지 않았습니다"}
-        aov = as_of or CTX["as_of"]
         node = topo.node_for_asset(asset_id)
         if node is None:
             return {"available": False,
@@ -1207,7 +1225,7 @@ def build_app(*, db: str, advisory_paths: List[Path], as_of: str,
     def decisions_preview(body: dict = Body(default={})):
         lens_a = body.get("lens_a", "default")
         lens_b = body.get("lens_b", "security")
-        aov = body.get("as_of") or CTX["as_of"]
+        _when(body.get("as_of"))        # 읽을 수 없는 as_of 는 400 이다 (이 미리보기는 그 값을 쓰지 않는다)
 
         # 적용성 판정은 스윕이 이미 끝냈다. 렌즈마다 다시 돌면 규모에서 18초씩 더 든다.
         # 여기서 다시 계산하는 것은 **우선순위뿐**이고, 그게 이 화면의 요점이다 —

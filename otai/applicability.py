@@ -27,9 +27,9 @@ from typing import Dict, List, Optional, Tuple
 from .csaf import Advisory, ProductEntry
 from .identity import IdentityResult, resolve_product
 from .logic import Tri
-from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, parse_ts, CLAIMED_METHODS, OBSERVED_METHODS
+from .model import DEFAULT_FRESHNESS_DAYS, Asset, Component, CLAIMED_METHODS, OBSERVED_METHODS
 from .capability import grants_from_cvss, requires_from_cvss
-from .safeio import InputError
+from .timeline import as_of_date as read_as_of
 from .versions import above_upper_end, in_range, parse_range
 
 # 1.1.0: vers:all/* 를 와일드카드로 인식 (ADR-023). 판정이 바뀌므로 버전을 올린다.
@@ -281,10 +281,9 @@ def decide_applicability(
     as_of: str,
     freshness_days: int = DEFAULT_FRESHNESS_DAYS,
 ) -> Decision:
-    as_of_date = parse_ts(as_of)
-    if as_of_date is None:
-        # 기준 시점은 사람이 준 값이다 — 입력 오류로 말한다 (ADR-052 O9b)
-        raise InputError("as_of 를 날짜로 읽을 수 없습니다: %r — 2026-09-11 처럼 적어 주세요" % as_of)
+    # 기준 시점은 사람이 준 값이다 — 읽을 수 없으면 입력 오류다 (ADR-052 O9b). 받는 표기는 하나다 (F42):
+    # 이 글자가 그대로 지문에 들어가므로, 같은 날을 두 가지로 적을 수 있으면 같은 판정에 지문이 둘 생긴다.
+    as_of_date = read_as_of(as_of)
 
     projected = asset.as_of(as_of_date)
     input_hash = _compute_input_hash(projected, advisory, as_of, freshness_days)
