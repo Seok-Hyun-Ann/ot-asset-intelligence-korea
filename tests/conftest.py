@@ -79,7 +79,11 @@ def make_client(sandbox, tmp_path, monkeypatch):
                             as_of=support.AS_OF, topology=sandbox / support.TOPOLOGY,
                             kev_path=kev_path or sandbox / support.KEV)
         c = TestClient(app)
-        assert c.get("/api/exposures").status_code == 200   # 백그라운드 판정이 끝날 때까지 기다린다
+        ready = c.get("/api/exposures")                     # 백그라운드 판정이 끝날 때까지 기다린다
+        if ready.status_code != 200:
+            # assert 가 아니다 — strict xfail(raises=AssertionError)은 픽스처 준비 중의 AssertionError 도 '알려진 결함' 으로
+            # 받아, 웹앱이 뜨지 못한 것을 xfailed 로 감춘다(F26 · F29 의 테스트가 이 픽스처를 쓴다).
+            pytest.fail(f"전제 깨짐: 웹앱이 준비되지 않았습니다 — /api/exposures {ready.status_code} {ready.text[:200]}")
         return c
 
     yield make

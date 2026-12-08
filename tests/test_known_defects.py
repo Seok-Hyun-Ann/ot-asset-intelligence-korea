@@ -41,6 +41,17 @@ def test_known_defect_registry_matches_markers():
     assert marked == set(KNOWN_DEFECTS)
 
 
+def _script(sandbox: Path, path: Path, *argv) -> tuple:
+    """scripts/ 의 스크립트 하나를 실제 프로세스로 돌린다(작업 폴더 = sandbox · 패키지 = 이 저장소). (종료 코드, 표준 출력, 표준 오류)."""
+    import os
+    import subprocess
+    import sys
+    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
+    p = subprocess.run([sys.executable, "-X", "utf8", str(path), *map(str, argv)], cwd=sandbox, env=env,
+                       capture_output=True, timeout=300)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+
+
 # ── F25 · 우선순위 지문이 등급을 가르는 입력 일부를 담지 않는다 — 자산의 안전 중요도 · 수명주기 · 통신 정보 · 소스 충돌 신호
 def _f25_item(body: dict, **kw):
     """A1 기준 행동 큐 항목 — 참조 토폴로지(topology= 로 바꿀 수 있다) · 기준 시점까지의 KEV. body 는 자산 본문(dict)."""
@@ -158,7 +169,8 @@ def _f27_zeek_logs(sandbox: Path) -> Path:
     logs.mkdir()
     rows = [{"ts": 1757500000.0 + i, "id.orig_h": "10.0.0.1", "id.orig_p": 50000 + i, "id.resp_h": "10.0.0.2",
              "id.resp_p": 502, "proto": "tcp", "service": "modbus"} for i in range(3)]
-    (logs / "conn.log").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    # 바이트로 쓴다 — write_text 는 Windows 에서 줄 끝을 CRLF 로 바꿔, 같은 로그의 지문이 OS 마다 달라진다
+    (logs / "conn.log").write_bytes(("\n".join(json.dumps(r) for r in rows) + "\n").encode("utf-8"))
     return logs / "conn.log"
 
 
@@ -188,7 +200,8 @@ F27_CASES = {
 
 
 def _f27_logged(sandbox: Path, make) -> tuple:
-    """명령을 --store 와 함께 돌리고 (그 감사 행위의 기록 글자 — subject 와 detail, 있어야 하는 지문들) 을 돌려준다."""
+    """명령을 --store 와 함께 돌리고 (그 감사 행위의 기록 글자 — subject · detail · correlation_id, 있어야 하는 지문들) 을
+    돌려준다. 지문을 어느 칸에 적을지는 고칠 때 정한다(번들 검증은 correlation_id 에 적는다) — 세 칸을 다 읽는다."""
     from otai.store import Store
     argv, action, digests = make(sandbox)
     r = run_cli(*argv, "--store", "audit.db")
@@ -201,7 +214,7 @@ def _f27_logged(sandbox: Path, make) -> tuple:
         s.close()
     if not rows:
         pytest.fail(f"전제 깨짐: 감사 기록에 {action} 이 없습니다")
-    return " ".join("%s %s" % (e["subject"] or "", e["detail_json"]) for e in rows), digests
+    return " ".join("%s %s %s" % (e["subject"] or "", e["detail_json"], e["correlation_id"] or "") for e in rows), digests
 
 
 @known_defect("F27")
@@ -249,14 +262,15 @@ def _f28_policy_version() -> str:
 
 
 def _f28_rule_label_holds_the_policy(text: str, rows: list, fmt: str) -> list:
-    """'규칙' 이라는 이름표가 정책의 판을 가리키는 자리. csv 는 '규칙 버전' 열의 값, 나머지는 '규칙(버전) <정책 판>' 의 이웃."""
+    """'규칙' 이라는 이름표가 정책의 판을 가리키는 자리. csv 는 '규칙 버전' 열의 값, 나머지는 '규칙(버전) <정책 판>' 의 이웃 —
+    사이의 공백 · 문장부호(`규칙: policy/…` · `규칙 버전 = policy/…`)는 무엇이든 같은 것으로 본다(부호만 바꿔 통과하지 못한다)."""
     pv = _f28_policy_version()
     if fmt == "csv":
         head = rows[0] if rows else []
         col = head.index("규칙 버전") if "규칙 버전" in head else None
         return [] if col is None else [r[col] for r in rows[1:] if len(r) > col and r[col] == pv]
     joined = " ".join(" ".join(r) for r in rows) if rows else text
-    return re.findall(r"규칙(?: 버전)? " + re.escape(pv), joined)
+    return re.findall(r"규칙(?:\s*버전)?[^0-9A-Za-z가-힣]{0,4}" + re.escape(pv), joined)
 
 
 @known_defect("F28")
@@ -290,20 +304,15 @@ def test_f28_control_the_report_carries_the_engine_version(sandbox, fmt):
 def _f29_script(sandbox: Path, script: str, *argv) -> str:
     """scripts/ 의 스크립트를 실제 프로세스로 돌려 표준 출력을 받는다. demo.py 는 sandbox 로 복사해 돌린다 —
     저장소 루트 기준으로 out/demo 에 쓰는 스크립트라 작업 사본을 건드리지 않게."""
-    import os
     import shutil
-    import subprocess
-    import sys
     path = REPO / "scripts" / script
     if script == "demo.py":
         (sandbox / "scripts").mkdir(exist_ok=True)
         path = Path(shutil.copy(path, sandbox / "scripts" / script))
-    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
-    p = subprocess.run([sys.executable, "-X", "utf8", str(path), *map(str, argv)], cwd=sandbox, env=env,
-                       capture_output=True, timeout=300)
-    if p.returncode != 0:
-        pytest.fail(f"전제 깨짐: {script} 실패 rc={p.returncode} {p.stderr.decode('utf-8', 'replace')[-300:]}")
-    return p.stdout.decode("utf-8", "replace")
+    rc, out, err = _script(sandbox, path, *argv)
+    if rc != 0:
+        pytest.fail(f"전제 깨짐: {script} 실패 rc={rc} {err[-300:]}")
+    return out
 
 
 def _f29_seeded_db(tmp_path: Path, asset_ids=ASSET_IDS) -> Path:
@@ -394,12 +403,15 @@ def _f31_decide(asset=asset_path(FW48), advisory=A1):
 
 
 F31_SHAPES = {
-    # 이름 → (입력 파일을 만들고 명령을 돌려주는 함수, 그 파일 이름). 고치기 전: KeyError · AttributeError · TypeError 추적 출력(16~22줄) · 종료 코드 1
+    # 이름 → (입력 파일을 만들고 명령을 돌려주는 함수, 그 한 줄이 말해야 하는 것 — 여럿이면 하나면 된다).
+    # 고치기 전: KeyError · AttributeError · TypeError 추적 출력(16~22줄) · 종료 코드 1.
+    # 자산은 파일 이름 **또는 자산 id** 다 — 자산을 읽는 함수(asset_from_dict)는 경로를 모르고, 같은 자리의 거부(F12 의 모르는
+    # 확인 방법)가 자산 id 로 말한다. 고칠 때 어느 쪽을 고를지 테스트가 정하지 않는다. id 칸이 없는 자산은 그 칸 이름이다.
     "topology-node-without-node_id": (lambda sb: _f31_paths(_f31_doc(sb, "f31-t1.json", TOPOLOGY, lambda d: d["nodes"][0].pop("node_id"))), "f31-t1.json"),
     "topology-is-a-list": (lambda sb: _f31_paths(_o9b_write(sb, "f31-t2.json", "[]")), "f31-t2.json"),
     "topology-edge-requires-a-number": (lambda sb: _f31_paths(_f31_doc(sb, "f31-t3.json", TOPOLOGY, lambda d: d["edges"][0].__setitem__("requires", 5))), "f31-t3.json"),
-    "asset-without-asset_id": (lambda sb: _f31_decide(asset=_f31_doc(sb, "f31-a1.json", asset_path(FW48), lambda d: d.pop("asset_id"))), "f31-a1.json"),
-    "asset-components-is-text": (lambda sb: _f31_decide(asset=_f31_doc(sb, "f31-a2.json", asset_path(FW48), lambda d: d.__setitem__("components", "x"))), "f31-a2.json"),
+    "asset-without-asset_id": (lambda sb: _f31_decide(asset=_f31_doc(sb, "f31-a1.json", asset_path(FW48), lambda d: d.pop("asset_id"))), ("f31-a1.json", "asset_id")),
+    "asset-components-is-text": (lambda sb: _f31_decide(asset=_f31_doc(sb, "f31-a2.json", asset_path(FW48), lambda d: d.__setitem__("components", "x"))), ("f31-a2.json", FW48)),
     "advisory-without-document": (lambda sb: _f31_decide(advisory=_f31_doc(sb, "f31-v1.json", A1, lambda d: d.pop("document"))), "f31-v1.json"),
     "advisory-is-a-list": (lambda sb: _f31_decide(advisory=_o9b_write(sb, "f31-v2.json", "[]")), "f31-v2.json"),
     "kev-is-a-list": (lambda sb: ["queue", "--assets", "fixtures/assets", "--advisory", A1, "--kev", _o9b_write(sb, "f31-k1.json", "[]"),
@@ -409,11 +421,13 @@ F31_SHAPES = {
 }
 
 
-def _f31_one_line(sandbox: Path, make, name: str) -> None:
-    """입력 오류의 모양(O9): 표준 출력은 비고 · 표준 오류는 한 줄 · 종료 코드 1 · 그 줄이 파일을 말하고 추적 출력이 아니다."""
+def _f31_one_line(sandbox: Path, make, name) -> None:
+    """입력 오류의 모양(O9): 표준 출력은 비고 · 표준 오류는 한 줄 · 종료 코드 1 · 그 줄이 파일(`name` 이 여럿이면 그 가운데 하나)을
+    말하고 추적 출력이 아니다."""
+    names = (name,) if isinstance(name, str) else tuple(name)
     rc, out, lines = _o9_one_line(sandbox, make)
     assert (rc, out, len(lines)) == (1, "", 1), (rc, out[:80], lines[-2:])
-    assert name in lines[0] and "Traceback" not in lines[0], lines[0]
+    assert any(n in lines[0] for n in names) and "Traceback" not in lines[0], lines[0]
 
 
 @known_defect("F31")
@@ -451,15 +465,18 @@ def test_f32_a_missing_input_file_is_one_line_naming_the_file(sandbox, which):
 
 
 def test_f32_control_a_missing_advisory_for_sources_is_already_one_line(sandbox):
-    """대조군: `sources` 는 없는 권고문 파일을 이미 한 줄로 말한다 — 같은 검사가 통과한다."""
+    """대조군: `sources` 는 없는 권고문 파일을 이미 추적 출력 없이 말한다 — 종료 코드 1 · 표준 출력 빈칸 · 첫 줄이 그 파일.
+    (표준 오류는 두 줄이다 — 둘째 줄은 권고문을 받는 방법의 안내. '한 줄' 까지는 보지 않는다 · 그래서 `_f31_one_line` 을 쓰지 않는다.)"""
     rc, out, lines = _o9_one_line(sandbox, lambda sb: ["sources", "--advisory", "f32-missing.json"])
     assert rc == 1 and out == "" and lines and "f32-missing.json" in lines[0] and "Traceback" not in "".join(lines)
 
 
 # ── F33 · 받을 수 없는 값을 말없이 받아 종료 코드 0 으로 지나간다
-def _f33_valid_from_soon(sandbox: Path):
+def _f33_observed_at_soon(sandbox: Path):
+    """참조 토폴로지의 첫 엣지(internet → vpn-gw)의 근거에서 **관측 시각만** `"soon"` 으로 — 다른 근거 칸(method · confidence)은
+    그대로 둔다. 엔진은 이 칸을 읽는다(`paths._freshness`): 날짜로 읽히지 않으면 말없이 '관측 시각 없음' 으로 치고 확신도만 깎는다."""
     return _f31_paths(_f31_doc(sandbox, "f33-soon.json", TOPOLOGY,
-                               lambda d: d["edges"][0].__setitem__("evidence", {"valid_from": "soon"})))
+                               lambda d: d["edges"][0]["evidence"].__setitem__("observed_at", "soon")))
 
 
 def _f33_advisory_without_tracking(sandbox: Path):
@@ -472,11 +489,20 @@ def _f33_site_profile_without_site(sandbox: Path):
 
 
 F33_SILENT = {
-    # 이름 → (명령을 만드는 함수, 표준 오류가 말해야 하는 것). 고치기 전: 종료 코드 0 · 표준 오류 빈칸
-    "edge-valid-from-soon": (_f33_valid_from_soon, "f33-soon.json"),
-    "advisory-without-tracking": (_f33_advisory_without_tracking, "f33-no-tracking.json"),
-    "site-profile-without-site": (_f33_site_profile_without_site, "f33-no-site.json"),
+    # 이름 → (명령을 만드는 함수, 표준 오류의 **한 줄**이 말해야 하는 파일, 같은 줄에 있어야 하는 낱말 — 하나면 된다).
+    # 고치기 전: 종료 코드 0 · 표준 오류 빈칸. 낱말은 그 줄이 '이 값' 을 말하는지 본다(칸 이름 · 값 · 우리말 이름).
+    "edge-observed-at-soon": (_f33_observed_at_soon, "f33-soon.json", ("observed_at", "soon", "관측")),
+    "advisory-without-tracking": (_f33_advisory_without_tracking, "f33-no-tracking.json", ("tracking", "날짜", "문서 id", "문서의 id")),
+    "site-profile-without-site": (_f33_site_profile_without_site, "f33-no-site.json", ("site", "사이트")),
 }
+
+
+def _f33_edge_value_is_read(sandbox: Path) -> bool:
+    """전제: `"soon"` 을 적은 그 칸을 엔진이 실제로 읽는다 — 멀쩡한 토폴로지와 표준 출력이 다르다(확신도가 달라진다).
+    아무 코드도 읽지 않는 칸을 고르면 올바르게 고쳐도 이 테스트는 빨간 채로 남는다(처음 판이 그랬다 — `valid_from`)."""
+    base = _o9_process(sandbox, *_f31_paths(TOPOLOGY))
+    soon = _o9_process(sandbox, *_f33_observed_at_soon(sandbox))
+    return base[0] == 0 and bool(base[1]) and soon[1] != base[1]
 
 
 @known_defect("F33")
@@ -484,12 +510,16 @@ F33_SILENT = {
 def test_f33_a_value_that_cannot_be_read_is_not_accepted_in_silence(sandbox, case):
     """읽을 수 없는 값을 말없이 받지 않는다 — 표준 오류에 그 값이나 파일을 말한다(추적 출력이 아니다). 멈출지 경고하고 갈지는
     고칠 때 정한다(`--as-of` 는 어느 명령이든 멈춘다 — ADR-052 F42 가 `paths --as-of banana` 갈래를 고쳤고 그 테스트는
-    test_defect_regressions.py 에 있다). 지금: 종료 코드 0 · 표준 오류 빈칸으로 지나간다 — `valid_from: "soon"` 은 날짜가 아닌데
-    받고, tracking 없는 권고문과 site 키 없는 프로파일도 받는다."""
-    make, culprit = F33_SILENT[case]
+    test_defect_regressions.py 에 있다). 지금: 종료 코드 0 · 표준 오류 빈칸으로 지나간다 — 엣지 근거의 `observed_at: "soon"` 은
+    날짜가 아닌데 받고(관측 시각이 없는 것으로 친다), tracking 없는 권고문과 site 키 없는 프로파일도 받는다.
+    표준 오류의 **같은 한 줄**이 그 파일과 그 값(칸)을 말해야 한다 — 다른 일로 파일 이름이 한 번 나오는 것으로는 통과하지 않는다."""
+    make, culprit, words = F33_SILENT[case]
+    if case == "edge-observed-at-soon" and not _f33_edge_value_is_read(sandbox):
+        pytest.fail("전제 깨짐: 엣지 근거의 observed_at 을 바꿔도 paths 의 출력이 같습니다 — 엔진이 읽지 않는 칸입니다")
     rc, out, err = _o9_process(sandbox, *make(sandbox))
     lines = [ln for ln in err.splitlines() if ln.strip()]
-    assert lines and any(culprit in ln for ln in lines) and "Traceback" not in err, (rc, lines[-2:])
+    said = [ln for ln in lines if culprit in ln and any(w in ln.replace(culprit, "") for w in words)]
+    assert said and "Traceback" not in err, (rc, lines[-2:])
 
 
 def test_f33_control_decide_already_refuses_an_as_of_that_is_not_a_date(sandbox):
@@ -524,12 +554,26 @@ def test_f34_control_a_column_table_mapping_is_read(web):
 
 
 # ── F35 · README 가 실제 장비를 커밋된 예시 폴더에 쓰는 예시를 보인다 (project --apply --out fixtures/assets)
+# `--out fixtures/assets` 의 다른 표기(`--out=…` · `./fixtures/assets` · 따옴표 · 끝의 `/`)도 같은 것이다. `fixtures/assets-scale`
+# 같은 다른 폴더는 아니다.
+F35_OUT_INTO_EXAMPLES = re.compile(r"""--out(?:\s+|=)["']?(?:\./)?fixtures/assets(?![\w-])""")
+
+
+def test_f35_control_the_readme_pattern_reads_every_spelling_of_that_folder():
+    """대조군: 그 정규식이 같은 폴더의 다른 표기를 다 잡고, 다른 폴더 · 읽기만 하는 인자는 잡지 않는다."""
+    hit = ["--out fixtures/assets", "--out=fixtures/assets", "--out ./fixtures/assets", '--out "fixtures/assets"',
+           "--out  fixtures/assets/", "--apply --out fixtures/assets  # 주석"]
+    miss = ["--out fixtures/assets-scale", "--out out/assets", "--assets fixtures/assets", "--seed fixtures/assets",
+            "--out fixtures/assets_2"]
+    assert [s for s in hit if not F35_OUT_INTO_EXAMPLES.search(s)] == [] and [s for s in miss if F35_OUT_INTO_EXAMPLES.search(s)] == []
+
+
 @known_defect("F35")
 def test_f35_the_readme_does_not_write_real_equipment_into_the_committed_examples():
     """엔지니어링 프로젝트 파일 · 자산대장 · 질문 답에서 만든 자산은 실제 설비 정보다 — 커밋된 예시 폴더(`fixtures/assets`)가 아니라
     git 이 무시하는 자리에 쓴다(ADR-052 F24 의 결정). 지금: README 의 `project … --apply --out fixtures/assets` 예시."""
     readme = (REPO / "README.md").read_text(encoding="utf-8")
-    assert [ln.strip() for ln in readme.splitlines() if re.search(r"--out\s+fixtures/assets\b", ln)] == []
+    assert [ln.strip() for ln in readme.splitlines() if F35_OUT_INTO_EXAMPLES.search(ln)] == []
 
 
 def test_f35_control_the_readme_already_sends_imports_and_ask_to_out_assets():
@@ -539,11 +583,12 @@ def test_f35_control_the_readme_already_sends_imports_and_ask_to_out_assets():
 
 
 # ── F38 · scripts/inventory.py 가 읽지 못하는 저장된 행을 실제 자산으로 세고, 판정 단계에서 추적 출력으로 멈춘다
-def _f38_inventory(sandbox: Path, tmp_path: Path, *, unreadable: bool, script: Path = None) -> tuple:
-    """fw48(합성) 하나 — unreadable=True 면 읽지 못하는 행 x-legacy 를 더한 DB 로 inventory.py 를 돌린다. (rc, 표준 출력, 표준 오류)."""
-    import os
-    import subprocess
-    import sys
+F38_UNREAD_WORDS = ("읽지 못", "읽을 수 없", "읽지 않", "읽히지 않", "오류", "error")   # '읽지 못한 행' 이라고 말하는 낱말
+
+
+def _f38_inventory(sandbox: Path, tmp_path: Path, *, unreadable: bool) -> tuple:
+    """fw48(합성) 하나 — unreadable=True 면 읽지 못하는 행 x-legacy 를 더한 DB 로 inventory.py 를 돌린다. (rc, 표준 출력, 표준 오류).
+    전제(깨지면 pytest.fail): 저장소의 목록이 fw48 은 그냥, x-legacy 는 `error` 를 달아 내놓는다 — 스크립트가 받는 것이 그 표시다."""
     from otai.repo import Repo
     db = tmp_path / "inv.db"
     r = Repo(str(db))
@@ -551,22 +596,25 @@ def _f38_inventory(sandbox: Path, tmp_path: Path, *, unreadable: bool, script: P
         r.put(support.load_body(asset_path(FW48)), AS_OF)
         if unreadable:
             _f23_legacy("components-is-a-string")(r)
+        marked = {row["asset_id"]: bool(row.get("error")) for row in r.list()}
     finally:
         r.close()
-    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
-    p = subprocess.run([sys.executable, "-X", "utf8", str(script or REPO / "scripts" / "inventory.py"),
-                        "--db", str(db), "--advisory", "data/csaf/cisa/2026"],
-                       cwd=sandbox, env=env, capture_output=True, timeout=300)
-    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    if marked != ({FW48: False, "x-legacy": True} if unreadable else {FW48: False}):
+        pytest.fail(f"전제 깨짐: 저장소의 목록이 읽지 못하는 행을 표시하지 않습니다 {marked}")
+    return _script(sandbox, REPO / "scripts" / "inventory.py", "--db", db, "--advisory", "data/csaf/cisa/2026")
 
 
 @known_defect("F38")
-def test_f38_inventory_names_an_unreadable_row_and_does_not_count_it_as_real(sandbox, tmp_path):
-    """목록이 읽지 못하는 행(`error` 칸 — F23)을 실제 장비로 세지 않고, 그 행을 이름으로 말하고, 추적 출력으로 멈추지 않는다.
-    지금: '실제 인벤토리 1개' 로 센 뒤 판정 단계에서 AttributeError 추적 출력으로 멈춘다."""
+def test_f38_inventory_reports_an_unreadable_row_as_unread_and_does_not_count_it_as_real(sandbox, tmp_path):
+    """목록이 읽지 못하는 행(`error` 칸 — F23)을 실제 장비로 세지 않고, **읽지 못했다고** 그 행을 이름으로 말하고, 추적 출력으로
+    멈추지 않는다. 지금: 그 행을 'L0 · 제조사 미상 · 펌웨어 미상' 인 장비처럼 적고 '실제 인벤토리 1개' 로 센 뒤, 판정 단계에서
+    AttributeError 추적 출력으로 멈춘다. (이름이 나오는 것만으로는 모자라다 — 지금도 장비 목록에 이름은 나온다.)"""
     rc, out, err = _f38_inventory(sandbox, tmp_path, unreadable=True)
+    if "등록된 자산" not in out:
+        pytest.fail(f"전제 깨짐: inventory.py 가 자산 절까지 가지 못했습니다 rc={rc} {err[-300:]}")
     real = re.search(r"실제 인벤토리 (\d+)개", out)
-    assert "Traceback" not in err and "x-legacy" in out + err, (rc, err[-300:])
+    said = [ln.strip() for ln in (out + "\n" + err).splitlines() if "x-legacy" in ln and any(w in ln for w in F38_UNREAD_WORDS)]
+    assert "Traceback" not in err and said, (rc, [ln for ln in out.splitlines() if "x-legacy" in ln], err[-300:])
     assert real is None or real.group(1) == "0", real.group(0)
 
 
@@ -591,15 +639,10 @@ def _f39_inventory(sandbox: Path, tmp_path: Path) -> str:
         r.put(support.load_body(asset_path(FW49)), AS_OF)
     finally:
         r.close()
-    import os
-    import subprocess
-    import sys
-    env = {**os.environ, "PYTHONPATH": str(REPO), "PYTHONUTF8": "1"}
-    p = subprocess.run([sys.executable, "-X", "utf8", str(script), "--db", str(db), "--advisory", "data/csaf/cisa/2026"],
-                       cwd=sandbox, env=env, capture_output=True, timeout=300)
-    if p.returncode != 0:
-        pytest.fail(f"전제 깨짐: inventory.py 실패 {p.returncode} {p.stderr.decode('utf-8', 'replace')[-300:]}")
-    return p.stdout.decode("utf-8", "replace")
+    rc, out, err = _script(sandbox, script, "--db", db, "--advisory", "data/csaf/cisa/2026")
+    if rc != 0:
+        pytest.fail(f"전제 깨짐: inventory.py 실패 {rc} {err[-300:]}")
+    return out
 
 
 @known_defect("F39")
