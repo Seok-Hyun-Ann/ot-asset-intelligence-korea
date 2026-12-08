@@ -5442,6 +5442,32 @@ def test_f19b_the_static_page_carries_the_engine_version(tmp_path, monkeypatch):
     assert "엔진 ${D.priority_engine_version}" in html
 
 
+def test_build_ui_reads_the_verification_table_as_it_is_now(tmp_path):
+    """`scripts/build_ui.py` 의 '검증' 탭은 docs/VERIFICATION.md 의 테스트 표를 그 칸 순서(파일 · 종류 · 개수 · 무엇을 보나)대로,
+    첫 칸이 `tests/` 파일인 줄만 읽는다. 2026-12-08: 칸이 셋인 다른 표의 줄이 `tests/` 를 담자 IndexError 로 멈췄고(README 의
+    build_ui 명령이 실패했다), 그 전부터 칸을 엇갈려 읽고 있었다(0단계에서 표의 칸 순서가 바뀌었다). 위 정적 화면 테스트는
+    커밋된 입력만 담은 사본을 읽어 이 문서를 지나지 않으므로 여기서 진짜 문서를 읽는다."""
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location("build_ui_claims", REPO / "scripts" / "build_ui.py")
+    mod = importlib.util.module_from_spec(spec)
+    path_before = list(sys.path)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            spec.loader.exec_module(mod)
+    finally:
+        sys.path[:] = path_before
+    claims = mod.read_claims(REPO / "docs" / "VERIFICATION.md")
+    assert claims
+    for c in claims:
+        assert c["file"].startswith("tests/") and (REPO / c["file"]).exists(), c
+        assert c["n"].isdigit() and c["kind"] and c["slice"], c
+    odd = tmp_path / "odd.md"
+    odd.write_text("| 영역 | `otai/x.py` | `tests/test_x.py` 가 본다 |\n| `tests/test_y.py` | **골든** | 3 | 본다 |\n",
+                   encoding="utf-8")
+    assert [(c["file"], c["kind"], c["n"]) for c in mod.read_claims(odd)] == [("tests/test_y.py", "골든", "3")]
+
+
 def test_f19b_control_the_static_page_test_reads_only_committed_inputs(tmp_path, monkeypatch):
     """대조군: 정적 화면 테스트는 커밋된 입력만 읽는다 — 권고문 둘 · 예시 자산 열둘. 작업 폴더에 더 받아 둔 권고문이 있어도 같다."""
     _html, data = _f19b_static_page(tmp_path, monkeypatch)

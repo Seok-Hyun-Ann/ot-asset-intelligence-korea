@@ -587,9 +587,9 @@ function renderSources(){
 function renderClaims(){
   let h=`<p class="docttl">무엇을 주장하고, 무엇을 주장하지 않는가</p>
     <p class="docsub">정답이 바깥에서 객관적으로 주어지는 것만 정확도를 주장합니다</p>`;
-  h+='<table><tr><th>단계</th><th>테스트</th><th>주장 유형</th><th>개수</th></tr>';
-  for(const r of D.claims) h+=`<tr><td class="m">${r.slice}</td><td class="m">${r.file}</td>
-    <td>${r.kind==='정확도'?'<b style="color:var(--stamp)">정확도 주장</b>':esc(r.kind)}</td><td class="m">${r.n}</td></tr>`;
+  h+='<table><tr><th>테스트</th><th>주장 유형</th><th>개수</th><th>무엇을 보나</th></tr>';
+  for(const r of D.claims) h+=`<tr><td class="m">${esc(r.file)}</td>
+    <td>${r.kind==='정확도'?'<b style="color:var(--stamp)">정확도 주장</b>':esc(r.kind)}</td><td class="m">${esc(r.n)}</td><td>${esc(r.slice)}</td></tr>`;
   h+='</table>';
   h+=`<div class="callout ok">정확도를 주장하는 둘 — <b>적용성 판정</b>(정답이 권고문에서 나옴)과
       <b>적대적 입력 거부</b>("거부되어야 한다"는 논쟁 여지가 없음).</div>`;
@@ -628,6 +628,22 @@ window.addEventListener('DOMContentLoaded',()=>{
 """
 
 
+def read_claims(vm: Path) -> list:
+    """docs/VERIFICATION.md 의 테스트 표를 읽는다 — `| tests/파일 | **종류** | 개수 | 무엇을 보나 |`.
+    첫 칸이 `tests/` 파일인 줄만 읽는다(다른 표의 줄이 `tests/` 를 담아도 섞이지 않는다)."""
+    claims = []
+    if not vm.exists():
+        return claims
+    for line in vm.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("| `tests/"):
+            continue
+        c = [x.strip() for x in line.strip().strip("|").split("|")]
+        if len(c) < 4:
+            continue
+        claims.append({"file": c[0].strip("`"), "kind": c[1].replace("*", ""), "n": c[2], "slice": c[3]})
+    return claims
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--open", action="store_true", dest="do_open")
@@ -639,14 +655,7 @@ def main() -> int:
     snap = find_snapshot(ROOT / "data" / "kev")
     kev = load_kev(snap) if snap else None
 
-    claims = []
-    vm = ROOT / "docs" / "VERIFICATION.md"
-    if vm.exists():
-        for line in vm.read_text(encoding="utf-8").splitlines():
-            if line.startswith("| ") and "`tests/" in line:
-                c = [x.strip() for x in line.strip("|").split("|")]
-                claims.append({"slice": c[0], "file": c[1].strip("`"),
-                               "kind": c[2].replace("*", ""), "n": c[3]})
+    claims = read_claims(ROOT / "docs" / "VERIFICATION.md")
 
     records = build_records(assets, advisories, topo, kev)
     data = {
